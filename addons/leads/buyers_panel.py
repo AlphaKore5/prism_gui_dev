@@ -38,6 +38,7 @@ CHANNEL = {B.LIST: "Company list", B.TENDER: "Public tender", B.HIRING: "Hiring"
            B.ASKING: "Asked online", B.PROJECTS: "Posted a project", B.SWITCHERS: "Unhappy with a competitor"}
 KIND = {B.DECLARED: "They asked or invited bids", B.INFERRED: "Likely fit, from what they did"}
 TABS = (("buyer", "Buyer"), ("page", "The page"), ("fields", "All fields"))
+TWO_COLUMNS_MIN = 900  # the card's info boxes sit beside its tabs only from this width (expanded); above them below it
 
 
 def _day(iso: str, short: bool = False) -> str:
@@ -244,7 +245,9 @@ class BuyerPanel(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._lay_out(self.width() >= _WIDE)
+        # Two columns only when the card is wide (expanded): beside the list, at its docked 700px, a fixed side
+        # column left the evidence squeezed into ~380px (28-Nov-2026), so the boxes sit above the tabs instead.
+        self._lay_out(self.width() >= TWO_COLUMNS_MIN)
 
     def _toggle_expand(self) -> None:
         self._expanded = not self._expanded

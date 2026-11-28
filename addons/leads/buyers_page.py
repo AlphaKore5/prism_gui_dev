@@ -25,7 +25,7 @@ from datetime import date, datetime
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup
-from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 import i18n
@@ -36,6 +36,7 @@ from widgets import controls as C
 
 DOCK_MIN = 1100      # the body is at least this wide: the panel sits beside the list
 PANEL_W = 700         # the docked panel's width
+FULL_ROWS_MIN = 820   # the list beside the panel keeps its full rows (pills, Accept) while it is at least this wide
 CHANNEL_LABEL = {B.LIST: "Companies like your customer", B.TENDER: "Public tender", B.HIRING: "Hiring", B.NEWS: "Company news", B.FUNDING: "Funding",
                  B.ASKING: "Asked online", B.PROJECTS: "Posted a project", B.SWITCHERS: "Unhappy with a competitor"}
 CHANNEL_HELP = {
@@ -355,15 +356,17 @@ class BuyersPage(QWidget):
         self._types_col.setSpacing(4)
         v.addLayout(self._types_col)
         v.addWidget(C.label(i18n.t("Where to look"), level="SUPPORT", colour=theme.NEUTRAL[600]))
-        srow = QHBoxLayout()
-        srow.setSpacing(theme.SPACE_4)
-        for ch in B.CHANNELS:
+        # Two rows of four: eight places in one row were cut off at a normal window width (28-Nov-2026).
+        srow = QGridLayout()
+        srow.setHorizontalSpacing(theme.SPACE_4)
+        srow.setVerticalSpacing(theme.SPACE_2)
+        for n, ch in enumerate(B.CHANNELS):
             box = QCheckBox(i18n.t(CHANNEL_LABEL[ch]))
             box.setChecked(ch in B.DEFAULT_CHANNELS)
             box.toggled.connect(self._sync)
             self.channel_boxes[ch] = box
-            srow.addWidget(box)
-        srow.addStretch(1)
+            srow.addWidget(box, n // 4, n % 4)
+        srow.setColumnStretch(4, 1)
         v.addLayout(srow)
         self.rivals_edit = QLineEdit()
         self.rivals_edit.setPlaceholderText(i18n.t("Competitors' Google Play links, separated by commas"))
@@ -581,7 +584,7 @@ class BuyersPage(QWidget):
                 "accepted": sum(1 for h in hits if h.decision == B.ACCEPTED),
                 "away": sum(1 for h in hits if h.decision in (B.SKIPPED, B.NOT_A_FIT))}
 
-    def _draw(self) -> None:
+    def _draw(self, refresh_panel: bool = True) -> None:
         hunt = self._hunt
         self.list.clear()
         self._results.setVisible(hunt is not None)
@@ -625,7 +628,8 @@ class BuyersPage(QWidget):
             empty = i18n.t("No buyers with proof turned up. That is a real answer: this niche may not "
                            "announce its needs in public. Try other kinds of buyer or another place to look.")
         self.empty.setText(empty)
-        self._refresh_panel()
+        if refresh_panel:
+            self._refresh_panel()
 
     def _row(self, idx: int, h: B.Hit, compact: bool = False) -> QWidget:
         # "They asked" is a claim about the buyer: only when the model read the page and agrees.
@@ -670,6 +674,10 @@ class BuyersPage(QWidget):
             said.append(i18n.t(word).format(n=h.replies))
         if said:
             pills.insert(0, (" · ".join(said), "ok" if 0 <= h.replies <= 5 else "info"))
+        if not compact and not self.panel.isHidden() and self._body_lay.indexOf(self.panel) != -1 and len(pills) > 2:
+            # Beside an open card the row keeps its buttons and two pills (what it offers, and its score), so the name
+            # still reads (28-Nov-2026: four pills cut "Client on Freelancer.com" to "Client on Free…").
+            pills = [pills[0], pills[-1]]
         if compact:
             # Beside the panel the list is narrow: a name, a reason and ONE pill (where it stands, or its score).
             pills = pills[-1:]
@@ -694,6 +702,7 @@ class BuyersPage(QWidget):
         self._place_panel()
         self.panel.show()
         self.panel.raise_()
+        self._draw(refresh_panel=False)             # the rows beside an open card: two pills; the card is fresh
 
     def close_panel(self) -> None:
         self.panel.hide()
@@ -701,6 +710,7 @@ class BuyersPage(QWidget):
         if self._body_lay.indexOf(self.panel) != -1:
             self._body_lay.removeWidget(self.panel)
         self._set_compact(False)
+        self._draw()                                # every pill again
 
     def _refresh_panel(self) -> None:
         """A decision was made, or the list was redrawn: the open panel shows the card as it now stands."""
@@ -713,7 +723,9 @@ class BuyersPage(QWidget):
         not, or when the owner expands the panel. Never over the header: the toolbar stays reachable."""
         expanded = getattr(self.panel, "_expanded", False)
         dock = self._body.width() >= DOCK_MIN and not expanded
-        self._set_compact(dock)
+        # Short rows only when the list beside the panel is really narrow: at a 1920 window it kept ~1000px and still
+        # dropped its pills and buttons, so the list felt dead while a card was open (28-Nov-2026).
+        self._set_compact(dock and self._body.width() - PANEL_W < FULL_ROWS_MIN)
         docked_now = self._body_lay.indexOf(self.panel) != -1
         if dock:
             if not docked_now:

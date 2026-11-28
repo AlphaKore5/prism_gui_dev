@@ -242,6 +242,45 @@ class ReadLikeACarefulSalesperson(unittest.TestCase):
         self.assertEqual(len(B.make_hit(row, q, date.today()).snippet), B.ASK_TEXT)
 
 
+class TheLayoutBreathes(unittest.TestCase):
+    """28-Nov-2026, the owner: the eight places were cut off in one row; with a card open the list beside it
+    "is not responsive", and the card was "squeezed / cut off"."""
+
+    def setUp(self):
+        self.page = BP.BuyersPage()
+        self.addCleanup(self.page.deleteLater)
+
+    def test_the_places_to_look_sit_in_two_rows_of_four(self):
+        grid = self.page.channel_boxes[B.LIST].parentWidget().layout()
+        rows = set()
+        for ch, box in self.page.channel_boxes.items():
+            for i in range(grid.count()):
+                item = grid.itemAt(i)
+                if item.layout() is not None:
+                    for j in range(item.layout().count()):
+                        if item.layout().itemAt(j).widget() is box:
+                            rows.add(item.layout().getItemPosition(j)[0])
+        self.assertEqual(rows, {0, 1})
+
+    def test_a_wide_list_keeps_its_buttons_beside_an_open_card(self):
+        self.page._body.resize(1800, 800)
+        self.page.set_hunt({"id": "x", "preview": False, "hits": [_ask_hit(replies=2, budget="₹1,500–12,500")],
+                            "stats": {}, "notes": []})
+        self.page.open_card(_ask_hit())
+        self.assertFalse(self.page._compact)                      # 1800 - 700 leaves room for full rows
+        self.page._body.resize(1300, 800)
+        self.page._place_panel()
+        self.assertTrue(self.page._compact)                       # 600px left: short rows
+
+    def test_the_card_stacks_its_boxes_above_the_tabs_until_it_is_wide(self):
+        panel = self.page.panel
+        panel.resize(700, 800)
+        panel._lay_out(panel.width() >= __import__("addons.leads.buyers_panel", fromlist=["x"]).TWO_COLUMNS_MIN)
+        self.assertFalse(panel._wide)
+        panel._lay_out(1000 >= __import__("addons.leads.buyers_panel", fromlist=["x"]).TWO_COLUMNS_MIN)
+        self.assertTrue(panel._wide)
+
+
 class OnCredits(unittest.TestCase):
     def test_a_freelancer_only_search_needs_no_server_lookup(self):
         """Freelancer.com is free and keyless, so a hunt over it alone runs even where the server's hunt lookup is
