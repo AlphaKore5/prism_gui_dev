@@ -276,4 +276,11 @@ def test_the_workbench_tab_strip_scrolls_instead_of_setting_the_window_width():
     wb.resize(1400, 800)
     _settle(wb)
     assert not wb._tab_left.isVisibleTo(wb)
+    long = "Can't reach WhatsApp data " * 3                                 # a status as wide as a large system font makes it
+    wb.conn.setText(long)
+    assert wb.minimumSizeHint().width() <= 420, "the connection status must not set a width either"
+    wb.resize(420, 600)
+    _settle(wb)
+    assert wb.conn.width() < wb.conn.sizeHint().width() and wb.conn.toolTip() == long and wb.conn.text() == long
+    assert wb.conn.geometry().right() < wb.conn.parentWidget().width()
     wb.close()

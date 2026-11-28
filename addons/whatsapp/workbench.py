@@ -11,8 +11,8 @@ whether this is live, demo data, or unreachable.
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QPushButton, QScrollArea, QStackedWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QPushButton, QScrollArea, QSizePolicy,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 import i18n
 import theme
@@ -70,6 +70,46 @@ class _TabScroll(QScrollArea):
         if over != self._over:
             self._over = over
             self.overflowChanged.emit(over)
+
+
+class _ConnPill(C.Pill):
+    """The connection status. Where its words are wide (a larger system font) and the window narrow, it shortens them with an
+    ellipsis and keeps them whole in the tooltip, rather than setting the window's minimum width."""
+
+    NARROWEST = 120
+
+    def __init__(self, parent=None):
+        self._full = ""
+        super().__init__("", "quiet", parent)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+
+    def setText(self, text: str) -> None:          # noqa: N802
+        self._full = str(text or "")
+        self.setToolTip("")
+        super().setText(self._full)
+        self.updateGeometry()
+
+    def text(self) -> str:
+        return self._full
+
+    def _whole_width(self) -> int:
+        fm = self.fontMetrics()
+        return super().sizeHint().width() + fm.horizontalAdvance(self._full) - fm.horizontalAdvance(super().text())
+
+    def sizeHint(self) -> QSize:                   # noqa: N802
+        return QSize(self._whole_width(), super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:            # noqa: N802
+        return QSize(min(self.NARROWEST, self._whole_width()), super().minimumSizeHint().height())
+
+    def resizeEvent(self, event):                  # noqa: N802
+        super().resizeEvent(event)
+        fm = self.fontMetrics()
+        padding = super().sizeHint().width() - fm.horizontalAdvance(super().text())
+        shown = fm.elidedText(self._full, Qt.ElideRight, max(0, self.width() - padding))
+        if shown != super().text():
+            super().setText(shown)
+        self.setToolTip(self._full if shown != self._full else "")
 
 
 class WhatsAppWorkbench(QWidget):
@@ -148,7 +188,7 @@ class WhatsAppWorkbench(QWidget):
         lay.addWidget(self._tab_left)
         lay.addWidget(self._tab_scroll, 1)
         lay.addWidget(self._tab_right)
-        self.conn = C.Pill("", "quiet")
+        self.conn = _ConnPill()
         lay.addWidget(self.conn)
         self._set_connection("checking")
         return bar

@@ -179,6 +179,7 @@ class MediaBlock(QFrame):
         col.setSpacing(0)
         kind = media.get("kind") or "document"
         self.picture = None
+        self._actions = None                                # a tile's Save and Open buttons; a picture has none
         self._pm = None                                     # the picture as fetched, to scale again when the bubble's room changes
         self._room = self.W
         if not media.get("ready") or not media.get("id"):
@@ -225,7 +226,6 @@ class MediaBlock(QFrame):
         text.addWidget(meta)
         row.addLayout(text, stretch=1)
         col.addLayout(row)
-        self._actions = None
         if opens:
             actions = QBoxLayout(QBoxLayout.LeftToRight)
             actions.setSpacing(6)
