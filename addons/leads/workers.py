@@ -1094,3 +1094,26 @@ class BuyerReplyWorker(_Worker):
             self.done.emit(text)
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e) or "Couldn't write the reply.")
+
+
+class BuyerEmailWorker(_Worker):
+    """Write the first e-mail to the organisation behind a card, then look for the address its own website
+    publishes (prospector.contact_find: never guessed). `done` carries {"company", "domain", "email", "found_on",
+    "subject", "body"}; `failed` a sentence for the owner. Prism never sends it: the owner does."""
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, offer, summary: str, hit, cfg: dict):
+        super().__init__()
+        self.offer, self.summary, self.hit, self.cfg = offer, summary, hit, _run_cfg(cfg)
+
+    def run(self):
+        try:
+            from prospector import buyers, contact_find
+            mail = buyers.draft_email(self.offer, self.summary, self.hit, buyers.make_ask(self.cfg))
+            where = contact_find.find(mail["company"], self.cfg, website=buyers._own_site(self.hit)) \
+                if mail["company"] else {"company": "", "domain": "", "email": "", "found_on": "", "phones": []}
+            self.done.emit({**where, "company": mail["company"] or where["company"],
+                            "subject": mail["subject"], "body": mail["body"]})
+        except Exception as e:                          # noqa: BLE001
+            self.failed.emit(str(e) or "Couldn't write the e-mail.")

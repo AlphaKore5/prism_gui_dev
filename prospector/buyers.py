@@ -1089,6 +1089,46 @@ def draft_reply(offer: Offer, summary: str, h: Hit, ask) -> str:
     return text
 
 
+# ── an e-mail, drafted for the owner to send from their own mailbox ──────────
+
+_GENERIC_WHO = re.compile(r"^(client on |a google play reviewer|u/|reviewer )", re.I)
+
+
+def email_prompt(offer: Offer, summary: str, h: Hit) -> str:
+    """The first e-mail to the organisation behind a card, written from what it posted (28-Nov-2026, the owner:
+    "an option to contact them not from here but from some source like mail… drafts a mail according to the
+    context"). The e-mail goes to the company's own published address, so it never mentions where the post was."""
+    seller = (summary or offer.text or "").strip()[:600]
+    post = (h.title + "\n" + h.snippet).strip()[:1500]
+    return (f"You write for a seller. What the seller offers: {seller}\n"
+            f"Who it is for: {(offer.ideal or '').strip()[:200]}\n\n"
+            f"What this organisation posted (as '{h.who}', on {h.source}):\n{post}\n\n"
+            "Write the first e-mail to this organisation, sent to the address on its own website. Name its exact "
+            "need in its own words, say in two or three short lines how the seller handles it, and offer one free "
+            "thing (a sample, a short call, a trial). Do not mention the site or app where it was posted, do not "
+            "invent facts, numbers or client names, at most 140 words, plain English, first person.\n"
+            'Reply with JSON only: {"company": "<the organisation\'s own name if the text states it, else empty>", '
+            '"subject": "<under 9 words>", "body": "<the e-mail, no signature>"}')
+
+
+def draft_email(offer: Offer, summary: str, h: Hit, ask) -> dict:
+    """{"company", "subject", "body"} for one card. BuyersError, in words, when it cannot be written."""
+    if ask is None:
+        raise BuyersError("Writing an e-mail needs an AI model. Add your Groq key, or ask Alphakore to switch on credits.")
+    try:
+        data = parse_json(ask(email_prompt(offer, summary, h), "draft", True, 0.4))
+    except Exception as e:                               # noqa: BLE001 — the model's words, never a trace
+        raise BuyersError(f"Couldn't write the e-mail: {e}") from None
+    data = data if isinstance(data, dict) else {}
+    subject = " ".join(str(data.get("subject") or "").split())[:120]
+    body = str(data.get("body") or "").strip()
+    if not (subject and body):
+        raise BuyersError("The AI returned no e-mail. Try again in a minute.")
+    named = " ".join(str(data.get("company") or "").split())[:120]
+    who = "" if _GENERIC_WHO.match(h.who or "") else h.who
+    return {"company": who or named, "subject": subject, "body": body}
+
+
 def decide(hits: list, ids, decision: str, reason: str = "") -> int:
     """Set a decision on the cards whose id is in `ids`; how many changed."""
     if decision not in DECISIONS:

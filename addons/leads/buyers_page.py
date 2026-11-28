@@ -119,6 +119,7 @@ class BuyersPage(QWidget):
     decisionRequested = Signal(list, str, str)      # card ids, decision, reason
     openRequested = Signal(str)                     # a card's source address
     replyRequested = Signal(object)                 # buyers.Hit: write the reply the owner will send
+    emailRequested = Signal(object)                 # buyers.Hit: write an e-mail to its own address
     againToggled = Signal(bool)                     # "Look again every 3 days" was ticked or unticked
     huntPicked = Signal(str)                        # the id of an earlier hunt, from the Hunts menu
 
@@ -178,6 +179,7 @@ class BuyersPage(QWidget):
         self.panel.notFitRequested.connect(lambda c, why: self.decisionRequested.emit([c.id], B.NOT_A_FIT, why))
         self.panel.openRequested.connect(self.openRequested)
         self.panel.replyRequested.connect(self.replyRequested)
+        self.panel.emailRequested.connect(self.emailRequested)
         self.panel.expandToggled.connect(lambda _on: self._place_panel())
         self.set_monid(False)                       # says how to turn Monid on, and syncs the buttons
 

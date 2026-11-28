@@ -73,6 +73,7 @@ class BuyerPanel(QWidget):
     notFitRequested = Signal(object, str)       # the Hit, and why (one of buyers_learn.REASONS' labels, or "")
     openRequested = Signal(str)
     replyRequested = Signal(object)             # the Hit: write the reply the owner will send
+    emailRequested = Signal(object)             # the Hit: write an e-mail to the organisation's own address
     expandToggled = Signal(bool)
 
     def __init__(self, parent=None):
@@ -163,6 +164,8 @@ class BuyerPanel(QWidget):
         self._copy_btn = C.icon_button("copy", i18n.t("Copy the link to the page"), on_click=self._copy)
         acts.addWidget(self._copy_btn)
         acts.addStretch(1)
+        self.email_btn = C.button(i18n.t("Write an e-mail"), icon_name="mail", on_click=self._email)
+        acts.addWidget(self.email_btn)
         self.reply_btn = C.button(i18n.t("Write a reply"), icon_name="pencil", on_click=self._reply)
         acts.addWidget(self.reply_btn)
         self.notfit_btn = C.button(i18n.t("Not a fit"))
@@ -390,6 +393,10 @@ class BuyerPanel(QWidget):
     def _reply(self) -> None:
         if self.hit is not None:
             self.replyRequested.emit(self.hit)
+
+    def _email(self) -> None:
+        if self.hit is not None:
+            self.emailRequested.emit(self.hit)
 
     def _copy(self) -> None:
         """Put the page's address on the clipboard. Tests patch this."""

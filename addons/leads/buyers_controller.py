@@ -34,7 +34,7 @@ from prospector import gateway
 from addons.leads import buyers_store as BS
 from addons.leads.buyers_page import BuyersPage
 from addons.leads.store import StoreError
-from addons.leads.workers import BuyerHuntWorker, BuyerOfferWorker, BuyerReplyWorker
+from addons.leads.workers import BuyerEmailWorker, BuyerHuntWorker, BuyerOfferWorker, BuyerReplyWorker
 
 
 class BuyersController(QObject):
@@ -47,6 +47,8 @@ class BuyersController(QObject):
         self._hunt_worker = None
         self._reply_worker = None
         self._reply_dialog = None
+        self._email_worker = None
+        self._email_dialog = None
         self._current: dict | None = None       # the hunt on screen, cards as Hit objects
         self._loaded = False
         self._after_read = None                 # (channels, preview) of a hunt waiting for the offer to be read again
@@ -56,6 +58,7 @@ class BuyersController(QObject):
         page.decisionRequested.connect(self._decide)
         page.openRequested.connect(self.open_url)
         page.replyRequested.connect(self._reply)
+        page.emailRequested.connect(self._email)
         page.againToggled.connect(self._set_again)
         page.huntPicked.connect(self._pick_hunt)
 
@@ -299,6 +302,59 @@ class BuyersController(QObject):
         self._reply_dialog = ReplyDialog(hit, text, parent=self.page.window())
         self._reply_dialog.openRequested.connect(self.open_url)
         self._reply_dialog.open()
+
+    def _email(self, hit) -> None:
+        """Write the first e-mail to the organisation behind a card and look for the address its own website
+        publishes. Prism never sends it: the owner opens it in their mail, or saves it to People."""
+        if self._email_worker is not None:
+            return
+        if gateway.pooled():
+            price = gateway.rate("ai_qualify", 1) + gateway.rate("hunt", 1)
+            if not self.confirm(i18n.t("Write an e-mail"), [i18n.t("Prism will write the e-mail and look for the "
+                                                                   "company's address on its website — about {c}.")
+                                                            .format(c=self._cr(price))]):
+                return
+        offer, summary, _types = BS.load_offer(self.folder())
+        self.page.set_busy(True, i18n.t("Writing the e-mail and looking for their address…"))
+        self._email_worker = BuyerEmailWorker(offer, summary, hit, self.host.cfg)
+        self._email_worker.done.connect(lambda mail, h=hit: self._on_email(h, mail))
+        self._email_worker.failed.connect(self._on_email_failed)
+        self._email_worker.start()
+
+    def _on_email(self, hit, mail: dict) -> None:
+        self._email_worker = None
+        self.page.set_busy(False, "")
+        self._after_spend()
+        from addons.leads.buyers_reply import EmailDialog
+        self._email_dialog = EmailDialog(hit, mail, parent=self.page.window())
+        self._email_dialog.saveRequested.connect(self._save_email)
+        self._email_dialog.open()
+
+    def _on_email_failed(self, why: str) -> None:
+        self._email_worker = None
+        self.page.set_busy(False, "")
+        self.page.set_status(why)
+
+    def _save_email(self, hit, mail: dict) -> None:
+        """Save the organisation to People with the address and the drafted e-mail as a note, and mark the card
+        accepted. The draft is a note, not a sequence: the owner sends it from their own mailbox."""
+        lead = B.to_lead(hit)
+        if mail.get("company"):
+            lead.company = mail["company"]
+        lead.email = (mail.get("email") or "").strip()
+        if mail.get("domain"):
+            lead.extra["website"] = mail["domain"]
+        if not self.host._keep_as_contacts([lead], "buyers"):
+            return
+        try:
+            from addons.leads import contacts
+            contacts.add_note(self.host._contacts_dir(), lead,
+                              "E-mail drafted from their post:\nSubject: " + mail.get("subject", "") + "\n\n" +
+                              mail.get("body", ""))
+        except Exception:                                   # noqa: BLE001 — the contact is saved; the note is a bonus
+            pass
+        self._apply([hit.id], B.ACCEPTED)
+        self.host._status.setText(i18n.t("Saved to People with the e-mail as a note."))
 
     def _on_reply_failed(self, why: str) -> None:
         self._reply_worker = None
