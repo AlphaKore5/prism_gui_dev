@@ -91,6 +91,102 @@ class ReadingTheRequest(unittest.TestCase):
                 self.assertEqual(ext, C.wanted_ext(query))
 
 
+class WordingVariants(unittest.TestCase):
+    """The first file-creation test (2026-11-28) found "Excel spreadsheet" was
+    seen as a file request and "Excel quotation" was not. Every file type is
+    now read the same general way: a verb that asks for it, or in/as/into, plus
+    the format word with any ordinary document noun; and the same words in
+    Hindi, Gujarati and Hinglish."""
+
+    ASKS = {
+        # Excel
+        "Make an Excel quotation for 10 cable trays": ".xlsx",
+        "make me an excel invoice": ".xlsx",
+        "create an Excel budget for the plant": ".xlsx",
+        "prepare a quotation in Excel": ".xlsx",
+        "give me the price list as excel": ".xlsx",
+        "I need an MS Excel tracker for orders": ".xlsx",
+        "make a spreadsheet of the leads": ".xlsx",
+        "send me an xlsx of this": ".xlsx",
+        # Word
+        "write a quote in Word": ".docx",
+        "make a Word letter to the customer": ".docx",
+        "draft a Word proposal for Acme": ".docx",
+        "put the report in MS Word": ".docx",
+        "I want a Microsoft Word contract": ".docx",
+        # PDF / CSV
+        "make a PDF of the datasheet": ".pdf",
+        "give me this as a pdf": ".pdf",
+        "export the leads to csv": ".csv",
+        "I need a csv export of the rates": ".csv",
+        # decks
+        "make a 5-slide presentation on EV charging": ".pptx",
+        "make a 5 slide deck on EV charging": ".pptx",
+        "make a presentation about our Q3 results": ".pptx",
+        "create a PowerPoint on solar rooftops": ".pptx",
+        "make me a PPT on safety": ".pptx",
+        "make me a ppt": ".pptx",
+        "build a pitch deck for my startup": ".pptx",
+        "prepare slides on the new process": ".pptx",
+        "generate a slide deck about hiring": ".pptx",
+        "create a slideshow of the site visit": ".pptx",
+        "put this in a presentation": ".pptx",
+        "write a pptx about monsoon safety": ".pptx",
+        "I need a deck for tomorrow's investor meeting": ".pptx",
+        # Hindi / Gujarati / Hinglish
+        "एक्सेल शीट बनाओ जिसमें 10 केबल ट्रे हों": ".xlsx",
+        "5 स्लाइड की पीपीटी बनाओ": ".pptx",
+        "सौर ऊर्जा पर प्रेजेंटेशन बनाइए": ".pptx",
+        "इसे पीडीएफ में भेज दो": ".pdf",
+        "વર્ડ ડોક્યુમેન્ટ બનાવો": ".docx",
+        "૫ સ્લાઇડની પીપીટી બનાવો": ".pptx",
+        "પાવરપોઈન્ટ પ્રેઝન્ટેશન બનાવી આપો": ".pptx",
+        "એક્સેલ શીટ જોઈએ છે": ".xlsx",
+        "ppt banao Q3 results par": ".pptx",
+        "excel sheet bana do rates ki": ".xlsx",
+        "pdf se excel banao": ".xlsx",
+    }
+    NOT_ASKS = [
+        "make them excel at customer service",
+        "I want to excel in my career",
+        "In a word, the launch went well; write a post about it",
+        "write a post as word of mouth",
+        "tell me about the word list for class 3",
+        "summarise the attached presentation",
+        "summarise the attached PDF",
+        "explain these slides to me",
+        "what should I say in my presentation tomorrow",
+        "help me prepare for a presentation",
+        "give me tips for a better presentation",
+        "write about presentation skills",
+        "what is a deck of cards",
+        "clean the old deck of the ship",
+        "इस PDF का सारांश बनाओ",
+        "इस पीपीटी का सारांश बताओ",
+        "આ PDF નો સારાંશ બનાવો",
+        "PDF का सारांश बनाओ",
+    ]
+
+    def test_asks(self):
+        for query, ext in self.ASKS.items():
+            with self.subTest(query=query):
+                self.assertTrue(C.wants_file(query))
+                self.assertEqual(ext, C.wanted_ext(query))
+
+    def test_mentions_are_not_asks(self):
+        for query in self.NOT_ASKS:
+            with self.subTest(query=query):
+                self.assertEqual("", C.wanted_ext(query))
+
+    def test_a_deck_can_be_written_and_is_made_from_json(self):
+        self.assertTrue(C.can_write(".pptx"))
+        self.assertTrue(C.wants_structured(".pptx", "any text"))
+        # Prose is never turned into a deck by guessing: no fake file.
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(("", ""), C.document_from_text("# A\n- b", d, "x", ".pptx"))
+            self.assertEqual([], os.listdir(d))
+
+
 class TheRequestedFileFallsToOneStep(unittest.TestCase):
     ASK = "make DOCX document for this product"
 

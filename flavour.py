@@ -119,6 +119,9 @@ ALWAYS_BUNDLED: tuple[str, ...] = (
     "rapidocr", "rapidocr_onnxruntime", "onnxruntime", "cv2",
     "googleapiclient", "google_auth_oauthlib",
     "faster_whisper", "ctranslate2", "av", "shapely",
+    # Slide decks (core/deck.py) are core in every flavour; XlsxWriter writes
+    # a chart's data sheet inside the .pptx.
+    "pptx", "xlsxwriter",
 )
 
 

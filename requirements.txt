@@ -21,6 +21,13 @@ selenium>=4.0.0
 pypdf
 python-docx
 
+# Slide decks (core/deck.py): the AI returns JSON, Prism builds the .pptx on the
+# customer's computer. python-pptx brings XlsxWriter (it writes a chart's data
+# sheet), lxml and Pillow. Its default template (pptx/templates/*.pptx) is a DATA
+# file, so packaging/prism.spec collects it explicitly and the packaged app's
+# self-test builds a real deck, not just the import.
+python-pptx
+
 # packaging/rthook_ssl_certs.py depends on this directly — requests pulls it
 # in transitively too, but the packaged app needs it even where requests
 # wouldn't otherwise force the version CI resolves, so it's explicit here.

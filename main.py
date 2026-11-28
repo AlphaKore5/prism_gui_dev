@@ -215,6 +215,8 @@ def _selftest(app) -> int:
     for module, what in (("docx", "reading .docx attachments"),
                          ("pypdf", "reading PDF attachments"),
                          ("openpyxl", "reading .xlsx rate lists"),
+                         ("pptx", "making slide decks"),
+                         ("xlsxwriter", "charts in slide decks"),
                          ("dns.resolver", "finding a customer's mail server"),
                          # Gerber. shapely especially: core/gerber.py returns
                          # "not measured" for copper spacing, pitch and SMT
@@ -239,6 +241,18 @@ def _selftest(app) -> int:
             importlib.import_module(module)
         except Exception as e:                          # noqa: BLE001
             missing_deps.append(f"{module} ({what}): {e}")
+    # python-pptx imports fine and then fails on its first deck if the bundle
+    # lost its default template (a data file, not a module): build one for real.
+    try:
+        import tempfile as _tf
+        with _tf.TemporaryDirectory() as _d:
+            CB.filespec.render({"files": [{"name": "selftest", "type": "pptx", "slides": [
+                {"layout": "title", "title": "Prism"},
+                {"layout": "chart", "title": "Chart", "chart": {
+                    "kind": "bar", "categories": ["a"],
+                    "series": [{"name": "s", "values": [1]}]}}]}]}, _d)
+    except Exception as e:                              # noqa: BLE001
+        missing_deps.append(f"slide deck writing (python-pptx template): {e}")
     # rapidocr imports fine without its model files and then downloads them
     # from the internet the first time OCR runs, on the customer's PC
     # (prism.spec, 27 Oct 2026). The wheel ships them; prove the build kept them.

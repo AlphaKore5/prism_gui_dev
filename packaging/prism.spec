@@ -227,6 +227,12 @@ try:
 except Exception:                                       # not installed: source-only
     pass
 
+# python-pptx builds a deck on its own default template (pptx/templates/*.pptx,
+# a data file Presentation() opens by path) and loads its chart parts by name,
+# so the import alone proves nothing: collect the files and every submodule.
+# core/deck.py imports pptx inside functions, which the analyser cannot see.
+datas += collect_data_files("pptx")
+
 # pypdfium2 (addons/boq's HVAC PDF-takeoff, item 26) ships pdfium's own
 # compiled binary inside the package and loads it by a path read from its
 # own data files -- the same class of bug rapidocr_onnxruntime's own
@@ -384,7 +390,7 @@ hiddenimports = _engine_modules() + _addon_modules() + [
     "rapidocr_onnxruntime", "onnxruntime",
     "matplotlib", "matplotlib.backends.backend_agg",   # cad_render.py imports it lazily
     # Optional-at-runtime, imported inside functions.
-    "pypdf", "docx", "openpyxl", "pyaudio",
+    "pypdf", "docx", "openpyxl", "pyaudio", "pptx", "xlsxwriter",
     # The video/audio player (dialogs/preview_dialog.py imports these inside
     # the function that opens a video); naming them pulls in Qt's hook, which
     # brings the multimedia plugins and the FFmpeg libraries.
@@ -439,6 +445,7 @@ _REQUIRED = {
     "rapidocr_onnxruntime": "reading text in pictures", "onnxruntime": "reading text in pictures",
     "pyaudio": "voice input", "shapely": "Gerber", "gerbonara": "Gerber",
     "openpyxl": "Excel", "docx": "Word attachments", "pypdf": "PDF attachments",
+    "pptx": "making slide decks", "xlsxwriter": "charts in slide decks",
     "dns": "mail-server discovery", "ezdxf": "BOQ", "PIL": "Reel", "numpy": "BOQ",
     "cryptography": "licensing", "certifi": "HTTPS trust",
     "selenium": "browser automation", "undetected_chromedriver": "browser automation",
@@ -542,6 +549,7 @@ if sys.platform == "darwin":
     hiddenimports += ["Vision", "Quartz", "Foundation", "objc", "CoreFoundation"]
 hiddenimports += collect_submodules("undetected_chromedriver")
 hiddenimports += collect_submodules("selenium")
+hiddenimports += collect_submodules("pptx")        # see the python-pptx note above
 
 # The OS credential store, for the licence key (licensing/secretstore.py).
 # Optional in exactly the same way as the Drive libraries above: a build made
