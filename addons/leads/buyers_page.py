@@ -37,7 +37,7 @@ from widgets import controls as C
 DOCK_MIN = 1100      # the body is at least this wide: the panel sits beside the list
 PANEL_W = 700         # the docked panel's width
 CHANNEL_LABEL = {B.LIST: "Companies like your customer", B.TENDER: "Public tender", B.HIRING: "Hiring", B.NEWS: "Company news", B.FUNDING: "Funding",
-                 B.ASKING: "Asked online"}
+                 B.ASKING: "Asked online", B.PROJECTS: "Posted a project"}
 CHANNEL_HELP = {
     B.LIST: "Companies that fit the size and place of your customer, then checked for a recent sign they are growing. "
             "Needs your own Exa key.",
@@ -45,7 +45,8 @@ CHANNEL_HELP = {
     B.HIRING: "Companies hiring for the job that uses what you sell.",
     B.NEWS: "New plants and expansions: a reason to call, not a request.",
     B.FUNDING: "Companies that just raised money, so they are buying.",
-    B.ASKING: "People who posted that they need it. Rare for niche B2B, so it is off unless you turn it on."}
+    B.ASKING: "People who posted that they need it. Rare for niche B2B, so it is off unless you turn it on.",
+    B.PROJECTS: "Projects posted this week on Freelancer.com, with their budget and how many have bid. Free, no key."}
 _KIND_PILL = {B.DECLARED: ("They asked", "ok"), B.INFERRED: ("Likely fit", "info")}
 
 
@@ -115,6 +116,8 @@ class BuyersPage(QWidget):
     acceptRequested = Signal(list)                  # [buyers.Hit]
     decisionRequested = Signal(list, str, str)      # card ids, decision, reason
     openRequested = Signal(str)                     # a card's source address
+    replyRequested = Signal(object)                 # buyers.Hit: write the reply the owner will send
+    againToggled = Signal(bool)                     # "Look again every 3 days" was ticked or unticked
     huntPicked = Signal(str)                        # the id of an earlier hunt, from the Hunts menu
 
     def __init__(self, parent=None):
@@ -172,6 +175,7 @@ class BuyersPage(QWidget):
         self.panel.acceptRequested.connect(lambda c: self.acceptRequested.emit([c]))
         self.panel.notFitRequested.connect(lambda c, why: self.decisionRequested.emit([c.id], B.NOT_A_FIT, why))
         self.panel.openRequested.connect(self.openRequested)
+        self.panel.replyRequested.connect(self.replyRequested)
         self.panel.expandToggled.connect(lambda _on: self._place_panel())
         self.set_monid(False)                       # says how to turn Monid on, and syncs the buttons
 
@@ -357,6 +361,9 @@ class BuyersPage(QWidget):
             srow.addWidget(box)
         srow.addStretch(1)
         v.addLayout(srow)
+        self.again_box = QCheckBox(i18n.t("Look again every 3 days, when you open Find buyers"))
+        self.again_box.toggled.connect(self.againToggled)
+        v.addWidget(self.again_box)
         v.addWidget(C.label(" ".join(i18n.t(CHANNEL_HELP[c]) for c in B.CHANNELS), level="SUPPORT",
                             colour=theme.NEUTRAL[600], wrap=True))
         self.monid_note = C.label("", level="SUPPORT", colour=theme.NEUTRAL[600], wrap=True)
@@ -640,6 +647,19 @@ class BuyersPage(QWidget):
         else:
             pills.append((i18n.t("Score {n}").format(n=h.score),
                           "ok" if h.score >= 70 else "info" if h.score >= 50 else "quiet"))
+        # One pill for an ask: its budget and how many already answered ("Rs 1,500–12,500 · 3 bids"). The pill font
+        # has no rupee sign, so it says Rs, as the WhatsApp plans do.
+        said = []
+        if h.budget:
+            said.append(h.budget.replace("₹", "Rs "))
+        if h.replies >= 0 and h.kind == B.DECLARED and h.channel != B.TENDER:
+            if h.channel == B.PROJECTS:
+                word = "{n} bid" if h.replies == 1 else "{n} bids"
+            else:
+                word = "{n} reply" if h.replies == 1 else "{n} replies"
+            said.append(i18n.t(word).format(n=h.replies))
+        if said:
+            pills.insert(0, (" · ".join(said), "ok" if 0 <= h.replies <= 5 else "info"))
         if compact:
             # Beside the panel the list is narrow: a name, a reason and ONE pill (where it stands, or its score).
             pills = pills[-1:]

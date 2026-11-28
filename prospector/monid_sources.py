@@ -148,9 +148,11 @@ def rows(source: str, output) -> list:
             if not (link and title):
                 continue
             sub, author = _s(p.get("subreddit")), _s(p.get("author"))
+            replies = p.get("numComments")
             out.append({"url": link, "title": title, "text": (title + ". " + body) if body else title,
                         "publishedDate": _day(p.get("createdUtc")), "who": f"u/{author} in r/{sub}" if author and sub else "",
-                        "source_name": f"r/{sub}" if sub else LABEL["reddit"]})
+                        "source_name": f"r/{sub}" if sub else LABEL["reddit"],
+                        "replies": int(replies) if isinstance(replies, (int, float)) else -1})
     elif source == "hn":
         for p in _items(output, "data", "results"):
             link, title = _s(p.get("permalink")) or _s(p.get("url")), _s(p.get("title"))

@@ -43,9 +43,13 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 LIST, TENDER, HIRING, NEWS, FUNDING, ASKING = "list", "tender", "hiring", "news", "funding", "asking"
-CHANNELS = (LIST, TENDER, HIRING, NEWS, FUNDING, ASKING)
+# A project someone posted, with a budget, on Freelancer.com (28-Nov-2026: 40 fitting asks a week for Prism's own
+# products, docs/BUYER_RADAR_TEST_RESULTS.md). Free and keyless, so it works for every customer.
+PROJECTS = "projects"
+CHANNELS = (LIST, TENDER, HIRING, NEWS, FUNDING, ASKING, PROJECTS)
 DECLARED, INFERRED = "declared", "inferred"
-KIND_OF = {LIST: INFERRED, TENDER: DECLARED, ASKING: DECLARED, HIRING: INFERRED, NEWS: INFERRED, FUNDING: INFERRED}
+KIND_OF = {LIST: INFERRED, TENDER: DECLARED, ASKING: DECLARED, HIRING: INFERRED, NEWS: INFERRED, FUNDING: INFERRED,
+           PROJECTS: DECLARED}
 # What a hunt searches unless the owner changes it. LIST comes first: companies that FIT the customer, found in a
 # company index and gated on size and place before any signal is searched (22-Nov-2026: signal-first searches of
 # the open web found news about companies that were never customers). News, funding, tenders and "asked online"
@@ -146,6 +150,8 @@ class Hit:
     scored_by: str = "rule"        # "model" | "rule"
     decision: str = NEW
     reason: str = ""
+    replies: int = -1              # replies a post has, or bids a project has; -1 when the source does not say
+    budget: str = ""               # a project's budget as the poster gave it ("₹1,500–12,500"); "" when none
 
     @property
     def score(self) -> int:
@@ -463,6 +469,9 @@ def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, 
                     out.append(Query(ch, t.key, f"{t.name} raises funding {loc}".strip(), num, 0, source="gnews", location=loc))
                 else:
                     out.append(Query(ch, t.key, f"{t.name} in {where} raises a funding round", num, 180))
+            elif ch == PROJECTS:
+                # Freelancer.com matches words, not sentences: the need in a few words, no "how do I".
+                out.append(Query(ch, t.key, " ".join(need.split()[:6]), num, 7, source="freelancer"))
             elif ch == ASKING:
                 if monid:
                     out.append(Query(ch, t.key, f"how do I {need}", num, 0, source="reddit"))
@@ -477,6 +486,7 @@ def estimate(offer: Offer, types: list, channels, *, preview: bool = False, moni
     """What a hunt will ask for, before it runs: {"searches", "model_calls"}.
     The model reads at most SCORE_CAP cards, SCORE_BATCH to a call."""
     q = plan_queries(offer, types, channels, preview=preview, monid=monid)
+    free = sum(1 for x in q if x.source == "freelancer")
     web = [x for x in q if x.channel != LIST]
     cards = min(SCORE_CAP, sum(x.num for x in web))
     # one more call checks the searches against what the owner wants, before any search is paid for
@@ -485,7 +495,8 @@ def estimate(offer: Offer, types: list, channels, *, preview: bool = False, moni
     if len(web) != len(q):                      # the company list: its searches, a signal lookup per company, two reads
         searches += LIST_SIGNALS_PREVIEW if preview else LIST_SIGNALS
         calls += 2
-    return {"searches": searches, "model_calls": calls}
+    # `free`: Freelancer.com searches cost nothing, so the credit estimate leaves them out.
+    return {"searches": searches, "model_calls": calls, "free": free}
 
 
 # ── the intent check ──────────────────────────────────────────────────────────
@@ -634,12 +645,35 @@ def make_hit(row: dict, q: Query, today: date, *, own_domain: str = "") -> "Hit 
     # Monid's rows say who (the company hiring) and where from ("Indeed", "r/smallbusiness"); an Exa row does not.
     who = " ".join(str(row.get("who") or "").split())[:120] or title or host
     source = " ".join(str(row.get("source_name") or "").split())[:60] or host
+    try:
+        replies = int(row.get("replies")) if row.get("replies") is not None else -1
+    except (TypeError, ValueError):
+        replies = -1
     return Hit(id=hit_id(url), channel=q.channel, kind=KIND_OF[q.channel], who=who,
                title=title, snippet=snippet[:600], url=url, source=source, published=published,
-               closes=closes, status=status, buyer_type=q.type_key)
+               closes=closes, status=status, buyer_type=q.type_key, replies=replies,
+               budget=" ".join(str(row.get("budget") or "").split())[:40])
 
 
-_RULE_INTENT = {LIST: 20, TENDER: 75, ASKING: 60, HIRING: 50, NEWS: 40, FUNDING: 45}
+def freshen(h: Hit, today: date) -> Hit:
+    """An ask is worth most while it is fresh and little-answered (28-Nov-2026 test: Reddit asks with one reply were
+    still open after days; LinkedIn asks had 150+ answers within hours). Only asks a person posted are moved:
+    a few days old with few replies goes up, a crowded or week-old one goes down."""
+    if h.kind != DECLARED or h.channel == TENDER:
+        return h
+    age = _age_days(h.published, today)
+    bump = 0
+    if age is not None and age <= 3 and 0 <= h.replies <= 5:
+        bump = 10
+    elif h.replies >= 50:
+        bump = -15
+    if age is not None and age > 7:
+        bump -= 10
+    h.intent = max(0, min(100, h.intent + bump))
+    return h
+
+
+_RULE_INTENT = {LIST: 20, TENDER: 75, ASKING: 60, HIRING: 50, NEWS: 40, FUNDING: 45, PROJECTS: 70}
 
 
 def rule_score(h: Hit) -> Hit:
@@ -656,6 +690,7 @@ def rule_score(h: Hit) -> Hit:
     h.why = {LIST: "A company that matches the kind of customer you sell to. No signal was read.",
              TENDER: "A public bid page that matched your search.",
              ASKING: "A post that matched what you sell.",
+             PROJECTS: "A project someone posted, with a budget, that matched what you sell.",
              HIRING: "Hiring for a job that uses what you sell.",
              NEWS: "A recent move that may need what you sell.",
              FUNDING: "Recently funded, so it may be buying."}[h.channel]
@@ -834,6 +869,8 @@ def hunt(offer: Offer, summary: str, types: list, channels, search, ask=None, *,
     elif live:
         res.notes.append("No model was available, so every card is scored by plain rules. Read the "
                          "evidence on each one before you act.")
+    for h in live:
+        freshen(h, today)
     kept = [h for h in live if h.decision != NOT_A_FIT]
     if list_qs:
         kept += _company_list(offer, summary, list_qs, lister, ask, res, preview=preview, on_progress=on_progress,
@@ -870,6 +907,47 @@ def _company_list(offer, summary, list_qs, lister, ask, res, *, preview, on_prog
         res.stats[k] = res.stats.get(k, 0) + v
     res.notes.extend(notes)
     return [h for h in hits if h.source not in taken]
+
+
+# ── a reply, drafted for the owner to send ────────────────────────────────────
+
+REPLY_WORDS = 130
+
+
+def reply_prompt(offer: Offer, summary: str, h: Hit) -> str:
+    """How to answer THIS ask, in the place it was asked. The owner sends it; Prism never posts (subreddits ban
+    plain ads, Freelancer.com is answered by a bid — docs/BUYER_RADAR_RESEARCH_2.md)."""
+    if h.channel == PROJECTS:
+        where = ("a bid on a Freelancer.com project. Write the proposal text: what you understood they need, how you "
+                 "would do it in two or three steps, and one question that shows you read it. No greeting fluff, "
+                 "no price unless the project names a budget")
+    elif h.channel == ASKING:
+        where = ("a reply in an online discussion (Reddit or a forum). Answer their question usefully first. Mention "
+                 "what you sell at most once, honestly as the maker ('I make …'), and offer one free thing "
+                 "(a sample or a short call). No links, no hard sell, no hashtags")
+    else:
+        where = "a short first e-mail to this organisation about what they posted. Name what you saw, offer one free thing"
+    seller = (summary or offer.text or "").strip()[:600]
+    post = (h.title + "\n" + h.snippet).strip()[:1500]
+    return (f"You write for a seller. What the seller offers: {seller}\n"
+            f"Who it is for: {(offer.ideal or '').strip()[:200]}\n\n"
+            f"What the buyer posted ({h.source}):\n{post}\n\n"
+            f"Write {where}. At most {REPLY_WORDS} words, plain English, first person, no invented facts, numbers or "
+            f"client names. Return only the text to send.")
+
+
+def draft_reply(offer: Offer, summary: str, h: Hit, ask) -> str:
+    """The reply for one card, for the owner to edit and send. BuyersError, in words, when it cannot be written."""
+    if ask is None:
+        raise BuyersError("Writing a reply needs an AI model. Add your Groq key, or ask Alphakore to switch on credits.")
+    try:
+        text = ask(reply_prompt(offer, summary, h), "draft", False, 0.4)
+    except Exception as e:                               # noqa: BLE001 — the model's words, never a trace
+        raise BuyersError(f"Couldn't write the reply: {e}") from None
+    text = (text or "").strip().strip('"').strip()
+    if not text:
+        raise BuyersError("The AI returned nothing. Try again in a minute.")
+    return text
 
 
 def decide(hits: list, ids, decision: str, reason: str = "") -> int:
@@ -1000,17 +1078,19 @@ def monid_ready(cfg: dict) -> bool:
     return (not gateway.is_pool(eff.get("exa_api_key"))) and monid_sources.available(eff)
 
 
-def make_search(cfg: dict):
-    """The `search` callable for this config, or None when there is no way to search at all.
+def make_search(cfg: dict, channels=None):
+    """The `search` callable for this config, or None when there is no way to search at all. Freelancer.com
+    projects need no key: with PROJECTS among `channels` there is always a way, and the other searches then fail
+    (counted and said) until a key is added.
 
     A query is answered by its own source: Exa (a key, or the credit pool) for tenders and for the Exa fallbacks,
     Monid (monid_sources, the owner's own key) for Indeed, Google News, Reddit and Hacker News. A Monid problem that
     is the owner's to fix (the wallet is empty, the key was refused) is kept in `search.errors` for the hunt to say,
     and stops the Monid searches that were still to run, instead of asking forty times."""
-    from . import gateway, monid_sources, signals
+    from . import freelancer_source, gateway, monid_sources, signals
     exa_key = signals.exa_key(cfg)
     monid_key = "" if gateway.is_pool(exa_key) else monid_sources.api_key(cfg)
-    if not (exa_key or monid_key):
+    if not (exa_key or monid_key or PROJECTS in set(channels or ())):
         return None
     exa = None
     if exa_key:
@@ -1020,6 +1100,8 @@ def make_search(cfg: dict):
     stopped = []
 
     def search(q):
+        if q.source == "freelancer":                    # free and keyless: on the pool and on own keys alike
+            return freelancer_source.run(q.text, days=q.days or freelancer_source.DAYS, num=q.num)
         if q.source == "exa":
             return exa(q) if exa else None
         if not monid_key or stopped:

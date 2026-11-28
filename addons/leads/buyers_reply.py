@@ -1,0 +1,53 @@
+"""
+Find buyers — the reply, for the owner to send
+──────────────────────────────────────────────
+"Write a reply" on a buyer's card ends here: the drafted text, editable, with Copy and Open the post. Prism never
+posts or bids for the owner (subreddits ban plain ads; Freelancer.com is answered by a bid from the owner's own
+account — docs/BUYER_RADAR_RESEARCH_2.md). The owner reads it, changes what they want, copies it and sends it.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QApplication, QPlainTextEdit
+
+import i18n
+import theme
+from dialogs.base import PrismDialog
+from prospector import buyers as B
+from widgets import controls as C
+
+WHERE = {B.PROJECTS: "Post it as your bid on Freelancer.com, from your own account.",
+         B.ASKING: "Post it as a reply in the discussion, from your own account. One reply per post."}
+
+
+class ReplyDialog(PrismDialog):
+    openRequested = Signal(str)                  # the post's address
+
+    def __init__(self, hit: B.Hit, text: str, parent=None):
+        super().__init__(i18n.t("Your reply"),
+                         i18n.t("Edit it, copy it and send it yourself. Prism never posts for you."),
+                         icon="pencil", parent=parent)
+        self.hit = hit
+        self.body.addWidget(C.label(hit.title or hit.who, level="CARD_TITLE", wrap=True))
+        self.body.addWidget(C.label(i18n.t(WHERE.get(hit.channel, "Send it as a short e-mail or message.")),
+                                    level="SUPPORT", colour=theme.NEUTRAL[600], wrap=True))
+        self.editor = QPlainTextEdit()
+        self.editor.setPlainText(text)
+        self.editor.setMinimumHeight(220)
+        self.body.addWidget(self.editor, 1)
+        self.note = C.label("", level="SUPPORT", colour=theme.NEUTRAL[600])
+        self.body.addWidget(self.note)
+        self.copy_btn = self.button(i18n.t("Copy"), "primary", on_click=self.copy)
+        self.open_btn = self.button(i18n.t("Open the post"), on_click=lambda: self.openRequested.emit(self.hit.url))
+        self.footer.add_secondary(self.button(i18n.t("Close"), on_click=self.reject))
+        self.footer.add_secondary(self.open_btn)
+        self.footer.set_primary(self.copy_btn)
+        self.resize(620, 480)
+
+    def text(self) -> str:
+        return self.editor.toPlainText().strip()
+
+    def copy(self) -> None:
+        """Put the reply on the clipboard. Tests patch this."""
+        QApplication.clipboard().setText(self.text())
+        self.note.setText(i18n.t("Copied. Paste it into the post."))
