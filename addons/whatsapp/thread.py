@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
+from PySide6.QtWidgets import (QBoxLayout, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 import i18n
@@ -225,13 +225,15 @@ class MediaBlock(QFrame):
         text.addWidget(meta)
         row.addLayout(text, stretch=1)
         col.addLayout(row)
+        self._actions = None
         if opens:
-            actions = QHBoxLayout()
+            actions = QBoxLayout(QBoxLayout.LeftToRight)
             actions.setSpacing(6)
-            actions.addStretch(1)
-            actions.addWidget(C.button(i18n.t("Save a copy"), "tertiary", small=True, on_click=lambda: media_lib.save_asset(self, self.media, self._problem)))
-            actions.addWidget(C.button(i18n.t("Open"), "secondary", small=True, on_click=lambda: media_lib.open_asset(self, self.media, self._problem)))
+            save = C.button(i18n.t("Save a copy"), "tertiary", small=True, on_click=lambda: media_lib.save_asset(self, self.media, self._problem))
+            open_ = C.button(i18n.t("Open"), "secondary", small=True, on_click=lambda: media_lib.open_asset(self, self.media, self._problem))
+            self._actions = (actions, save, open_)
             col.addLayout(actions)
+            self._place_actions(self.W)
         return tile
 
     def _problem(self, message: str):
@@ -250,9 +252,30 @@ class MediaBlock(QFrame):
         except RuntimeError:                                        # the bubble was redrawn while the picture was on its way
             return
 
+    def _place_actions(self, room: int):
+        """Save and Open sit side by side when both fit their own text in the tile; otherwise they stack, so neither is squeezed
+        narrower than its label (a wider font, as on Windows, or a narrow bubble)."""
+        if not self._actions:
+            return
+        lay, save, open_ = self._actions
+        need = save.sizeHint().width() + open_.sizeHint().width() + lay.spacing()
+        stacked = need > room - 18                       # the tile's own margins
+        while lay.count():
+            lay.takeAt(0)
+        if stacked:
+            lay.setDirection(QBoxLayout.TopToBottom)
+            lay.addWidget(save, 0, Qt.AlignRight)
+            lay.addWidget(open_, 0, Qt.AlignRight)
+        else:
+            lay.setDirection(QBoxLayout.LeftToRight)
+            lay.addStretch(1)
+            lay.addWidget(save)
+            lay.addWidget(open_)
+
     def fit_width(self, room: int):
         """Make the picture no wider than the bubble has room for (a narrow window), keeping its shape."""
         self._room = min(self.W, max(60, room))
+        self._place_actions(self._room)
         if self.picture is None:
             return
         if self._pm is None:
