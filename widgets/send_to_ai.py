@@ -9,12 +9,12 @@ import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel,
-                               QProgressBar, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 import core_bridge as CB
 import i18n
 import theme
+from widgets.smooth_bar import SmoothBar
 
 CONSENT_KEY = "ai_send_consent"          # config: True = "Don't ask again"
 _session = {"ok": False}                 # said yes once in this run of the app
@@ -102,7 +102,7 @@ class SendingPanel(QFrame):
         col.addWidget(self.preview)
         self.message = QLabel(message or i18n.t("Reading your drawing…"))
         col.addWidget(self.message)
-        self.bar = QProgressBar()
+        self.bar = SmoothBar()
         self.bar.setRange(0, 0)                 # the moving "working" bar
         self.bar.setTextVisible(False)
         self.bar.setFixedHeight(6)
