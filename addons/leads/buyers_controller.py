@@ -206,6 +206,11 @@ class BuyersController(QObject):
     def _hunt(self, offer, summary: str, types: list, channels, preview: bool, _chained: bool = False) -> None:
         if self._hunt_worker is not None or self._read_worker is not None:
             return
+        if offer.rivals != BS.load_offer(self.folder())[0].rivals and summary:
+            try:                                        # the competitor links are kept from the first search that uses them
+                BS.save_offer(self.folder(), offer, summary, types)
+            except StoreError:
+                pass
         if not _chained and B.LIST in set(channels or ()) and not offer.company_kinds:
             # An offer read before the company list existed cannot be searched for companies: read it again first,
             # then run this hunt, instead of running and saying so afterwards (22-Nov-2026).

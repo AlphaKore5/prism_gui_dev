@@ -117,6 +117,75 @@ class TheEngine(unittest.TestCase):
         self.assertTrue(rows and all(isinstance(r["replies"], int) for r in rows))
 
 
+class Switchers(unittest.TestCase):
+    """Unhappy with a competitor: the newest 1- and 2-star Google Play reviews of the competitors' apps the owner
+    pasted (28-Nov-2026 test: AiSensy had 6 one-star reviews in 30 days). Read through Monid's AnyAPI route."""
+    RIVALS = OFFER.__class__(OFFER.text, ideal=OFFER.ideal,
+                             rivals=("https://play.google.com/store/apps/details?id=com.aisensy.mobile&hl=en",
+                                     "com.clareai.wati", "Interakt"))
+
+    def test_a_link_or_a_package_is_read_and_a_plain_name_is_not_guessed(self):
+        apps, unread = B.rival_apps(self.RIVALS)
+        self.assertEqual([a for a, _ in apps], ["com.aisensy.mobile", "com.clareai.wati"])
+        self.assertEqual(unread, ("Interakt",))
+
+    def test_each_app_is_read_twice_one_star_then_two_and_only_with_monid(self):
+        q = B.plan_queries(self.RIVALS, _types(), (B.SWITCHERS,), monid=True)
+        self.assertEqual([(x.text, x.stars, x.days, x.source) for x in q],
+                         [("com.aisensy.mobile", 1, 30, "playstore"), ("com.aisensy.mobile", 2, 30, "playstore"),
+                          ("com.clareai.wati", 1, 30, "playstore"), ("com.clareai.wati", 2, 30, "playstore")])
+        self.assertEqual(B.plan_queries(self.RIVALS, _types(), (B.SWITCHERS,), monid=False), [])
+
+    def test_the_monid_body_asks_for_the_newest_reviews_of_one_star_rating(self):
+        body = MS.request("playstore", "com.aisensy.mobile", days=30, num=25, stars=2)["input"]["body"]
+        self.assertEqual(body, {"appId": "com.aisensy.mobile", "rating": 2, "sortBy": "newest", "recentDays": 30, "limit": 25})
+
+    def test_a_real_answer_becomes_one_card_per_reviewer(self):
+        fx = json.load(open(os.path.join(HERE, "fixtures", "monid", "playstore_reviews.json"), encoding="utf-8"))
+        rows = MS.rows("playstore", fx["output"])
+        self.assertEqual(len(rows), 6)
+        self.assertIn("&reviewId=", rows[0]["url"])
+        self.assertTrue(rows[0]["title"].startswith("1★ review of com.aisensy.mobile: "))
+        self.assertEqual(rows[0]["who"], "Reviewer 1")
+        self.assertEqual(len({r["title"] for r in rows}), 6)            # not folded together as duplicates
+        q = B.Query(B.SWITCHERS, "", "com.aisensy.mobile", 25, 30, source="playstore", stars=1)
+        h = B.make_hit(rows[0], q, date.today())
+        self.assertEqual((h.kind, h.channel), (B.INFERRED, B.SWITCHERS))
+
+    def test_the_hunt_says_which_names_it_could_not_read_and_when_monid_is_missing(self):
+        res = B.hunt(self.RIVALS, "s", _types(), (B.SWITCHERS,), lambda q: [], None, monid=False)
+        text = " ".join(res.notes)
+        self.assertIn("could not read Interakt", text)
+        self.assertIn("add your Monid key", text)
+
+    def test_the_ai_check_never_judges_a_competitor_app(self):
+        seen = []
+
+        def ask(prompt, *a):
+            seen.append(prompt)
+            return json.dumps({"checks": [{"n": 0, "keep": False, "why": "no"}]})
+        qs = B.plan_queries(self.RIVALS, _types(), (B.SWITCHERS, B.PROJECTS), monid=True)
+        kept, _notes = B.check_queries(self.RIVALS, "s", _types(), qs, ask)
+        self.assertEqual(sum(q.channel == B.SWITCHERS for q in kept), 4)
+        self.assertNotIn("com.aisensy.mobile", seen[0])
+
+    def test_the_reply_is_a_polite_move_over_message(self):
+        h = _ask_hit(channel=B.SWITCHERS, kind=B.INFERRED, source="Google Play · com.aisensy.mobile")
+        p = B.reply_prompt(OFFER, "s", h)
+        self.assertIn("bad review of a competitor's app", p)
+        self.assertIn("Never run the competitor down", p)
+
+    def test_the_links_are_kept_and_shown_again(self):
+        folder = tempfile.mkdtemp()
+        BS.save_offer(folder, self.RIVALS, "s", _types())
+        self.assertEqual(BS.load_offer(folder)[0].rivals, self.RIVALS.rivals)
+        page = BP.BuyersPage()
+        self.addCleanup(page.deleteLater)
+        page.set_offer(self.RIVALS)
+        self.assertEqual(page.offer().rivals, self.RIVALS.rivals)
+        self.assertEqual(page.channel_boxes[B.SWITCHERS].text(), "Unhappy with a competitor")
+
+
 class OnCredits(unittest.TestCase):
     def test_a_freelancer_only_search_needs_no_server_lookup(self):
         """Freelancer.com is free and keyless, so a hunt over it alone runs even where the server's hunt lookup is

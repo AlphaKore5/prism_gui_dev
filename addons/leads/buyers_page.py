@@ -37,7 +37,7 @@ from widgets import controls as C
 DOCK_MIN = 1100      # the body is at least this wide: the panel sits beside the list
 PANEL_W = 700         # the docked panel's width
 CHANNEL_LABEL = {B.LIST: "Companies like your customer", B.TENDER: "Public tender", B.HIRING: "Hiring", B.NEWS: "Company news", B.FUNDING: "Funding",
-                 B.ASKING: "Asked online", B.PROJECTS: "Posted a project"}
+                 B.ASKING: "Asked online", B.PROJECTS: "Posted a project", B.SWITCHERS: "Unhappy with a competitor"}
 CHANNEL_HELP = {
     B.LIST: "Companies that fit the size and place of your customer, then checked for a recent sign they are growing. "
             "Needs your own Exa key.",
@@ -46,7 +46,9 @@ CHANNEL_HELP = {
     B.NEWS: "New plants and expansions: a reason to call, not a request.",
     B.FUNDING: "Companies that just raised money, so they are buying.",
     B.ASKING: "People who posted that they need it. Rare for niche B2B, so it is off unless you turn it on.",
-    B.PROJECTS: "Projects posted this week on Freelancer.com, with their budget and how many have bid. Free, no key."}
+    B.PROJECTS: "Projects posted this week on Freelancer.com, with their budget and how many have bid. Free, no key.",
+    B.SWITCHERS: "People who left a 1- or 2-star review of a competitor's app in the last 30 days. Needs the "
+                 "competitors' Google Play links and your Monid key."}
 _KIND_PILL = {B.DECLARED: ("They asked", "ok"), B.INFERRED: ("Likely fit", "info")}
 
 
@@ -361,6 +363,10 @@ class BuyersPage(QWidget):
             srow.addWidget(box)
         srow.addStretch(1)
         v.addLayout(srow)
+        self.rivals_edit = QLineEdit()
+        self.rivals_edit.setPlaceholderText(i18n.t("Competitors' Google Play links, separated by commas"))
+        self.rivals_edit.textChanged.connect(self._sync)
+        v.addWidget(self.rivals_edit)
         self.again_box = QCheckBox(i18n.t("Look again every 3 days, when you open Find buyers"))
         self.again_box.toggled.connect(self.againToggled)
         v.addWidget(self.again_box)
@@ -405,7 +411,8 @@ class BuyersPage(QWidget):
     def offer(self) -> B.Offer:
         return B.Offer(text=self.offer_edit.toPlainText().strip(), website=self.site_edit.text().strip(),
                        regions=self.region_edit.text().strip(), competitors=self._competitors,
-                       ideal=self._ideal, company_kinds=self._company_kinds, max_staff=self._max_staff)
+                       ideal=self._ideal, company_kinds=self._company_kinds, max_staff=self._max_staff,
+                       rivals=tuple(r.strip() for r in self.rivals_edit.text().split(",") if r.strip())[:8])
 
     def types(self) -> list:
         """The buyer types, each carrying whether its box is ticked."""
@@ -433,6 +440,7 @@ class BuyersPage(QWidget):
         self.offer_edit.setPlainText(offer.text)
         self.site_edit.setText(offer.website)
         self.region_edit.setText(offer.regions)
+        self.rivals_edit.setText(", ".join(offer.rivals or ()))
 
     def set_monid(self, on: bool) -> None:
         """Say whether Monid's sources are on, and what the owner gets or has to do for them."""

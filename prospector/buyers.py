@@ -46,10 +46,14 @@ LIST, TENDER, HIRING, NEWS, FUNDING, ASKING = "list", "tender", "hiring", "news"
 # A project someone posted, with a budget, on Freelancer.com (28-Nov-2026: 40 fitting asks a week for Prism's own
 # products, docs/BUYER_RADAR_TEST_RESULTS.md). Free and keyless, so it works for every customer.
 PROJECTS = "projects"
-CHANNELS = (LIST, TENDER, HIRING, NEWS, FUNDING, ASKING, PROJECTS)
+# People who left a 1- or 2-star review of a competitor's app in the last 30 days: unhappy with what they use now
+# (28-Nov-2026 test: 9 such reviews of AiSensy, Interakt and Wati in a month). Needs the competitors' Google Play apps.
+SWITCHERS = "switchers"
+CHANNELS = (LIST, TENDER, HIRING, NEWS, FUNDING, ASKING, PROJECTS, SWITCHERS)
+RIVALS_MAX = 4                  # competitor apps read per hunt: two calls each (1-star and 2-star)
 DECLARED, INFERRED = "declared", "inferred"
 KIND_OF = {LIST: INFERRED, TENDER: DECLARED, ASKING: DECLARED, HIRING: INFERRED, NEWS: INFERRED, FUNDING: INFERRED,
-           PROJECTS: DECLARED}
+           PROJECTS: DECLARED, SWITCHERS: INFERRED}
 # What a hunt searches unless the owner changes it. LIST comes first: companies that FIT the customer, found in a
 # company index and gated on size and place before any signal is searched (22-Nov-2026: signal-first searches of
 # the open web found news about companies that were never customers). News, funding, tenders and "asked online"
@@ -113,6 +117,7 @@ class Offer:
     ideal: str = ""                # one line: who exactly buys it (size, country, kind of business), as read from the offer
     company_kinds: tuple = ()      # what the buying companies DO, as a company directory would say it: the list searches
     max_staff: int = 0             # the largest headcount that still fits; 0 = size does not matter / not known
+    rivals: tuple = ()             # competitors' Google Play apps, as the owner pasted them (links or package names)
 
     def domain(self) -> str:
         return host_of(self.website)
@@ -128,6 +133,8 @@ class Query:
     category: str = ""
     source: str = "exa"            # "exa", or one of monid_sources.SOURCES
     location: str = ""             # a city or state, for the sources that take one (Indeed)
+    stars: int = 0                 # Google Play reviews: the one star rating to read (1 or 2)
+    label: str = ""                # what the owner called it (a competitor's app as pasted)
 
 
 @dataclass
@@ -410,6 +417,31 @@ def read_offer(offer: Offer, ask) -> tuple:
 
 # ── the searches ──────────────────────────────────────────────────────────────
 
+_PACKAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
+
+
+def app_id(text: str) -> str:
+    """A Google Play package name from what the owner pasted: a store link (…details?id=com.x.y) or the package
+    itself. "" for a plain name: Google Play's own search was failing on 28-Nov-2026, so a name is not guessed."""
+    raw = (text or "").strip()
+    m = re.search(r"[?&]id=([A-Za-z0-9_.]+)", raw)
+    if m:
+        raw = m.group(1)
+    return raw if _PACKAGE.match(raw) else ""
+
+
+def rival_apps(offer: Offer) -> tuple:
+    """((package, as pasted), …) for the competitor apps that could be read, and the names that could not."""
+    apps, unread = [], []
+    for item in offer.rivals or ():
+        pkg = app_id(str(item))
+        if pkg and pkg not in [a for a, _ in apps]:
+            apps.append((pkg, str(item).strip()))
+        elif not pkg and str(item).strip():
+            unread.append(str(item).strip())
+    return tuple(apps[:RIVALS_MAX]), tuple(unread)
+
+
 def _where(offer: Offer) -> str:
     return (offer.regions or "").strip()[:80] or "India"
 
@@ -438,6 +470,12 @@ def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, 
     where = _where(offer)
     loc = _location(offer)
     out = []
+    if SWITCHERS in wanted and monid:
+        # Not per buyer type: one read per competitor app and star rating, the newest 30 days.
+        for pkg, label in rival_apps(offer)[0][:2 if preview else RIVALS_MAX]:
+            for stars in (1, 2):
+                out.append(Query(SWITCHERS, "", pkg, 10 if preview else 25, 30, source="playstore", stars=stars,
+                                 label=label))
     if LIST in wanted:
         # No fallback to a buyer type's name: "Founder / Owner" as a company search finds nothing worth reading (22-Nov-2026).
         kinds = [k for k in (offer.company_kinds or ()) if str(k).strip()]
@@ -446,8 +484,8 @@ def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, 
     for t in live:
         need = (t.needs or [t.name])[0]
         for ch in wanted:
-            if ch == LIST:
-                continue                                   # planned above, from the company kinds
+            if ch in (LIST, SWITCHERS):
+                continue                                   # planned above: from the company kinds, from the rival apps
             if ch == TENDER:
                 text = (f"open tender or request for quotation inviting bids for {need}, "
                         f"{where}, bid submission closing date")
@@ -533,6 +571,16 @@ def check_queries(offer: Offer, summary: str, types: list, queries: list, ask, l
     search runs as planned, and the owner is told it was not checked."""
     if not queries:
         return queries, []
+    # A competitor's app is the owner's own choice, not a search phrase to judge: those reads always run.
+    fixed = [q for q in queries if q.channel == SWITCHERS]
+    queries = [q for q in queries if q.channel != SWITCHERS]
+    if not queries:
+        return fixed, []
+    kept, notes = _check(offer, summary, types, queries, ask, learned)
+    return fixed + kept, notes
+
+
+def _check(offer: Offer, summary: str, types: list, queries: list, ask, learned: str = "") -> tuple:
     names = {t.key: t.name for t in types}
     try:
         raw = ask(check_prompt(offer, summary, names, queries, learned), "qualify", True, 0.1)
@@ -673,7 +721,7 @@ def freshen(h: Hit, today: date) -> Hit:
     return h
 
 
-_RULE_INTENT = {LIST: 20, TENDER: 75, ASKING: 60, HIRING: 50, NEWS: 40, FUNDING: 45, PROJECTS: 70}
+_RULE_INTENT = {LIST: 20, TENDER: 75, ASKING: 60, HIRING: 50, NEWS: 40, FUNDING: 45, PROJECTS: 70, SWITCHERS: 55}
 
 
 def rule_score(h: Hit) -> Hit:
@@ -691,6 +739,7 @@ def rule_score(h: Hit) -> Hit:
              TENDER: "A public bid page that matched your search.",
              ASKING: "A post that matched what you sell.",
              PROJECTS: "A project someone posted, with a budget, that matched what you sell.",
+             SWITCHERS: "Left a bad review of a competitor's app in the last 30 days.",
              HIRING: "Hiring for a job that uses what you sell.",
              NEWS: "A recent move that may need what you sell.",
              FUNDING: "Recently funded, so it may be buying."}[h.channel]
@@ -788,9 +837,21 @@ def hunt(offer: Offer, summary: str, types: list, channels, search, ask=None, *,
     today = today or date.today()
     queries = plan_queries(offer, types, channels, preview=preview, monid=monid)
     stale = LIST in set(channels or ()) and not any(q.channel == LIST for q in queries)
+    switch_notes = []
+    if SWITCHERS in set(channels or ()):
+        _apps, unread = rival_apps(offer)
+        if unread:
+            switch_notes.append("Unhappy with a competitor could not read " + ", ".join(unread[:4]) + ": paste the "
+                                "app's Google Play link instead of its name.")
+        if not _apps and not unread:
+            switch_notes.append("Unhappy with a competitor needs your competitors' Google Play links.")
+        elif _apps and not monid:
+            switch_notes.append("Unhappy with a competitor reads Google Play reviews through Monid: add your Monid "
+                                "key (MONID_API_KEY). It is not on credits yet.")
     planned = len(queries)
     res = HuntResult(stats={"searches": planned, "failed": 0, "rows": 0, "closed": 0,
                             "vendors": 0, "duplicates": 0, "skipped": 0})
+    res.notes.extend(switch_notes)
     if stale:
         res.notes.append("Companies like your customer was skipped: your offer was read before Prism knew what your "
                          "buyers' companies do. Press Find my buyers to read it again, then run this.")
@@ -925,6 +986,10 @@ def reply_prompt(offer: Offer, summary: str, h: Hit) -> str:
         where = ("a reply in an online discussion (Reddit or a forum). Answer their question usefully first. Mention "
                  "what you sell at most once, honestly as the maker ('I make …'), and offer one free thing "
                  "(a sample or a short call). No links, no hard sell, no hashtags")
+    elif h.channel == SWITCHERS:
+        where = ("a short, polite first message to someone who left a bad review of a competitor's app. Name the exact "
+                 "problem they had, say plainly how yours handles it, offer one free thing (moving them over, a setup "
+                 "call). Never run the competitor down")
     else:
         where = "a short first e-mail to this organisation about what they posted. Name what you saw, offer one free thing"
     seller = (summary or offer.text or "").strip()[:600]
@@ -1107,7 +1172,8 @@ def make_search(cfg: dict, channels=None):
         if not monid_key or stopped:
             return None
         try:
-            return monid_sources.run(q.source, q.text, key=monid_key, location=q.location, days=q.days, num=q.num)
+            return monid_sources.run(q.source, q.text, key=monid_key, location=q.location, days=q.days, num=q.num,
+                                     stars=q.stars)
         except monid_sources.MonidError as e:
             errors.append(str(e))
             stopped.append(1)

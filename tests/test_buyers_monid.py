@@ -202,15 +202,15 @@ class ThePlan(unittest.TestCase):
 
     def by_channel(self, **kw):
         out = {}
-        for q in B.plan_queries(self.offer, self.types, tuple(c for c in B.CHANNELS if c not in (B.LIST, B.PROJECTS)), **kw):
-            # PROJECTS is Freelancer.com's own free API (Buyer Radar, 28-Nov-2026): never Exa, never Monid
+        for q in B.plan_queries(self.offer, self.types, tuple(c for c in B.CHANNELS if c not in (B.LIST, B.PROJECTS, B.SWITCHERS)), **kw):
+            # PROJECTS (Freelancer.com's free API) and SWITCHERS (competitor reviews, Monid only) are never Exa
             out.setdefault(q.channel, []).append(q)
         return out
 
     def test_without_monid_everything_is_an_exa_search_as_before(self):
         plan = self.by_channel()
         self.assertTrue(all(q.source == "exa" for qs in plan.values() for q in qs))
-        self.assertEqual([len(plan[c]) for c in B.CHANNELS if c not in (B.LIST, B.PROJECTS)], [1, 1, 1, 1, 1])
+        self.assertEqual([len(plan[c]) for c in B.CHANNELS if c not in (B.LIST, B.PROJECTS, B.SWITCHERS)], [1, 1, 1, 1, 1])
         self.assertIn("raises a funding round", plan[B.FUNDING][0].text)
 
     def test_with_monid_hiring_is_indeed_news_and_funding_are_google_news_and_asking_is_two(self):

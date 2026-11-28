@@ -126,6 +126,7 @@ def load_offer(folder) -> "tuple[B.Offer, str, list]":
                     ideal=str(o.get("ideal") or ""),
                     company_kinds=tuple(str(k) for k in (o.get("company_kinds") or []) if str(k).strip()),
                     max_staff=int(o.get("max_staff") or 0),
+                    rivals=tuple(str(r) for r in (o.get("rivals") or []) if str(r).strip())[:8],
                     channels=tuple(c for c in (o.get("channels") or []) if c in B.CHANNELS))
     types = []
     for t in row.get("types") or []:

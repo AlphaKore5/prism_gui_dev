@@ -8,6 +8,9 @@ dates and the organisation already in the answer, for a fraction of a cent a cal
   gnews    litescrape /google/news     news by topic and country: a funding round, a new plant.
   reddit   anyapi /reddit.search       posts that ask for a tool or a vendor.
   hn       anyapi /hackernews.search   the same, on Hacker News.
+  playstore anyapi /playstore.reviews  a competitor app's newest 1- or 2-star reviews: people unhappy with what
+                                       they use now (28-Nov-2026, Buyer Radar). Litescrape's endpoint answered
+                                       "no upstreams available" that day; AnyAPI's answered.
 
 What was read from the real answers (22-Nov-2026) and is pinned by tests/fixtures/monid:
 
@@ -16,6 +19,7 @@ What was read from the real answers (22-Nov-2026) and is pinned by tests/fixture
   · News:    output.articles[]      title, link, published_at, source
   · Reddit:  output.data.posts[]    title, selftext, url, createdUtc, author, subreddit
   · HN:      output.data.results[]  title, permalink, createdUtc, author, points
+  · Play:    output.data.items[]    appId, author, createdUtc, rating, text, version, id
 
 Each is turned into the SAME row the Exa search gives (url, title, text, publishedDate) plus `who` and
 `source_name` where the answer names them, so the rest of the hunt does not know where a row came from.
@@ -38,8 +42,9 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 MONID_URL = "https://api.monid.ai"
-SOURCES = ("indeed", "gnews", "reddit", "hn")
-LABEL = {"indeed": "Indeed", "gnews": "Google News", "reddit": "Reddit", "hn": "Hacker News"}
+SOURCES = ("indeed", "gnews", "reddit", "hn", "playstore")
+LABEL = {"indeed": "Indeed", "gnews": "Google News", "reddit": "Reddit", "hn": "Hacker News", "playstore": "Google Play"}
+PLAY_URL = "https://play.google.com/store/apps/details?id="
 MAX_COST = 0.02                 # dollars per run: the most any of these endpoints should ever cost
 ROWS_MAX = 25
 
@@ -58,8 +63,10 @@ def available(cfg: dict | None = None) -> bool:
 
 # ── what to ask ───────────────────────────────────────────────────────────────
 
-def request(source: str, text: str, *, location: str = "", country: str = "IN", days: int = 0, num: int = 10) -> dict:
-    """The POST /v1/run body for one search. ValueError for a source this module does not have."""
+def request(source: str, text: str, *, location: str = "", country: str = "IN", days: int = 0, num: int = 10,
+            stars: int = 0) -> dict:
+    """The POST /v1/run body for one search. ValueError for a source this module does not have. For "playstore",
+    `text` is the app's package name and `stars` the one star rating to read (1 or 2)."""
     text = " ".join((text or "").split())[:300]
     country = (country or "IN").upper()[:2]
     if source == "indeed":
@@ -80,6 +87,10 @@ def request(source: str, text: str, *, location: str = "", country: str = "IN", 
     if source == "hn":
         return {"provider": "anyapi", "endpoint": "/hackernews.search", "maxCost": MAX_COST,
                 "input": {"body": {"query": text, "tags": "story"}}}
+    if source == "playstore":
+        return {"provider": "anyapi", "endpoint": "/playstore.reviews", "maxCost": MAX_COST,
+                "input": {"body": {"appId": text, "rating": max(1, min(int(stars or 1), 5)), "sortBy": "newest",
+                                   "recentDays": max(1, min(int(days or 30), 365)), "limit": max(1, min(int(num), 100))}}}
     raise ValueError(f"unknown source {source!r}")
 
 
@@ -162,6 +173,20 @@ def rows(source: str, output) -> list:
             out.append({"url": link, "title": title, "text": title + (f" ({ext})" if ext else ""),
                         "publishedDate": _day(p.get("createdUtc")), "who": f"{_s(p.get('author'))} on Hacker News" if p.get("author") else "",
                         "source_name": LABEL["hn"]})
+    elif source == "playstore":
+        for r in _items(output, "data", "items"):
+            text, app, rid = _s(r.get("text"), 1500), _s(r.get("appId")), _s(r.get("id"))
+            if not (text and app and rid):
+                continue
+            stars = r.get("rating")
+            stars = int(stars) if isinstance(stars, (int, float)) else 0
+            author = _s(r.get("author"), 80)
+            start = text[:70] + ("…" if len(text) > 70 else "")
+            out.append({"url": f"{PLAY_URL}{app}&reviewId={rid}",
+                        "title": (f"{stars}★ review of {app}: " if stars else f"Review of {app}: ") + start,
+                        "text": text, "publishedDate": _day(r.get("createdUtc")),
+                        "who": author or "A Google Play reviewer", "source_name": f"Google Play · {app}",
+                        "stars": stars})
     return out[:ROWS_MAX]
 
 
@@ -186,14 +211,14 @@ def _get(url: str, headers: dict, timeout: int):
 
 
 def run(source: str, text: str, *, key: str, location: str = "", country: str = "IN", days: int = 0, num: int = 10,
-        post=None, get=None, max_wait: float = 45.0, sleep=time.sleep):
+        stars: int = 0, post=None, get=None, max_wait: float = 45.0, sleep=time.sleep):
     """One search. A list of rows (maybe empty) when Monid answered, None when it could not (the provider was
     down, nothing was charged). MonidError, in words for the owner, when the key or the wallet is the problem.
     `post(url, headers, body, timeout)` and `get(url, headers, timeout)` -> (status, json) are test seams."""
     post, get = post or _post, get or _get
     headers = {"Authorization": "Bearer " + key, "X-Monid-Client": "prism-desktop", "Idempotency-Key": uuid.uuid4().hex}
     status, data = post(MONID_URL + "/v1/run", headers, request(source, text, location=location, country=country,
-                                                                  days=days, num=num), 60)
+                                                                  days=days, num=num, stars=stars), 60)
     if status in (401, 403):
         raise MonidError("Monid refused the API key. Check MONID_API_KEY.")
     if status == 402 or (isinstance(data, dict) and data.get("errorCode") == "WALLET_INSUFFICIENT_FUNDS"):

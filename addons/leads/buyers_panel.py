@@ -35,7 +35,7 @@ from widgets import controls as C
 from widgets import icons
 
 CHANNEL = {B.LIST: "Company list", B.TENDER: "Public tender", B.HIRING: "Hiring", B.NEWS: "Company news", B.FUNDING: "Funding",
-           B.ASKING: "Asked online", B.PROJECTS: "Posted a project"}
+           B.ASKING: "Asked online", B.PROJECTS: "Posted a project", B.SWITCHERS: "Unhappy with a competitor"}
 KIND = {B.DECLARED: "They asked or invited bids", B.INFERRED: "Likely fit, from what they did"}
 TABS = (("buyer", "Buyer"), ("page", "The page"), ("fields", "All fields"))
 
@@ -305,7 +305,8 @@ class BuyerPanel(QWidget):
             col.addWidget(self.open_link)
         words = i18n.t("Found by searching " + {B.LIST: "company profiles", B.TENDER: "public tenders", B.HIRING: "job posts",
                                                   B.NEWS: "company news", B.FUNDING: "funding news",
-                                                  B.ASKING: "online posts", B.PROJECTS: "projects posted on Freelancer.com"}[h.channel])
+                                                  B.ASKING: "online posts", B.PROJECTS: "projects posted on Freelancer.com",
+                                                  B.SWITCHERS: "bad reviews of a competitor's app"}[h.channel])
         col.addWidget(_label(words, "pMuted"))
         lay.addWidget(box)
 

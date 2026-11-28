@@ -17,7 +17,9 @@ from prospector import buyers as B
 from widgets import controls as C
 
 WHERE = {B.PROJECTS: "Post it as your bid on Freelancer.com, from your own account.",
-         B.ASKING: "Post it as a reply in the discussion, from your own account. One reply per post."}
+         B.ASKING: "Post it as a reply in the discussion, from your own account. One reply per post.",
+         B.SWITCHERS: "Find the reviewer's business first; send it as a short e-mail or WhatsApp, never as a reply "
+                      "under their review."}
 
 
 class ReplyDialog(PrismDialog):
