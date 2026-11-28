@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QPushButton, QVBoxLa
 
 import i18n
 import theme
+from widgets.smooth_bar import ease_toward, paint_bar
 
 MODES = ("stages", "ring", "orb")
 _MAX_SEGMENTS = 12
@@ -58,6 +59,7 @@ class Loader(QFrame):
         self._message = ""
         self._since = 0.0
         self._phase = 0.0
+        self._shown = 0.0           # the fill as drawn; eases toward _target()
         self.setObjectName("prismLoader")
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.setAccessibleName(i18n.t("Progress"))
@@ -83,10 +85,17 @@ class Loader(QFrame):
     def setRange(self, lo: int, hi: int):
         self._lo, self._hi = int(lo), int(hi)
         self._value = max(self._lo, min(self._value, self._hi))
-        self.update()
+        self._retarget()
 
     def setValue(self, value: int):
         self._value = int(value)
+        self._retarget()
+
+    def _retarget(self):
+        """The fill eases toward its value while the loader is on screen and
+        moving; otherwise (hidden, finished, idle) it is simply there."""
+        if not (self.isVisible() and self._active):
+            self._shown = self._target() or 0.0
         self.update()
 
     def maximum(self) -> int:
@@ -121,11 +130,11 @@ class Loader(QFrame):
     def set_stages(self, names: list):
         self._stages = list(names or [])
         self._stage = 0
-        self.update()
+        self._retarget()
 
     def set_stage(self, index: int):
         self._stage = max(0, int(index))
-        self.update()
+        self._retarget()
 
     def set_stoppable(self, on: bool):
         self._stoppable = bool(on)
@@ -162,7 +171,7 @@ class Loader(QFrame):
                 self._tick.start()
             else:
                 self._tick.stop()
-        self.update()
+        self._retarget()
 
     def _height(self) -> int:
         if self._bare:
@@ -195,6 +204,8 @@ class Loader(QFrame):
 
     def _advance(self):
         self._phase = (self._phase + 0.02) % 1.0
+        target = self._target()
+        self._shown = ease_toward(self._shown, target or 0.0)
         self.update()
 
     # ── painting ──────────────────────────────────────────────────────────
@@ -234,34 +245,33 @@ class Loader(QFrame):
             self._paint_names(p, w, 26 + 10, text, quiet)
 
     def _paint_segments(self, p, y, ink, track):
-        w = self.width()
+        """One continuous bar. With named stages the fill is the finished
+        stages plus the share of the current one; unknown progress slides a
+        pill through the current stage."""
         n = self._segments()
-        gap = 5
-        seg_w = (w - gap * (n - 1)) / n
         frac = self.fraction
-        p.setPen(Qt.NoPen)
-        for i in range(n):
-            x = i * (seg_w + gap)
-            rect = QRectF(x, y, seg_w, 5)
-            p.setBrush(track)
-            p.drawRoundedRect(rect, 2.5, 2.5)
-            fill = self._segment_fill(i, n, frac)
-            if fill > 0:
-                p.setBrush(ink)
-                p.drawRoundedRect(QRectF(x, y, seg_w * fill, 5), 2.5, 2.5)
-            elif self._is_sweeping(i, n, frac):
-                p.save()
-                p.setClipRect(rect)
-                span = seg_w * 0.45
-                sx = x - span + (seg_w + span) * self._phase * 1.0
-                p.setBrush(ink)
-                p.drawRoundedRect(QRectF(sx, y, span, 5), 2.5, 2.5)
-                p.restore()
+        rect = QRectF(0, y, self.width(), 5)
+        sliding = self._phase if frac is None and self._active else None
+        if self._stages:
+            paint_bar(p, rect, self._shown, sliding,
+                      self._stage / n, (self._stage + 1) / n)
+        else:
+            paint_bar(p, rect, self._shown, sliding)
+        return frac
+
+    def _target(self) -> float | None:
+        """Where the fill is heading: 0..1 of the whole strip, or None."""
+        frac = self.fraction
+        n = self._segments()
+        if self._stages:
+            if frac is None:
+                return min(1.0, self._stage / n)
+            return min(1.0, (self._stage + frac) / n)
         return frac
 
     def _paint_names(self, p, w, names_y, text, quiet):
         n = self._segments()
-        gap = 5
+        gap = 0
         seg_w = (w - gap * (n - 1)) / n
         if True:
             for i, name in enumerate(self._stages):
@@ -274,29 +284,6 @@ class Loader(QFrame):
                 label = QFontMetrics(f).elidedText(name, Qt.ElideRight, int(seg_w))
                 p.drawText(QRectF(x, names_y, seg_w, 16), Qt.AlignLeft | Qt.AlignVCenter, label)
             p.setFont(self.font())
-
-    def _segment_fill(self, i: int, n: int, frac) -> float:
-        if self._stages:
-            if i < self._stage:
-                return 1.0
-            if i == self._stage and frac is not None:
-                return frac
-            return 0.0
-        if frac is None:
-            return 0.0
-        if n == 1:
-            return frac
-        done = self._value - self._lo
-        return 1.0 if i < done else 0.0
-
-    def _is_sweeping(self, i: int, n: int, frac) -> bool:
-        if not self._active:
-            return False
-        if frac is not None and not self._stages and n > 1:
-            return i == self._value - self._lo       # next segment is working
-        if self._stages:
-            return i == self._stage and frac is None
-        return frac is None and i == 0
 
     def _paint_side(self, p, fm, ink, track, quiet, text, clock, right):
         """Ring or orb at the left, the words beside it."""
