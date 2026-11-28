@@ -3,13 +3,12 @@ Install it now?" Opened from Settings > Components and from the first press of
 a feature whose part is missing (offer_for_feature)."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import QProgressBar
-
 import deps
 import i18n
 from deps_worker import ComponentInstallWorker
 from dialogs.base import PrismDialog
 from widgets import controls as C
+from widgets.smooth_bar import SmoothBar
 
 
 class ComponentInstallDialog(PrismDialog):
@@ -31,7 +30,7 @@ class ComponentInstallDialog(PrismDialog):
             (why + "\n\n" if why else "") + deps.consent_line(key),
             level="SUPPORT", wrap=True)
         self.body.addWidget(self._body)
-        self.bar = QProgressBar()
+        self.bar = SmoothBar()
         self.bar.setRange(0, 100)
         self.bar.setTextVisible(False)
         self.bar.hide()
