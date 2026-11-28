@@ -216,6 +216,7 @@ class ProfilePanel(QFrame):
         head.addWidget(C.Avatar(who, 68, avatar_colour(who, bool(c.get("opted_out")))), alignment=Qt.AlignHCenter)
         name = C.label(who, level="SECTION", weight=700, wrap=True)
         name.setAlignment(Qt.AlignHCenter)
+        name.setToolTip(who)
         head.addWidget(name)
         phone = c.get("phone") or ""
         if phone:
@@ -258,10 +259,10 @@ class ProfilePanel(QFrame):
             if not v:
                 continue
             line = QHBoxLayout()
-            line.addWidget(C.label(k, level="SUPPORT", colour=theme.NEUTRAL[600]))
-            val = C.label(str(v), level="SUPPORT", weight=600, wrap=True)
-            val.setAlignment(Qt.AlignRight)
-            line.addWidget(val, stretch=1)                      # the value takes the rest of the row, so it can wrap and is never squeezed out
+            line.addWidget(C.label(k, level="SUPPORT", colour=theme.NEUTRAL[600]))      # the caption keeps its words; the value is what shortens
+            val = ui.elided(str(v), level="SUPPORT", weight=600)
+            val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            line.addWidget(val, stretch=1)                      # the value takes the rest of the row and shortens (full text in the tooltip) rather than widen the panel
             col.addLayout(line)
         return box
 
@@ -295,10 +296,12 @@ class ProfilePanel(QFrame):
             col.addWidget(C.label(i18n.t("Nothing saved yet. Use Edit to add details such as their city."), level="META", colour=theme.NEUTRAL[600], wrap=True))
         for k, v in sorted(attrs.items()):
             line = QHBoxLayout()
-            line.addWidget(C.label(k, level="SUPPORT", colour=theme.NEUTRAL[600]))
-            val = C.label(str(v), level="SUPPORT", weight=600, wrap=True)
-            val.setAlignment(Qt.AlignRight)
-            line.addWidget(val, stretch=1)                      # the value takes the rest of the row, so it can wrap and is never squeezed out
+            key = ui.elided(str(k), keep_width=True, level="SUPPORT", colour=theme.NEUTRAL[600])
+            key.setMaximumWidth(150)
+            line.addWidget(key)
+            val = ui.elided(str(v), level="SUPPORT", weight=600)
+            val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            line.addWidget(val, stretch=1)                      # the value takes the rest of the row and shortens (full text in the tooltip) rather than widen the panel
             col.addLayout(line)
         return box
 
@@ -327,7 +330,7 @@ class ProfilePanel(QFrame):
         box, col = self._box(i18n.t("Campaigns they got"))
         for it in items[:5]:
             line = QHBoxLayout()
-            line.addWidget(C.label(it.get("name") or "", level="SUPPORT", weight=600), stretch=1)
+            line.addWidget(ui.elided(it.get("name") or "", level="SUPPORT", weight=600), stretch=1)
             line.addWidget(C.label(short_time(str(it.get("at") or "")), level="META", colour=theme.NEUTRAL[600]))
             col.addLayout(line)
         return box

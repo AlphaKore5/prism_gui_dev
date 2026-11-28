@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QEvent, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
@@ -179,6 +179,8 @@ class MediaBlock(QFrame):
         col.setSpacing(0)
         kind = media.get("kind") or "document"
         self.picture = None
+        self._pm = None                                     # the picture as fetched, to scale again when the bubble's room changes
+        self._room = self.W
         if not media.get("ready") or not media.get("id"):
             col.addWidget(self._tile(kind, media_lib.kind_name(kind), i18n.t("Fetching the file…"), opens=False))
         elif kind == "image" and int(media.get("size") or 0) <= 3 * 1024 * 1024:
@@ -212,9 +214,8 @@ class MediaBlock(QFrame):
         row.addWidget(glyph)
         text = QVBoxLayout()
         text.setSpacing(0)
-        name = QLabel()
+        name = ui.ElidedLabel(title, mode=Qt.ElideMiddle)                  # a long file name keeps its start and its ending, whatever room the bubble has
         name.setFont(_font(13, 700))
-        name.setText(QFontMetrics(name.font()).elidedText(title, Qt.ElideMiddle, self.W - 74))      # a long file name keeps its start and its ending
         name.setStyleSheet(f"color: {theme.TEXT}; background: transparent;")
         name.setToolTip(title)
         text.addWidget(name)
@@ -243,12 +244,23 @@ class MediaBlock(QFrame):
             pm = media_lib.pixmap_from(data)
             if pm.isNull():
                 return
-            fit = pm.scaled(self.W, 260, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.picture.setFixedSize(fit.width(), fit.height())
-            self.picture.setPixmap(fit)
+            self._pm = pm
             self.picture.setStyleSheet("background: transparent; border-radius: 10px;")
+            self.fit_width(self._room)
         except RuntimeError:                                        # the bubble was redrawn while the picture was on its way
             return
+
+    def fit_width(self, room: int):
+        """Make the picture no wider than the bubble has room for (a narrow window), keeping its shape."""
+        self._room = min(self.W, max(60, room))
+        if self.picture is None:
+            return
+        if self._pm is None:
+            self.picture.setFixedSize(self._room, 150)
+            return
+        fit = self._pm.scaled(self._room, 260, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.picture.setFixedSize(fit.width(), fit.height())
+        self.picture.setPixmap(fit)
 
     def _open_picture(self):
         media_lib.fetch(self, self.media["id"], self._show_picture, failed=lambda m, _d: self._problem(m))
@@ -338,6 +350,7 @@ class Bubble(QFrame):
         wide = max(min(max_text, rect.width() + 4), meta_w)
         if self.media_block is not None:
             self.media_block.setFixedWidth(min(MediaBlock.W, max_text))
+            self.media_block.fit_width(max_text)
             wide = max(wide, self.media_block.width())
         self.body.setFixedWidth(wide)
 
@@ -565,6 +578,9 @@ class MessageThread(QScrollArea):
 class _Entry(QPlainTextEdit):
     submitted = Signal()
 
+    def minimumSizeHint(self) -> QSize:                    # noqa: N802
+        return QSize(80, 30)                               # Qt asks for ~68px high; the composer sets its own height (see Composer._grow)
+
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) and \
                 not (event.modifiers() & Qt.ShiftModifier):
@@ -653,6 +669,7 @@ class Composer(QFrame):
     def _grow(self):
         h = self._wanted_height() + 8                               # + the frame's own top and bottom margin
         self.setFixedHeight(max(self.MIN_H, min(self.MAX_H, h)))
+        self.layout().invalidate()                                  # re-place the buttons for the height it ended up with, even if the pane was hidden while it changed
         self.edit.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if h > self.MAX_H else Qt.ScrollBarAlwaysOff)
         n = len(self.edit.toPlainText())
         over = n > _MAX_TEXT

@@ -99,6 +99,23 @@ class NotesDialog(PrismDialog):
                 failed=lambda m, _d: (self.add_btn.setEnabled(True), self.say(m, error=True)))
 
 
+class _Buttons:
+    """The bar's action buttons, added to and cleared from the bar's wrapping row without touching the status pill beside them."""
+
+    def __init__(self, row):
+        self._row, self._items = row, []
+
+    def addWidget(self, widget):
+        self._items.append(widget)
+        self._row.addWidget(widget)
+
+    def clear(self):
+        for w in self._items:
+            self._row.removeWidget(w)
+            ui.discard(w)
+        self._items = []
+
+
 class ConversationBar(QFrame):
     """The strip under a chat's header."""
     changed = Signal()                  # an action finished: refresh the chat and the list
@@ -109,15 +126,11 @@ class ConversationBar(QFrame):
         self.setObjectName("waConvBar")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setStyleSheet(f"#waConvBar {{ border-bottom: 1px solid {theme.HAIRLINE}; background: rgba(0,0,0,0.02); }}")
-        self.row = QHBoxLayout(self)
+        self.row = ui.WrapRow(self, h_space=theme.SPACE_2, v_space=theme.SPACE_1)     # the pill and the buttons step down a line on a narrow chat
         self.row.setContentsMargins(theme.SPACE_5, theme.SPACE_2, theme.SPACE_4, theme.SPACE_2)
-        self.row.setSpacing(theme.SPACE_2)
         self.pill = C.Pill("", "quiet")
         self.row.addWidget(self.pill)
-        self.row.addStretch(1)
-        self.buttons = QHBoxLayout()
-        self.buttons.setSpacing(theme.SPACE_1)
-        self.row.addLayout(self.buttons)
+        self.buttons = _Buttons(self.row)
         self.cid, self.who, self.notes_btn = "", "", None
         self.agents: list = []
         self.me = ""
@@ -129,7 +142,7 @@ class ConversationBar(QFrame):
         words, tone = state_words(state, agents, me)
         self.pill.setText(words)
         self.pill.set_tone(tone)
-        ui.clear(self.buttons)
+        self.buttons.clear()
         status = (state or {}).get("status") or "active"
         quiet = not (state or {}).get("window_open", True) and status in ("new", "active")      # History: nothing to take over
         if quiet:
