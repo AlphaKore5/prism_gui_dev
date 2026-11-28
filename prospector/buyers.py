@@ -79,6 +79,10 @@ WEAK_BELOW = 40                 # a card scoring under this is a weak match: cou
 SCORE_BATCH = 12                # cards to a model call: fewer calls, so fewer rate-limit waits
 SCORE_PAUSE = 2.0               # seconds between model calls: a free Groq key allows only so many tokens a minute
 CARD_TEXT = 260                 # characters of a page the model reads per card
+# A post, a project or a review is read WHOLE (28-Nov-2026: judged by their first lines, 39 of 45 asks that looked like
+# buyers were not — an essay, a founder researching, someone wanting it free, a business not started yet).
+ASK_TEXT = 1200
+ASK_CHANNELS = ("asking", "projects", "switchers")
 
 # Hosts that are never a buyer: social feeds, directories, aggregators of
 # company data. (Tender portals and job boards are NOT here — they are evidence.)
@@ -697,10 +701,54 @@ def make_hit(row: dict, q: Query, today: date, *, own_domain: str = "") -> "Hit 
         replies = int(row.get("replies")) if row.get("replies") is not None else -1
     except (TypeError, ValueError):
         replies = -1
+    keep = ASK_TEXT if q.channel in ASK_CHANNELS else 600
     return Hit(id=hit_id(url), channel=q.channel, kind=KIND_OF[q.channel], who=who,
-               title=title, snippet=snippet[:600], url=url, source=source, published=published,
+               title=title, snippet=snippet[:keep], url=url, source=source, published=published,
                closes=closes, status=status, buyer_type=q.type_key, replies=replies,
                budget=" ".join(str(row.get("budget") or "").split())[:40])
+
+
+_DOUBTS = (
+    ("a story or a lesson, not a request",
+     r"here'?s what (actually )?happened|lessons? (i )?learn|what i learned|my experience with|unpopular opinion|"
+     r"i stopped |a thread on|tips for|how i (built|grew|got)"),
+    ("someone researching or building a product, not buying",
+     r"we'?re building|we are building|i'?m building|i built|building a (tool|saas|product|platform)|would you (use|pay)|"
+     r"curious (how|to know|what)|validat|market research|feedback on (my|our)|roast my|for my (startup|saas) idea"),
+    ("wants it free or to avoid paying",
+     r"for free\b|free (tool|alternative|option)|without paying|bypass|any way around|avoid (the )?(charge|payment|fee)|"
+     r"don'?t want to pay|no budget"),
+    ("a business not started yet",
+     r"planning to start|thinking of starting|want to start|about to start|before i start|setting up (a|my|our) |"
+     r"start(ing)? (a|my) .{0,30}business"),
+    ("someone selling services, not buying",
+     r"i (can|will) (help|build|do)|we offer|our services|hire me|available for (work|projects|hire)|dm me for|"
+     r"looking for clients|\[for hire\]|my portfolio"),
+)
+
+
+def doubts(h: Hit) -> list:
+    """The reasons a careful reader would doubt this ask is a buyer, read from its whole text (the 28-Nov-2026 review
+    of 45 asks, by hand). Plain rules: they only lower a card, and the model is told them as a warning."""
+    if h.channel not in ASK_CHANNELS:
+        return []
+    text = f"{h.title} {h.snippet}"
+    return [why for why, rx in _DOUBTS if re.search(rx, text, re.I)]
+
+
+_SMALL = re.compile(r"^(?:(₹|Rs\.?\s?|INR\s?)|(\$|USD\s?))?\s*([\d,]+)(?:\s*[–-]\s*([\d,]+))?")
+
+
+def budget_too_small(budget: str) -> bool:
+    """A project whose whole budget could not pay for a month of what is sold: under ₹1,000, or under $15."""
+    m = _SMALL.match((budget or "").strip())
+    if not m or not (m.group(1) or m.group(2)):
+        return False
+    try:
+        top = int((m.group(4) or m.group(3)).replace(",", ""))
+    except ValueError:
+        return False
+    return top < 1000 if m.group(1) else top < 15
 
 
 def freshen(h: Hit, today: date) -> Hit:
@@ -717,6 +765,9 @@ def freshen(h: Hit, today: date) -> Hit:
         bump = -15
     if age is not None and age > 7:
         bump -= 10
+    if h.channel == PROJECTS and budget_too_small(h.budget):
+        bump -= 25
+        h.why = (h.why + " " if h.why else "") + "The budget is too small to pay for what you sell."
     h.intent = max(0, min(100, h.intent + bump))
     return h
 
@@ -734,6 +785,9 @@ def rule_score(h: Hit) -> Hit:
         intent = 55
     if h.status == OLD:
         intent -= 20
+    worries = doubts(h)
+    if worries:
+        intent -= 30
     h.fit, h.intent, h.scored_by = 50, max(0, intent), "rule"
     h.why = {LIST: "A company that matches the kind of customer you sell to. No signal was read.",
              TENDER: "A public bid page that matched your search.",
@@ -743,6 +797,8 @@ def rule_score(h: Hit) -> Hit:
              HIRING: "Hiring for a job that uses what you sell.",
              NEWS: "A recent move that may need what you sell.",
              FUNDING: "Recently funded, so it may be buying."}[h.channel]
+    if worries:
+        h.why += " But it reads like " + "; ".join(worries) + "."
     return h
 
 
@@ -751,8 +807,17 @@ def score_prompt(offer_summary: str, types: dict, hits: list, competitors: str =
     skips = skips or {}
     rows = []
     for h in hits:
+        whole = h.channel in ASK_CHANNELS
         row = {"id": h.id, "buyer_type": types.get(h.buyer_type, h.buyer_type), "channel": h.channel,
-               "title": h.title, "text": h.snippet[:CARD_TEXT], "host": h.source, "date": h.published or h.closes}
+               "title": h.title, "text": h.snippet[:ASK_TEXT if whole else CARD_TEXT], "host": h.source,
+               "date": h.published or h.closes}
+        if h.budget:
+            row["budget"] = h.budget
+        if h.replies >= 0:
+            row["replies"] = h.replies
+        worries = doubts(h)
+        if worries:
+            row["reads_like"] = worries
         if skips.get(h.buyer_type):
             row["skip_kinds"] = skips[h.buyer_type][:5]
         rows.append(row)
@@ -779,7 +844,16 @@ def score_prompt(offer_summary: str, types: dict, hits: list, competitors: str =
         "that would buy what is sold (say so in why). intent 80+ only when the page itself says the organisation "
         "is asking for, or inviting bids for, what is sold. intent 40-70 for hiring or expansion that "
         "implies a need. A festival greeting, a thank-you or a generic company post is NOT a sign of need: intent 20 "
-        "or lower. Anything else 30 or lower. Do not invent facts the page does not state."
+        "or lower. Anything else 30 or lower. Do not invent facts the page does not state.\n"
+        "For posts, projects and reviews, read the WHOLE text — a title proves nothing — and judge as a careful "
+        "salesperson would: a story, a lesson or an opinion is not a request (role=other); a founder researching a "
+        "market or building a product ('we are building', 'would you use', 'curious how others…') is role=vendor; "
+        "someone selling their own services or bidding for work is role=vendor; someone who wants it free or to avoid "
+        "paying has intent 20 or lower; a business not started yet has fit 30 or lower; if the seller sells to businesses, "
+        "someone who sells only to households is role=other; a project whose budget could not pay for what is sold has intent "
+        "30 or lower; a review by someone who PAID for a competitor and is unhappy is a buyer (intent 60-80), a "
+        "complaint about a free or personal use is role=other. A row's reads_like is a warning from plain rules: "
+        "agree only if the text bears it out."
     )
 
 

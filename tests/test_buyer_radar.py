@@ -186,6 +186,62 @@ class Switchers(unittest.TestCase):
         self.assertEqual(page.channel_boxes[B.SWITCHERS].text(), "Unhappy with a competitor")
 
 
+class ReadLikeACarefulSalesperson(unittest.TestCase):
+    """28-Nov-2026: of 45 asks that looked like buyers by their titles, 6 were. The owner: "now you know what to
+    expect, what goes through filters and what isn't needed… I want the data reasoned this way." The posts below are
+    the real ones from that review (shortened)."""
+
+    def _ask(self, title, text, **kw):
+        return _ask_hit(channel=B.ASKING, title=title, snippet=text, **kw)
+
+    def test_the_real_buyer_raises_no_doubt(self):
+        h = self._ask("Taking a manufacturing business to the next level — where do we start?",
+                      "We run Atharva Industries… How can we automate and manage this entire process efficiently?")
+        self.assertEqual(B.doubts(h), [])
+
+    def test_an_essay_a_freebie_hunter_a_business_not_started_and_a_seller_are_doubted(self):
+        cases = {
+            "a story or a lesson, not a request": ("I stopped negotiating every order on IndiaMart. Here's what actually happened.", "…"),
+            "wants it free or to avoid paying": ("WhatsApp Business broadcast list", "Is any way around, bypassing the payment?"),
+            "a business not started yet": ("Planning to start PCB manufacturing in India", "Looking for suppliers."),
+            "someone selling services, not buying": ("Looking for small n8n projects", "We offer WhatsApp and Gmail automations."),
+            "someone researching or building a product, not buying": ("Would you pay for this?", "We're building a CRM for SMEs."),
+        }
+        for why, (title, text) in cases.items():
+            self.assertIn(why, B.doubts(self._ask(title, text)), title)
+
+    def test_without_a_model_a_doubted_ask_drops_and_says_why(self):
+        h = B.rule_score(self._ask("Planning to start a PCB business", "planning to start"))
+        self.assertEqual(h.intent, 30)
+        self.assertIn("a business not started yet", h.why)
+
+    def test_a_budget_too_small_to_pay_for_the_product_drops_the_project(self):
+        self.assertTrue(B.budget_too_small("₹100–400"))
+        self.assertTrue(B.budget_too_small("$5–10"))
+        self.assertFalse(B.budget_too_small("₹1,500–12,500"))
+        self.assertFalse(B.budget_too_small("AUD 750–1,500"))
+        h = B.freshen(_ask_hit(budget="₹100–400", replies=6), date.today())
+        self.assertEqual(h.intent, 35)
+        self.assertIn("budget is too small", h.why)
+
+    def test_the_model_reads_an_ask_whole_with_its_budget_replies_and_doubts(self):
+        long_text = "We run a hydraulics factory. " * 40
+        ask = _ask_hit(snippet=long_text[:1200], budget="₹600–1,500", replies=1)
+        tender = _ask_hit(channel=B.TENDER, kind=B.DECLARED, snippet=long_text[:600])
+        prompt = B.score_prompt("WhatsApp follow-ups", {}, [ask, tender])
+        data = json.loads(prompt.split("PAGES:\n", 1)[1].split("\n\nReply with JSON", 1)[0])
+        self.assertGreater(len(data[0]["text"]), B.CARD_TEXT)
+        self.assertEqual((data[0]["budget"], data[0]["replies"]), ("₹600–1,500", 1))
+        self.assertEqual(len(data[1]["text"]), B.CARD_TEXT)               # a tender page is read as before
+        self.assertIn("read the WHOLE text", prompt)
+        self.assertIn("a founder researching a market", prompt)
+
+    def test_a_card_keeps_the_whole_post(self):
+        q = B.Query(B.ASKING, "k", "x", 8, 0, source="reddit")
+        row = {"url": "https://reddit.com/r/x/1", "title": "Need help", "text": "word " * 400}
+        self.assertEqual(len(B.make_hit(row, q, date.today()).snippet), B.ASK_TEXT)
+
+
 class OnCredits(unittest.TestCase):
     def test_a_freelancer_only_search_needs_no_server_lookup(self):
         """Freelancer.com is free and keyless, so a hunt over it alone runs even where the server's hunt lookup is
