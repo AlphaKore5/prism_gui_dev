@@ -28,7 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 import i18n
-from addons.email import sent_log
+from addons.email import reminders, sent_log
+from addons.email.reminder_workers import ReminderClock
 import theme
 from widgets import controls as C, icons
 from widgets.controls import Card, Pill
@@ -179,6 +180,11 @@ class EmailPanel(QWidget):
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
         self.cfg = cfg or {}
+        # Mails the overdue deadline reminders every few minutes while Prism
+        # is open. It lives here because this screen lives as long as the app.
+        self.reminder_clock = ReminderClock(self)
+        self.reminder_clock.changed.connect(self._reminders_changed)
+        self.reminder_clock.start()
         self._actions = [
             C.button(i18n.t("Change account"), "secondary", icon_name="key",
                      on_click=self.change_account.emit),
@@ -226,6 +232,7 @@ class EmailPanel(QWidget):
         top.addWidget(account, 1)
         top.addWidget(start, 1)
         self._col.addLayout(top)
+        self._col.addWidget(self._reminders_card())
         self._col.addWidget(self._sent_card())
         self._col.addStretch(1)
 
@@ -279,6 +286,60 @@ class EmailPanel(QWidget):
             grid.setColumnStretch(column, 1)
         col.addLayout(grid)
         return card
+
+    def _reminders_card(self) -> QWidget:
+        card = Card()
+        col = card.body()
+        col.setSpacing(theme.SPACE_2)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.addWidget(C.kicker(i18n.t("Deadline reminders")))
+        head.addStretch(1)
+        self.reminders_btn = self._pill_button(
+            i18n.t("Open reminders"), "list", self._open_reminders)
+        head.addWidget(self.reminders_btn)
+        col.addLayout(head)
+        col.addWidget(C.label(i18n.t(
+            "List people with a deadline each. The day after it passes, they "
+            "get your message, while Prism is open."), level="SUPPORT",
+            wrap=True, colour=theme.MUTE))
+        self.reminders_line = C.label(self._reminders_words(), level="SUPPORT",
+                                      wrap=True)
+        col.addWidget(self.reminders_line)
+        return card
+
+    def _reminders_words(self) -> str:
+        try:
+            data = reminders.load(self.cfg)
+        except reminders.StoreError:
+            return i18n.t("The reminder list could not be read. Nothing is sent.")
+        people = data["people"]
+        if not people:
+            return i18n.t("No one is listed yet.")
+        sent = sum(1 for p in people if p.get("state") == reminders.SENT)
+        look = sum(1 for p in people
+                   if p.get("state") in (reminders.FAILED, reminders.CHECK))
+        if data["on"]:
+            words = i18n.t("On. {n} listed, {sent} mailed.").format(
+                n=len(people), sent=sent)
+        else:
+            words = i18n.t("Off. {n} listed, {sent} mailed.").format(
+                n=len(people), sent=sent)
+        if look:
+            words += " " + i18n.t("{n} need a look.").format(n=look)
+        if data["on"] and data.get("last_check"):
+            words += " " + i18n.t("Last check {when}.").format(when=data["last_check"])
+        return words
+
+    def _open_reminders(self):
+        from addons.email.reminder_dialog import ReminderDialog
+        ReminderDialog(self.cfg, self.reminder_clock, self).exec()
+        self.refresh()
+
+    def _reminders_changed(self):
+        # Only a screen being looked at is redrawn; showEvent redraws the rest.
+        if self.isVisible():
+            self.refresh()
 
     def _sent_card(self) -> QWidget:
         card = Card()

@@ -189,3 +189,35 @@ pressed, and carried across an account save the way `folder` is:
 `cfg["email"]["save_to_sent"]`, read by `email_config.save_to_sent()`,
 written by `with_save_to_sent()`. Missing means on. The terminal's `/email`
 reads the same key.
+
+## Deadline reminders (2026-11-30)
+
+The ask, from a customer meeting: *payment is due in 30 days; if it has not
+come, mail them on the 31st.* **Email Outreach → Deadline reminders → Open
+reminders.**
+
+1. Say what the deadline is about, and what the mail is and why.
+2. Type the message, or have AI write it once. `{name}`, `{deadline}` and
+   `{days_late}` are filled per person. Square-bracket blanks are refused.
+3. List people (name, email, deadline) by hand or from a CSV. The table is
+   editable. Dates are day first.
+4. Switch on. The message is then fixed until it is switched off.
+
+**What it does.** About 20 seconds after Prism opens, and every 15 minutes, it
+mails everyone whose deadline day is over, once, from the chosen account. The
+gap and daily limit under *Pace and limits* apply, and each mail is written to
+the sent log. Tick **Done** for someone who has paid.
+
+**Limits.** Prism must be open: nothing is sent from a server. There is no time
+of day: a mail can go just after midnight if Prism is open then. Prism does not
+know who has paid; only the Done tick stops a mail. One list and one message.
+
+**Not mailing anyone twice.** A person is saved as *sending* before the mail
+leaves; if Prism stops there, they show as *May have gone already* and are only
+retried when asked. A timeout is treated the same way. A refused address is
+tried three times, an hour apart. A lock file stops two Prisms sending at once.
+A damaged `reminders.json` is never overwritten, and nothing is sent from it.
+
+Files: `addons/email/reminders.py` (the list and rules), `reminder_workers.py`
+(sending and the clock), `reminder_dialog.py` (the window). Tests:
+`tests/test_email_reminders.py`. The list is `~/Prism Email/reminders.json`.
