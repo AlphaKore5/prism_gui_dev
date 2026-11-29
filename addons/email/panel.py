@@ -475,6 +475,12 @@ class EmailPanel(QWidget):
                 n=len(people), sent=sent)
         if look:
             words += " " + i18n.t("{n} need a look.").format(n=look)
+        held = sum(1 for p in people if p.get("state") == reminders.SERVER)
+        if held:
+            words += " " + i18n.t("{n} waiting on the server.").format(n=held)
+        if data.get("cancel"):
+            words += " " + i18n.t("{n} still to be cancelled there.").format(
+                n=len(data["cancel"]))
         if data["on"] and data.get("last_check"):
             words += " " + i18n.t("Last check {when}.").format(when=data["last_check"])
         return words

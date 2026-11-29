@@ -37,9 +37,11 @@ RETRY_AFTER = 3600          # seconds between those tries
 ABOUT = ("Payment", "Document submission", "Order or delivery", "Renewal",
          "Something else")
 
-# Person states.
-WAITING, SENDING, SENT, FAILED, CHECK = (
-    "waiting", "sending", "sent", "failed", "check")
+# Person states. HANDING and SERVER are for sending from Prism's server: being
+# handed over, and waiting there for its day.
+WAITING, SENDING, SENT, FAILED, CHECK, HANDING, SERVER = (
+    "waiting", "sending", "sent", "failed", "check", "handing", "server")
+BUSY = (SENDING, HANDING)       # rows nobody may change right now
 
 PLACEHOLDERS = ("name", "deadline", "days_late")
 
@@ -62,6 +64,8 @@ def path(cfg: dict) -> str:
 def default() -> dict:
     return {"version": 1, "on": False, "about": ABOUT[0], "details": "",
             "subject": "", "body": "", "sender": "", "people": [],
+            # "pc" or "server"; and server sends still to be cancelled.
+            "where": "pc", "cancel": [],
             "last_check": "", "last_error": ""}
 
 
@@ -190,7 +194,25 @@ def find(data: dict, person_id: str) -> dict | None:
 
 
 def _fresh(person: dict) -> None:
-    person.update(state=WAITING, sent_on="", attempts=0, last_try=0, error="")
+    person.update(state=WAITING, sent_on="", attempts=0, last_try=0, error="",
+                  server_id="", tag="")
+
+
+def queue_cancel(data: dict, person: dict) -> None:
+    """Remember that this person's send on the server has to be stopped."""
+    entry = {"person": person["id"], "blast": person.get("server_id", "")}
+    if entry["blast"] and entry not in data.setdefault("cancel", []):
+        data["cancel"].append(entry)
+
+
+def cancelling(data: dict, person_id: str) -> bool:
+    return any(c.get("person") == person_id for c in data.get("cancel") or [])
+
+
+def on_server(data: dict) -> bool:
+    """Is there anything on Prism's server still to look after?"""
+    return bool(data.get("cancel")) or any(
+        p.get("state") in (HANDING, SERVER) for p in data["people"])
 
 
 def edit_person(data: dict, person_id: str, field: str, value: str) -> bool:
@@ -198,7 +220,7 @@ def edit_person(data: dict, person_id: str, field: str, value: str) -> bool:
     reminder, so what happened to the old one is cleared. Refused while that
     person's mail is on its way."""
     person = find(data, person_id)
-    if person is None or person["state"] == SENDING:
+    if person is None or person["state"] in BUSY:
         return False
     value = (value or "").strip()
     if field == "name":
@@ -206,12 +228,14 @@ def edit_person(data: dict, person_id: str, field: str, value: str) -> bool:
     elif field == "email":
         value = value.lower()
         if value != person["email"]:
+            queue_cancel(data, person)
             person["email"] = value
             _fresh(person)
     elif field == "deadline":
         iso = parse_deadline(value)
         text = "" if iso else value
         if (iso, text) != (person.get("deadline", ""), person.get("deadline_text", "")):
+            queue_cancel(data, person)
             person["deadline"], person["deadline_text"] = iso, text
             _fresh(person)
     else:
@@ -221,8 +245,16 @@ def edit_person(data: dict, person_id: str, field: str, value: str) -> bool:
 
 def set_done(data: dict, person_id: str, done: bool) -> None:
     person = find(data, person_id)
-    if person is not None:
-        person["done"] = bool(done)
+    if person is None:
+        return
+    person["done"] = bool(done)
+    if person.get("state") != SERVER:
+        return
+    if done:
+        queue_cancel(data, person)
+    else:                           # ticked by mistake, not yet cancelled
+        data["cancel"] = [c for c in data.get("cancel") or []
+                          if c.get("blast") != person.get("server_id")]
 
 
 def try_again(data: dict, person_ids) -> int:
@@ -236,8 +268,11 @@ def try_again(data: dict, person_ids) -> int:
 
 
 def remove(data: dict, person_ids) -> None:
+    for p in data["people"]:
+        if p["id"] in person_ids and p["state"] == SERVER:
+            queue_cancel(data, p)
     data["people"] = [p for p in data["people"]
-                      if p["id"] not in person_ids or p["state"] == SENDING]
+                      if p["id"] not in person_ids or p["state"] in BUSY]
 
 
 def recover_interrupted(data: dict) -> None:

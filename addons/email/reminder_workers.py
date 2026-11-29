@@ -7,11 +7,13 @@ import os
 import threading
 import time
 
-from PySide6.QtCore import QCoreApplication, QLockFile, QObject, QTimer, Signal
+from PySide6.QtCore import (
+    QCoreApplication, QLockFile, QObject, QTimeZone, QTimer, Signal)
 
 import core_bridge as CB
 import email_config
 import licensing
+from addons.email import reminder_server
 from addons.email import reminders as R
 from addons.email import sent_log
 from workers import _Worker
@@ -34,19 +36,16 @@ def send_due(cfg: dict, should_stop=lambda: False, wait=time.sleep,
     today = today or _dt.date.today()
     now = time.time() if now is None else now
     data = R.update(cfg, R.recover_interrupted)
-    if not data["on"] or R.message_problems(data["subject"], data["body"]):
+    if (not data["on"] or data["where"] != "pc"
+            or R.message_problems(data["subject"], data["body"])):
         return result
     queue = [p["id"] for p in R.due(data, today, now)]
     if not queue:
         return _finish(cfg, result)
 
-    wanted = (data.get("sender") or "").strip().lower()
-    accounts = email_config.active_senders(cfg)
-    account = next((a for a in accounts
-                    if (a.get("address") or "").strip().lower() == wanted),
-                   None) if wanted else email_config.default_sender(cfg)
-    if not account or not email_config.is_complete(account):
-        result.update(error="no_account", detail=wanted)
+    account = chosen_account(cfg, data)
+    if not account:
+        result.update(error="no_account", detail=data.get("sender", ""))
         return _finish(cfg, result)
     address = account.get("address", "")
     policy = email_config.send_policy(cfg)
@@ -122,6 +121,30 @@ def send_due(cfg: dict, should_stop=lambda: False, wait=time.sleep,
     return _finish(cfg, result)
 
 
+def chosen_account(cfg: dict, data: dict) -> dict | None:
+    """The account the reminders go out from, if it is still set up."""
+    wanted = (data.get("sender") or "").strip().lower()
+    account = next((a for a in email_config.active_senders(cfg)
+                    if (a.get("address") or "").strip().lower() == wanted),
+                   None) if wanted else email_config.default_sender(cfg)
+    return account if account and email_config.is_complete(account) else None
+
+
+def run_once(cfg: dict, should_stop=lambda: False, cancel_only=False) -> dict:
+    """One look: what is on the server first, then what this computer sends."""
+    data = R.update(cfg, R.recover_interrupted)
+    result = {"sent": 0, "failed": 0, "held": 0, "error": "", "detail": ""}
+    if data["where"] == "server" or R.on_server(data):
+        zone = bytes(QTimeZone.systemTimeZoneId()).decode("ascii", "ignore")
+        result = reminder_server.sync(
+            cfg, chosen_account(cfg, data), zone or "Asia/Kolkata",
+            should_stop=should_stop, cancel_only=cancel_only)
+        _finish(cfg, result)
+    if not cancel_only and R.load(cfg)["where"] == "pc":
+        result = send_due(cfg, should_stop)
+    return result
+
+
 def email_pause(policy: dict) -> float:
     return CB.mailer.pause_after_send(policy["gap_seconds"], policy["jitter_seconds"])
 
@@ -157,9 +180,10 @@ class ReminderSendWorker(_Worker):
     done = Signal(object)           # send_due's result, or {"busy": True}
     failed = Signal(str)
 
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, cancel_only: bool = False):
         super().__init__()
         self.cfg = cfg
+        self.cancel_only = cancel_only
         self._stop = threading.Event()
 
     def stop(self):
@@ -175,7 +199,8 @@ class ReminderSendWorker(_Worker):
                 self.done.emit({"busy": True})
                 return
             try:
-                self.done.emit(send_due(self.cfg, self._stop.is_set))
+                self.done.emit(run_once(self.cfg, self._stop.is_set,
+                                        self.cancel_only))
             finally:
                 lock.unlock()
         except Exception as e:                              # noqa: BLE001
@@ -215,20 +240,24 @@ class ReminderClock(QObject):
     def busy(self) -> bool:
         return self.worker is not None and self.worker.isRunning()
 
-    def check(self, asked: bool = False) -> bool:
-        """True when a send was started. `asked` is the person pressing a
-        button, which a pause (their own open window) does not block."""
+    def check(self, asked: bool = False, cancel_only: bool = False) -> bool:
+        """True when a look was started. `asked` is the person pressing a
+        button, which a pause (their own open window) does not block.
+        `cancel_only` stops server sends and mails nobody."""
         if (self._paused and not asked) or self.busy():
             return False
         if not licensing.has("email"):
             return False
         cfg = self._load_config() or {}
         try:
-            if not R.load(cfg)["on"]:
+            data = R.load(cfg)
+            # Switched off is not the end of it while the server still holds
+            # sends: those have to be cancelled.
+            if not (data["on"] or R.on_server(data)):
                 return False
         except R.StoreError:
             return False
-        self.worker = ReminderSendWorker(cfg)
+        self.worker = ReminderSendWorker(cfg, cancel_only)
         self.worker.done.connect(self._finished)
         self.worker.failed.connect(self._finished)
         self.worker.start()

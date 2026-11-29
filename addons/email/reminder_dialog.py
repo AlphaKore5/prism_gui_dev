@@ -12,8 +12,9 @@ import time
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView,
-    QLineEdit, QMessageBox, QPlainTextEdit, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
+    QHeaderView, QLineEdit, QMessageBox, QPlainTextEdit, QTableWidget,
+    QTableWidgetItem,
 )
 
 import core_bridge as CB
@@ -52,7 +53,10 @@ def problem_words(problems: list) -> str:
     return " ".join(out)
 
 
-def status_words(person: dict, on: bool, today: datetime.date) -> str:
+def status_words(person: dict, on: bool, today: datetime.date,
+                 cancelling: bool = False) -> str:
+    if cancelling:
+        return i18n.t("Cancelling on the server…")
     if not R.valid_email(person.get("email", "")):
         return i18n.t("Fix the email address")
     if not person.get("deadline"):
@@ -65,6 +69,14 @@ def status_words(person: dict, on: bool, today: datetime.date) -> str:
             date=R.show_date(person.get("sent_on", "")))
     if state == R.SENDING:
         return i18n.t("Sending…")
+    if state == R.HANDING:
+        return i18n.t("Handing to the server…")
+    if state == R.SERVER:
+        if R.days_late(person, today) >= 1:
+            return i18n.t("On the server: goes soon")
+        goes = datetime.date.fromisoformat(person["deadline"]) + datetime.timedelta(days=1)
+        return i18n.t("On the server: goes {date}").format(
+            date=R.show_date(goes.isoformat()))
     if state == R.CHECK:
         return i18n.t("May have gone already. Check your Sent mail first")
     if state == R.FAILED:
@@ -201,6 +213,11 @@ class ReminderDialog(PrismDialog):
             self.body.addWidget(C.kicker(i18n.t("Send from")))
             self.body.addWidget(self.from_box)
 
+        self.server_check = QCheckBox(i18n.t(
+            "Send from Prism's server, so Prism can be closed"))
+        self.server_check.setChecked(self.data.get("where") == "server")
+        self.body.addWidget(self.server_check)
+
         self.status = C.label("", level="SUPPORT", wrap=True)
         self.body.addWidget(self.status)
 
@@ -242,6 +259,10 @@ class ReminderDialog(PrismDialog):
         elif self.data.get("last_error"):
             self.status.setText(i18n.t("Last check: {error}").format(
                 error=self._error_words(self.data["last_error"])))
+        if not self._broken and not self.data["on"] and self.data.get("cancel"):
+            self.status.setText(i18n.t(
+                "{n} on the server are not cancelled yet and will still go. "
+                "Keep Prism open and online.").format(n=len(self.data["cancel"])))
 
     @staticmethod
     def _error_words(error: str) -> str:
@@ -257,12 +278,14 @@ class ReminderDialog(PrismDialog):
         for person in self.data["people"]:
             row = self.table.rowCount()
             self.table.insertRow(row)
-            locked = person.get("state") == R.SENDING
+            locked = person.get("state") in R.BUSY
             shown = (R.show_date(person["deadline"]) if person.get("deadline")
                      else person.get("deadline_text", ""))
             values = {NAME: person.get("name", ""), EMAIL: person.get("email", ""),
                       DATE: shown, DONE: "",
-                      STATUS: status_words(person, self.data["on"], today)}
+                      STATUS: status_words(
+                          person, self.data["on"], today,
+                          R.cancelling(self.data, person["id"]))}
             for column, text in values.items():
                 item = QTableWidgetItem(text)
                 item.setData(Qt.UserRole, person["id"])
@@ -283,7 +306,8 @@ class ReminderDialog(PrismDialog):
 
     def _lock(self):
         on, ok = self.data["on"], not self._broken
-        for widget in (self.about_box, self.write_btn, self.from_box):
+        for widget in (self.about_box, self.write_btn, self.from_box,
+                       self.server_check):
             widget.setEnabled(ok and not on and self._worker is None)
         for widget in (self.details_edit, self.subject_edit, self.body_edit):
             widget.setReadOnly(on or not ok)
@@ -304,7 +328,8 @@ class ReminderDialog(PrismDialog):
                   "details": self.details_edit.toPlainText().strip(),
                   "subject": self.subject_edit.text().strip(),
                   "body": self.body_edit.toPlainText().strip(),
-                  "sender": self.from_box.currentText()}
+                  "sender": self.from_box.currentText(),
+                  "where": "server" if self.server_check.isChecked() else "pc"}
         self.data = R.update(self.cfg, lambda d: d.update(fields))
 
     def _write_with_ai(self):
@@ -423,6 +448,7 @@ class ReminderDialog(PrismDialog):
         elif column in _FIELD:
             value = item.text()
             self._change(lambda d: R.edit_person(d, person_id, _FIELD[column], value))
+        self._cancel_now()
 
     def _selected_ids(self) -> list:
         return sorted({i.data(Qt.UserRole) for i in self.table.selectedItems()})
@@ -438,6 +464,12 @@ class ReminderDialog(PrismDialog):
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self._change(lambda d: R.remove(d, ids))
+        self._cancel_now()
+
+    def _cancel_now(self):
+        """A tick, a new date or a removal reaches the server straight away."""
+        if self.clock is not None and self.data.get("cancel"):
+            self.clock.check(asked=True, cancel_only=True)
 
     def _try_again(self):
         ids = set(self._selected_ids())
@@ -458,8 +490,15 @@ class ReminderDialog(PrismDialog):
             self._change(lambda d: d.update(on=False))
             self._seen_due = set()
             self._lock()
-            self.status.setText(i18n.t(
-                "Reminders are off. Nothing will be sent."))
+            if R.on_server(self.data):
+                self.status.setText(i18n.t(
+                    "Reminders are off. Cancelling the ones on the server: keep "
+                    "Prism open and online."))
+                if self.clock is not None:
+                    self.clock.check(asked=True, cancel_only=True)
+            else:
+                self.status.setText(i18n.t(
+                    "Reminders are off. Nothing will be sent."))
             return
         self._save_message()
         self._fill_table()
@@ -485,6 +524,17 @@ class ReminderDialog(PrismDialog):
             "open. Each mail goes without asking you again.").format(
             sender=self.from_box.currentText(), subject=self.data["subject"],
             now=len(now_due))
+        if self.server_check.isChecked():
+            question = i18n.t(
+                "Switch reminders on, from Prism's server?\n\nFrom: {sender}\n"
+                "Subject: {subject}\n\n{now} are past their deadline and will be "
+                "mailed as soon as the server may.\nThe others are mailed the day "
+                "after their deadline, between 09:00 and 18:00, even with Prism "
+                "closed.\n\nThe account's password is sent to Prism's server and "
+                "kept there encrypted. To stop a mail (Done, a new date, Remove), "
+                "Prism must be open and online.").format(
+                sender=self.from_box.currentText(),
+                subject=self.data["subject"], now=len(now_due))
         if QMessageBox.question(
                 self, i18n.t("Deadline reminders"), question,
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:

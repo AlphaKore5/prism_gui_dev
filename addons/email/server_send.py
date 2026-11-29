@@ -37,6 +37,8 @@ from addons.email import sent_log
 TIMEOUT = 60                        # connecting makes the server try a login; a send carries its attachments
 RETRIES = 1
 MAX_FILES_BYTES = 10 * 1024 * 1024  # the server's limit for one send's attachments, together
+# Never repeated by itself: the answer may be lost after the server has already acted, and a repeat would mail people twice.
+ONCE_ONLY = ("email/blasts/create", "email/blasts/test")
 SYNCED_FILE = "server_sends.json"
 _send: Optional[Callable] = None
 _lock = threading.Lock()
@@ -99,7 +101,8 @@ def call(route: str, **data) -> dict:
     body = {"license_id": licensing.state().license_id, "device_fp": licensing.device_fingerprint(),
             "app_version": app_meta.VERSION, "data": data}
     try:
-        return licensing.client.call("/v1/outreach/" + route, body, app_version=app_meta.VERSION, timeout=TIMEOUT, retries=RETRIES)
+        return licensing.client.call("/v1/outreach/" + route, body, app_version=app_meta.VERSION, timeout=TIMEOUT,
+                                     retries=0 if route in ONCE_ONLY else RETRIES)
     except ServerError as e:
         if e.code in ("http_404", "http_405", "http_501"):
             raise ServerSendError("Prism's server can't send e-mail yet. Ask Alphakore to update it.", "outdated") from e
@@ -219,6 +222,19 @@ def blasts(limit: int = 20) -> list:
 
 def mailboxes() -> list:
     return list(call("email/mailboxes/list").get("mailboxes") or [])
+
+
+def get(blast_id: str) -> dict:
+    return dict(call("email/blasts/get", blast_id=blast_id).get("blast") or {})
+
+
+def people(blast_id: str) -> list:
+    return list(call("email/blasts/people", blast_id=blast_id).get("people") or [])
+
+
+def create(**data) -> dict:
+    """One send, on a mailbox already connected. {"blast", "skipped"}."""
+    return call("email/blasts/create", **data)
 
 
 def pause(blast_id: str) -> dict:
