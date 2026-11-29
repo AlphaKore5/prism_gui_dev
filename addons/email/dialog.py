@@ -65,7 +65,10 @@ class EmailSetupDialog(PrismDialog):
         super().__init__(
             i18n.t("Email account"),
             i18n.t("Send from your own account, one copy per recipient."),
-            icon="mail", parent=parent, closable=False)
+            # Tighter than usual so the window, with the server hint, still
+            # fits a 768-high laptop screen.
+            icon="mail", parent=parent, closable=False,
+            body_spacing=theme.SPACE_2)
         self.setWindowTitle("Email account setup")
         self.setMinimumWidth(560)
         self.cfg = dict(cfg)
@@ -147,6 +150,26 @@ class EmailSetupDialog(PrismDialog):
             if lbl is not None:
                 lbl.setStyleSheet(f"font-weight: 400; color: {theme.INK};")
         root.addLayout(form)
+
+        # What to type in the two boxes nobody knows by heart. Selectable, so
+        # a server name can be copied rather than retyped. Prism's sign-in is
+        # a password one, hence the warnings on the Microsoft lines.
+        self.server_hint = QLabel(i18n.t(
+            "SMTP host and port (Microsoft may block password sign-in):\n"
+            "Gmail: smtp.gmail.com, 465 (use an app password)\n"
+            "Outlook / Hotmail: smtp-mail.outlook.com, 587\n"
+            "Microsoft 365 work: smtp.office365.com, 587\n"
+            "GoDaddy: smtpout.secureserver.net, 465"))
+        self.server_hint.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.server_hint.setStyleSheet(
+            f"color: {theme.MUTE}; background: #F6F5F2;"
+            f" border-radius: 12px;"
+            f" padding: {theme.SPACE_2}px {theme.SPACE_3}px; font-size: 12.5px;")
+        # Held at its full height, or the last line is cut off (see the note
+        # about size hints above).
+        self.server_hint.ensurePolished()
+        self.server_hint.setMinimumHeight(self.server_hint.sizeHint().height())
+        root.addWidget(self.server_hint)
 
         # The placeholder alone reads as "empty" to anyone who has not
         # stopped to read the grey text — the same misreading that, on the
