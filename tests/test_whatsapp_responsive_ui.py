@@ -273,7 +273,8 @@ def test_the_workbench_tab_strip_scrolls_instead_of_setting_the_window_width():
     wb.show()
     _settle(wb)
     assert wb._tab_left.isVisibleTo(wb) and wb._tab_right.isVisibleTo(wb)       # the arrows appear when the tabs do not fit
-    wb.resize(1400, 800)
+    fits = wb._tab_scroll.widget().minimumSizeHint().width() + wb.conn.sizeHint().width() + 200   # fonts differ by system
+    wb.resize(max(1400, fits), 800)
     _settle(wb)
     assert not wb._tab_left.isVisibleTo(wb)
     long = "Can't reach WhatsApp data " * 3                                 # a status as wide as a large system font makes it
