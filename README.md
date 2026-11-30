@@ -398,6 +398,9 @@ plans.py                what each plan includes — the single source for the
 inquiry_config.py       Email automation's settings as plain functions over a
                         dict — no Qt, so Home can read them without importing
                         an add-on
+hosted_mail.py          the client for mail sent from Prism's server (payment
+                        reminders, Email Outreach) through the licence server;
+                        at the root so neither add-on imports the other
 theme.py                Industry design tokens, the per-role accent hue, and
                         tone() — which resolves an add-on's colour LATE
 i18n.py                 interface translation; patches Qt before any widget exists

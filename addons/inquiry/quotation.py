@@ -39,7 +39,7 @@ import i18n
 from widgets.loader import busy_button
 import theme
 from dialogs.base import PrismDialog
-from addons.inquiry import autoquote, documents
+from addons.inquiry import autoquote, documents, own_sheet, profile, spec_box, spec_packs
 from addons.inquiry.workers import AIMatchWorker
 from addons.inquiry.setup import (
     InquirySetupDialog, accounts_of, is_ready, settings_of,
@@ -466,6 +466,7 @@ class QuotationDialog(PrismDialog):
             "{n}", row.get("Quantity", "") or _quantity_of(row)))
         ask_qty.setObjectName("meta")
         ask_col.addWidget(ask_qty)
+        self._ask_qty = ask_qty
         # `picture` was read above, alongside the confidence check.
         self.picture_label = QLabel("")
         self.picture_label.setWordWrap(True)
@@ -532,6 +533,9 @@ class QuotationDialog(PrismDialog):
             self.source.addItem(i18n.t("My rate list"), "rates")
         if self.cost_lines:
             self.source.addItem(i18n.t("My cost sheet (work it out)"), "cost")
+        self._own_sheet = own_sheet.of(settings_of(self.cfg))
+        if own_sheet.is_set(self._own_sheet):
+            self.source.addItem(i18n.t("My own costing Excel"), "excel")
         self.source.currentIndexChanged.connect(self._source_changed)
         form.addRow(i18n.t("Price from:"), self.source)
 
@@ -633,10 +637,41 @@ class QuotationDialog(PrismDialog):
         self.weight.textChanged.connect(self._recalculate)
         self.desc_label = QLabel(i18n.t("Describe it:"))
         self.weight_label = QLabel(i18n.t("Weight each:"))
+        # A product pack (setup → Files → "What you make") reads the sizes
+        # from the enquiry and works the weight and the wording out itself
+        # (spec_box.py, docs/INQUIRY_SPEC_PACKS.md); the formula sheet's
+        # Materials tab gives each grade its rate per kg.
+        self.spec_box = None
+        self._sheet = None
+        settings = settings_of(self.cfg)
+        pack = spec_packs.pack_named(settings.get("spec_pack", ""))
+        if pack is not None and (self.cost_lines or own_sheet.is_set(self._own_sheet)):
+            try:
+                self._sheet = spec_packs.read_formula_sheet(settings.get("cost_sheet", ""), CB.get_quoting(), pack)
+            except Exception:                                    # noqa: BLE001 — a plain cost sheet still prices; only the materials are missing
+                self._sheet = None
+            readings = spec_packs.read_specs(
+                autoquote.inquiry_text(row) + "\n" + autoquote.picture_text(row), pack)
+            self.spec_box = spec_box.SpecBox(pack, readings, self._sheet.materials if self._sheet else None)
+            self.spec_box.changed.connect(self._spec_changed)
+            form.addRow(self.spec_box)
+            if "quantity" in readings and not (row.get("Quantity") or "").strip():    # the register had none: the enquiry's own
+                self._spec_quantity = spec_packs._fmt(readings["quantity"].value)
+                self._ask_qty.setText(i18n.t("Quantity: {n}").replace("{n}", self._spec_quantity))
         form.addRow(self.desc_label, self.description)
         form.addRow(self.weight_label, self.weight)
+        # The buyer's state decides CGST + SGST (same state) or IGST — asked only when the quotation details give the seller's state.
+        self.buyer_state = None
+        seller_state = (profile.of(settings).get("state") or "").strip()
+        if seller_state:
+            self.buyer_state = QComboBox()
+            for _code, name in profile.STATES:
+                self.buyer_state.addItem(name, name)
+            self.buyer_state.setCurrentIndex(max(self.buyer_state.findData(seller_state), 0))
+            self.buyer_state.currentIndexChanged.connect(self._recalculate)
+            form.addRow(i18n.t("Buyer's state:"), self.buyer_state)
 
-        self.quantity = QLineEdit(_quantity_of(row))
+        self.quantity = QLineEdit(getattr(self, "_spec_quantity", "") or _quantity_of(row))
         if len(self.requests) == 1:
             only = self.requests[0]
             for index in range(self.item_picker.count()):
@@ -739,6 +774,15 @@ class QuotationDialog(PrismDialog):
         # (self.preview included) exists at this point.
         self._populate_lines_table()
         self.lines_table.itemChanged.connect(self._recalculate)
+        if self.spec_box is not None:                 # a pack prices from their own Excel, else the cost sheet: start there
+            cost = self.source.findData("excel")
+            if cost < 0:
+                cost = self.source.findData("cost")
+            if cost >= 0:
+                self.source.blockSignals(True)
+                self.source.setCurrentIndex(cost)
+                self.source.blockSignals(False)
+            self._spec_changed(recalculate=False)
         self._source_changed()
         # item 56: fired last, once every widget _on_ai_matched()/
         # _on_ai_match_failed() touch (lines_table, lines_note, verdict,
@@ -906,15 +950,36 @@ class QuotationDialog(PrismDialog):
         just as real a need on the cost-sheet route as on the rate list.
         Only weight is route-specific: it means nothing outside a per-kg
         cost-sheet line."""
-        cost = self._mode() == "cost"
+        excel = self._mode() == "excel"
+        cost = self._mode() == "cost" or excel
         for widget in (self.item_picker, self.item_row_label):
             widget.setVisible(not cost)
         for widget in (self.weight, self.weight_label):
-            widget.setVisible(cost)
+            widget.setVisible(cost and not excel)
+        if self.spec_box is not None:
+            self.spec_box.setVisible(cost)
         self.verdict.setVisible(not cost)
         self.verdict_detail.setVisible(not cost and not self._confident)
         self.workings.setVisible(cost)
         self._recalculate()
+
+    def _spec_changed(self, *_a, recalculate: bool = True):
+        """The sizes changed: the weight, the wording and the material's per-kg line follow, then the price."""
+        if self.spec_box is None:
+            return
+        quoting = CB.get_quoting()
+        fig = self.spec_box.figures()
+        self._populating = True
+        self.weight.setText(spring_weight_text(fig.weight_kg))
+        self.description.setText(self.spec_box.description())
+        self._populating = False
+        if self._sheet is not None:
+            self.cost_lines = spec_packs.cost_lines_for(self._sheet, self.spec_box.material(), quoting)
+        if recalculate:
+            self._recalculate()
+
+    def _buyer_state(self) -> str:
+        return (self.buyer_state.currentData() or "") if self.buyer_state is not None else ""
 
     def _lines_from_table(self) -> list:
         quoting = CB.get_quoting()
@@ -949,6 +1014,7 @@ class QuotationDialog(PrismDialog):
         rows = getattr(self.parent_dialog, "_register_rows", []) or []
         self.quote = autoquote.build_quotation(self.cfg, self.row, rows, lines,
                                                self._numbers_taken())
+        self.quote.buyer_state = self._buyer_state()
         self._filling_lines = True
         for r, line in enumerate(lines):
             cell = self.lines_table.item(r, 5)
@@ -971,7 +1037,9 @@ class QuotationDialog(PrismDialog):
             if not getattr(self, "_filling_lines", False):
                 self._finalise_lines()
             return
-        if self._mode() == "cost":
+        if self._mode() == "excel":
+            self._recalculate_from_excel()
+        elif self._mode() == "cost":
             self._recalculate_from_cost()
         else:
             self._recalculate_from_rates()
@@ -1010,6 +1078,7 @@ class QuotationDialog(PrismDialog):
         rows = getattr(self.parent_dialog, "_register_rows", []) or []
         self.quote = autoquote.build_quotation(self.cfg, self.row, rows, [line],
                                                self._numbers_taken())
+        self.quote.buyer_state = self._buyer_state()
         self.preview.setPlainText(
             quoting.render_text(self.quote, settings.get("company", "")))
         self.quote_line_label.setText(
@@ -1044,6 +1113,48 @@ class QuotationDialog(PrismDialog):
             quoting.QuoteLine(description, quantity, unit, rate, item.hsn,
                               basis=basis),
             description)
+
+    def _recalculate_from_excel(self):
+        """The price their own costing Excel gives (own_sheet.py): the sizes from the enquiry go into the cells they chose, their
+        formulas run on a copy in memory, the price cell comes out. Every value put in is shown, so a wrong cell is plain to see."""
+        quoting = CB.get_quoting()
+        quantity = quoting.to_decimal(self.quantity.text()) or Decimal(1)
+        description = self.description.text().strip() or self.row.get("Product asked", "")
+        unit = self.unit_edit.text().strip() or "nos"
+        if self._rate_dirty:
+            rate = quoting.to_decimal(self.rate_edit.text())
+            self.workings.setPlainText(i18n.t(
+                "Rate entered by hand — your Excel's price is not used for a rate you typed yourself. Clear the rate box to let "
+                "Prism work it out again."))
+            self._finalise(quoting.QuoteLine(description, quantity, unit, rate, "", basis="entered by hand"), description)
+            return
+        values = self.spec_box.values() if self.spec_box is not None else {}
+        if self.spec_box is not None:
+            fig = self.spec_box.figures()
+            for key in ("wire", "od", "id", "total_coils", "active_coils"):
+                if key not in values and getattr(fig, key, None) is not None:
+                    values[key] = getattr(fig, key)
+        pack = self.spec_box.pack if self.spec_box is not None else spec_packs.SPRINGS
+        out = own_sheet.work_out(self._own_sheet, values, quantity, pack)
+        lines = [i18n.t("Put into {file}:").replace("{file}", os.path.basename(self._own_sheet.get("path", "")))]
+        lines += [f"  {label:<14} {spec_packs._fmt(v) if not isinstance(v, str) else v:<16} in {ref}" for label, ref, v in out.used]
+        if out.problem:
+            self.workings.setPlainText("\n".join(lines + ["", i18n.t(out.problem)]))
+            self.preview.setPlainText("")
+            self.quote = None
+            self.total_label.setText("")
+            self.quote_line_label.setText(i18n.t("Your sheet could not price this yet."))
+            return
+        rate = quoting.rupees(out.price)
+        lines += ["", i18n.t("Your sheet's price: Rs. {price} per piece ({cell})").replace(
+            "{price}", quoting.indian_currency(rate)).replace("{cell}", self._own_sheet.get("price", ""))]
+        if out.weight is not None:
+            lines.append(i18n.t("Weight each: {kg} kg").replace("{kg}", spec_packs._fmt(round(out.weight, 5))))
+        lines.append(i18n.t("For all {n}: Rs. {total}").replace("{n}", f"{quantity:,.0f}").replace(
+            "{total}", quoting.indian_currency(quoting.rupees(rate * quantity))))
+        self.workings.setPlainText("\n".join(lines))
+        self._set_rate_text(rate)
+        self._finalise(quoting.QuoteLine(description, quantity, unit, rate, "", basis="your costing Excel"), description)
 
     def _recalculate_from_cost(self):
         """Run the owner's own formulas and show every line of the working.
@@ -1514,3 +1625,9 @@ def _default_body_legacy(quote, settings: dict) -> str:
         "{payment}", quote.terms.payment).replace(
         "{signature}", settings.get("signature", "") or
         settings.get("company", ""))
+
+
+
+def spring_weight_text(weight) -> str:
+    """The weight box's text for a worked-out weight ("" when it could not be worked out)."""
+    return "" if weight is None else spec_packs._fmt(weight)
