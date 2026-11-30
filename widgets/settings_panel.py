@@ -65,6 +65,7 @@ import theme
 import updater
 import workspace
 from widgets import controls as C
+from widgets import templates_section
 from widgets.agents_picker import AgentsPicker
 from widgets.controls import Card as _BaseCard, Pill as _BasePill
 
@@ -111,6 +112,8 @@ SECTIONS = [
     ("components", "Components", "Configure",
      "The extra parts Prism uses to make videos, read pictures and listen "
      "to you, and a way to get any that are missing."),
+    ("templates", "Templates", "Configure",
+     "Your own PowerPoint and Word templates, used for the files Prism makes."),
     ("appearance", "Appearance", "Configure",
      "Dark or light mode, background wallpaper, card glassmorphism and visual effects."),
     ("privacy", "Privacy & data", "Configure",
@@ -129,6 +132,7 @@ _SECTION_SEARCH = {
     "status": "connection browser chrome drive sync login",
     "components": "chromium browser ffmpeg video install download missing "
                   "microphone voice speak ocr playwright dependency repair",
+    "templates": "template powerpoint word letterhead brand deck format logo",
     "appearance": "theme dark light wallpaper display",
     "privacy": "data files storage privacy folders",
     "more": "help meeting contact email phone legal support",
@@ -432,6 +436,7 @@ class SettingsPanel(QDialog):
             "language": self._language,
             "status": self._connections,
             "components": self._components,
+            "templates": self._templates,
             "appearance": self._appearance,
             "privacy": self._privacy,
             "more": self._more,
@@ -1121,6 +1126,9 @@ class SettingsPanel(QDialog):
         ("gerber", "Gerber reports",
          "Cleaned layers, comparison pages and reports made from Gerber jobs."),
     )
+
+    def _templates(self, col):
+        templates_section.build(self, col)
 
     def _output_folder_cards(self, col):
         import output_folders
