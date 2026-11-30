@@ -215,9 +215,14 @@ class AutomationWorker(_Worker):
                  stage_skills: dict | None = None,
                  prior_responses: dict | None = None,
                  min_wait: int = 0, reuse_stages: list | None = None,
-                 lite: bool = False, film: str = ""):
+                 lite: bool = False, film: str = "",
+                 use_templates: bool = False):
         super().__init__()
         self.routing, self.cfg = routing, cfg
+        # The customer's own PowerPoint/Word templates apply to the main
+        # window's tasks only: an add-on's "template" file (a BOQ format) is
+        # material its AI must read. See automation.run(use_templates=).
+        self.use_templates = bool(use_templates)
         # Stages already answered in `prior_responses` that the engine must
         # not ask again (finishing a failed reel from its saved script and
         # pictures). See automation.run(reuse_stages=).
@@ -357,6 +362,8 @@ class AutomationWorker(_Worker):
                 kwargs["lite"] = True
             if self.film:
                 kwargs["film"] = self.film
+            if self.use_templates:
+                kwargs["use_templates"] = True
             responses, links = automation.run(
                 self.routing, self.cfg, attachments=self.attachments,
                 on_event=lambda kind, payload: self.stage_event.emit(kind, payload),

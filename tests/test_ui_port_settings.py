@@ -77,7 +77,7 @@ class TestShell(unittest.TestCase):
         self.assertIsInstance(p._nav_host, SP._SettingsNav)
         self.assertEqual(p._nav_host.width(), 220)
         btns = p.findChildren(QPushButton, "secBtn")
-        self.assertEqual(len(btns), 10)  # +1: Settings > Usage (stage 22), +1: Components (stage 28)
+        self.assertEqual(len(btns), 11)  # +1: Settings > Usage (stage 22), +1: Components (stage 28), +1: Templates (customer templates)
         self.assertTrue(all(b.height() == 34 for b in btns))
         self.assertEqual([b.property("cur") for b in btns].count(True), 1)
 

@@ -3163,7 +3163,8 @@ class MainWindow(QMainWindow):
         worker = AutomationWorker(self.routing, cfg_for_run, self.attachments,
                                   self._last_query, custom_stages=run_steps,
                                   skip_stages=skip_stages,
-                                  lite=getattr(self, "_lite_run", False))
+                                  lite=getattr(self, "_lite_run", False),
+                                  use_templates=True)
         self._lite_run = False              # one run only
         # Hold the machine awake for the duration. A run is tens of minutes
         # and the whole promise is that you walk away — a laptop that sleeps
@@ -4068,9 +4069,15 @@ class MainWindow(QMainWindow):
         for p in list(file_paths) + artifact_paths:
             if p and p not in {a.get("path") for a in atts}:
                 try:
-                    atts.append(CB.files.attach(p))
+                    rec = CB.files.attach(p)
                 except Exception:                       # noqa: BLE001
-                    pass
+                    continue
+                if p not in file_paths:
+                    rec["_deliverable"] = True      # made by this task: never a template
+                atts.append(rec)
+        # A template attached to the task still applies to its follow-ups.
+        atts += [a for a in getattr(self, "attachments", []) or []
+                 if CB.templates.is_design(a) and a.get("path") not in {x.get("path") for x in atts}]
         self._followup_attachments = atts
         if forced:
             self._on_followup_routed(dict(forced, forced=True))
@@ -4589,7 +4596,8 @@ class MainWindow(QMainWindow):
         att_note = ""
         if getattr(self, "_followup_attachments", None):
             names = [a.get("name") or os.path.basename(a.get("path", ""))
-                     for a in self._followup_attachments if isinstance(a, dict) and a.get("path")]
+                     for a in self._followup_attachments
+                     if isinstance(a, dict) and a.get("path") and not CB.templates.is_design(a)]
             if names:
                 att_note = (
                     f" The latest active deliverable file(s) are attached: "
@@ -4671,7 +4679,8 @@ class MainWindow(QMainWindow):
             self.routing, cfg_for_run, attachments, self._followup_text,
             custom_stages=custom, resume_urls=resume or None, followup=True,
             chatgpt_analysis=False, prior_responses=responses,
-            reuse_stages=reuse_stages, files_out=files_out, film=film)
+            reuse_stages=reuse_stages, files_out=files_out, film=film,
+            use_templates=True)
         awake.acquire()
         self._active_run = worker
         worker.stage_event.connect(self._on_stage_event)
