@@ -28,6 +28,9 @@ from prospector import buyers as B
 
 HUNTS_FILE, HUNTS_KEY, HUNTS_SCHEMA = "buyer_hunts.json", "hunts", 1
 OFFER_FILE, OFFER_KEY, OFFER_SCHEMA = "buyer_offer.json", "offers", 1
+# "Look again every 3 days" (the owner, 28-Nov-2026: "do it when the user needs it… and maybe once a 3 days").
+AGAIN_FILE, AGAIN_KEY, AGAIN_SCHEMA = "buyer_again.json", "again", 1
+AGAIN_DAYS = 3
 MEMORY_FILE, MEMORY_KEY, MEMORY_SCHEMA = "buyer_memory.json", "memory", 1
 KEEP = 30
 _LOCK = threading.Lock()
@@ -123,6 +126,7 @@ def load_offer(folder) -> "tuple[B.Offer, str, list]":
                     ideal=str(o.get("ideal") or ""),
                     company_kinds=tuple(str(k) for k in (o.get("company_kinds") or []) if str(k).strip()),
                     max_staff=int(o.get("max_staff") or 0),
+                    rivals=tuple(str(r) for r in (o.get("rivals") or []) if str(r).strip())[:8],
                     channels=tuple(c for c in (o.get("channels") or []) if c in B.CHANNELS))
     types = []
     for t in row.get("types") or []:
@@ -143,6 +147,44 @@ def save_offer(folder, offer: B.Offer, summary: str = "", types=()) -> None:
         state, _items = store.for_writing(folder, OFFER_FILE, OFFER_KEY, OFFER_SCHEMA, doing,
                                           "what you sell")
         store.commit(folder, OFFER_FILE, OFFER_KEY, OFFER_SCHEMA, doing, "what you sell", state, [row])
+
+
+# ── look again every few days ────────────────────────────────────────────────
+
+def load_again(folder) -> int:
+    """Days between automatic looks; 0 = only when the owner presses. Never raises."""
+    _state, items, _why = store.read(folder, AGAIN_FILE, AGAIN_KEY, AGAIN_SCHEMA)
+    row = items[0] if items and isinstance(items[0], dict) else {}
+    try:
+        return max(0, int(row.get("every_days") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def save_again(folder, days: int) -> None:
+    doing = "Couldn't save how often to look again"
+    with _LOCK:
+        state, _items = store.for_writing(folder, AGAIN_FILE, AGAIN_KEY, AGAIN_SCHEMA, doing, "the look-again setting")
+        store.commit(folder, AGAIN_FILE, AGAIN_KEY, AGAIN_SCHEMA, doing, "the look-again setting", state,
+                     [{"every_days": max(0, int(days or 0)), "saved_at": _now()}])
+
+
+def again_due(hunts: list, days: int, now: "datetime | None" = None) -> bool:
+    """True when looking again is on and the newest full hunt is at least `days` old. Previews do not count: a quick
+    look is not the search the owner asked to repeat. No full hunt yet: nothing to repeat."""
+    if days <= 0:
+        return False
+    full = [h for h in hunts or [] if isinstance(h, dict) and not h.get("preview")]
+    if not full:
+        return False
+    try:
+        last = datetime.fromisoformat(str(full[0].get("created_at") or ""))
+    except ValueError:
+        return True
+    now = now or datetime.now().astimezone()
+    if last.tzinfo is None:
+        last = last.astimezone()
+    return (now - last).total_seconds() >= days * 86400
 
 
 # ── what the owner has judged ────────────────────────────────────────────────
