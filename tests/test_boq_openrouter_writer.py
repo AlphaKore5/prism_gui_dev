@@ -632,6 +632,62 @@ class WriteCallsOpenrouterWithTheRightModel(unittest.TestCase):
             attachments=None, usage_out=mock.ANY, extra=W.WRITE_EXTRA,
             role=mock.ANY, addon="boq", feature=mock.ANY)
 
+    def test_through_the_server_the_write_up_asks_for_room(self):
+        with mock.patch.object(W.CB.ai_client, "active", return_value=True), \
+                mock.patch.object(W.CB.openrouter, "openrouter_chat",
+                                  return_value="BOQ") as chat:
+            W.write("Prism Agent Claude", "prompt", "prism-ai")
+        self.assertEqual(chat.call_args.kwargs["max_tokens"], W.SERVER_SIZES[0])
+
+    def _through_server(self, replies):
+        asked = []
+
+        def chat(*a, usage_out=None, **k):
+            asked.append(k.get("max_tokens"))
+            reply = replies(k.get("max_tokens"))
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        with mock.patch.object(W.CB.ai_client, "active", return_value=True), \
+                mock.patch.object(W.CB.openrouter, "openrouter_chat",
+                                  side_effect=chat):
+            try:
+                return W.write("Prism Agent Claude", "prompt", "prism-ai"), asked
+            except Exception as e:                      # noqa: BLE001
+                return e, asked
+
+    def test_a_size_the_server_refuses_is_followed_by_a_smaller_one(self):
+        too_big = W.CB.ai_client.AiError(
+            "REQUEST_REFUSED",
+            "That's too big to send at once. Nothing was charged.")
+        got, asked = self._through_server(
+            lambda size: too_big if size and size > 24000 else "BOQ")
+        self.assertEqual(got, "BOQ")
+        self.assertEqual(asked, [50000, 32000, 24000])
+
+    def test_the_last_try_names_no_size_and_then_the_refusal_is_shown(self):
+        too_big = W.CB.ai_client.AiError(
+            "TOO_LARGE", "That's too big to send at once.", status=413)
+        got, asked = self._through_server(lambda size: too_big)
+        self.assertIs(got, too_big)
+        self.assertEqual(asked, list(W.SERVER_SIZES))
+
+    def test_any_other_refusal_is_not_asked_again(self):
+        broke = W.CB.ai_client.AiError("INSUFFICIENT_CREDITS", "Out of credits.",
+                                       status=402)
+        got, asked = self._through_server(lambda size: broke)
+        self.assertIs(got, broke)
+        self.assertEqual(asked, [50000])
+
+    def test_a_cut_off_answer_says_where_it_stopped(self):
+        def chat(*a, usage_out=None, **k):
+            usage_out.update({"finish_reason": "length",
+                              "completion_tokens": 8192})
+            return "half a BOQ"
+        with mock.patch.object(W.CB.openrouter, "openrouter_chat", side_effect=chat):
+            with self.assertRaisesRegex(RuntimeError, "stopped at 8,192 tokens"):
+                W.write("Prism Agent Claude", "prompt", "key")
+
     def test_a_cut_off_answer_is_refused_not_saved_as_a_boq(self):
         """item 81, 13 Nov 2026: a real run used 65,536 output tokens and
         the BOQ stopped mid-row in the return-duct table -- saved and

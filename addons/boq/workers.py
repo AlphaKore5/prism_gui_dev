@@ -163,8 +163,9 @@ class OpenRouterWriteWorker(_Worker):
     failed = Signal(str)
 
     def __init__(self, agent: str, prompt: str, api_key: str, *, followup: bool = False,
-                 attachments: list[dict] | None = None):
+                 attachments: list[dict] | None = None, general: bool = False):
         super().__init__()
+        self.general = general
         self.agent = agent
         self.prompt = prompt
         self.api_key = api_key
@@ -181,7 +182,8 @@ class OpenRouterWriteWorker(_Worker):
         try:
             text = openrouter_writer.write(
                 self.agent, self.prompt, self.api_key, followup=self.followup,
-                attachments=self.attachments, usage_out=self.usage)
+                attachments=self.attachments, usage_out=self.usage,
+                general=self.general)
             self.done.emit(text)
         except Exception as e:                           # noqa: BLE001
             self.failed.emit(str(e))

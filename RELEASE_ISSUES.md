@@ -28,6 +28,7 @@ If I am about to do the left-hand thing, I stop.
 | Reported "357 failures" before reading the first error. They were all "unable to open database file". | Read the first traceback before quoting a count. |
 | Said a cause ("missing Groq key" for the mic) with more confidence than the evidence allowed; the owner remembered a local model. | Label every cause PROVEN, LIKELY or A GUESS. Ask what the owner remembers before building a theory on code alone. |
 | Said fixes were done when they existed only in my working folder, not in a published build the testers could install. | "Fixed" means: in a build, installed, and checked on the machine that had the problem. Otherwise say "fixed in code, not shipped". |
+| Told the owner the dev licence key in their folder would license the flavour builds. I had only checked the file existed; it was an old key (2026-11-27). | For a key or credential file, run the step that uses it, or say "present, not checked". |
 
 **B. Design that only worked for the newest client, or hid its caveat**
 | What I did | Rule |
@@ -152,6 +153,52 @@ something you did not run.
 
 ## Issue log (newest first)
 
+### ISS-042 — "Make with drawing" BOQ: weights left TO CONFIRM, follow-up blind to the drawing and the sample (2026-11-30) — FIXED in code, not pushed, not tried with the real AI
+- **Seen:** a job asking for raw material in KG saved a BOQ with "TO CONFIRM" in every weight and said nothing. The
+  follow-up that filled weights was sent no drawing, and a 4-sheet sample BOQ as six rows of its first sheet.
+- **Cause (PROVEN: the saved prompts and answers):** the drawing prompt said "use only figures stated in the file";
+  only the "recheck" stage attached the drawing; spreadsheets reached a Prism Agent as the engine's digest.
+- **Fix:** weight rule added when weights are asked for; answers are checked and a warning offers to fill them;
+  follow-ups resend a drawing that has already been sent; sample spreadsheets go in whole.
+  All of it is for General jobs only: HVAC and ELV (CCTV) send exactly what they sent before
+  (compared request by request with the old code). `tests/test_boq_followup_drawing.py`.
+- **Seen after:** with the whole sample sent, one run copied a sample made from the same drawing, line for line.
+- **Then:** weights the AI worked out itself were wrong. A Prism-calculated parts list was tried and removed the
+  same day: the AI left counts blank and the result was less complete. The AI writes the whole BOQ again.
+- **Still open:** the same answers also had wrong feet-to-mm figures, a missing part and a broken formula. No check
+  catches those; a person must still read the BOQ.
+
+### ISS-041 — Chrome will not start on an Apple silicon Mac: the patched chromedriver is killed (2026-11-28) — OPEN
+- **Seen:** browser branch run from source, Chrome 158: "Prism couldn't start Chrome", driver "unexpectedly exited.
+  Status code was: -9". The message wrongly points the person at a Chrome version mismatch.
+- **Cause (PROVEN on a copy of the driver):** `undetected-chromedriver` rewrites bytes in the downloaded driver, which
+  breaks its code signature, and macOS kills it (exit 137). After `codesign --force --sign -` the same copy prints its
+  version. Nothing in `core/automation.py` signs it, on `main` or on the browser branch.
+- **Not checked:** why earlier browser runs worked; packaged builds.
+- **Needs:** patch, then ad-hoc sign, on Apple silicon (code change, not made yet).
+
+### ISS-040 — An HVAC BOQ is cut off at 8,000 output tokens through the AI server (2026-11-28) — FIXED on the server (50,000 for BOQ, licence-server #8), issue #39
+- **Seen:** BOQ, Make my BOQ, Prism Agent Claude: "ran out of room before finishing (it stopped at 8,000 tokens)".
+- **Cause (PROVEN: the message and saved runs):** since 17 Nov the call goes through Prism's server, which stops the answer
+  at 8,000 tokens. The same write-up on the direct path used 20,652 to 40,978 tokens. `extra` (reasoning off) is not sent
+  on the server path. Non-HVAC write-ups used 4,617 to 7,243, close to the limit.
+- **Tried in the app (not committed):** ask for 50,000, then smaller when refused. It cannot get past the server's limit.
+- **Needs:** the server's limit raised for `boq.agent_a` and `boq.agent_b`:
+  https://github.com/AlphaKore5/prism_gui_dev/issues/39
+- **My mistake:** the 13 Nov truncation fix was only ever checked by unit tests. It did nothing on the server path, and I did
+  not look at that path again after the 26 Nov pull.
+- **Rule:** after a pull that moves how a call travels, re-check every fix that depended on the old route.
+
+### ISS-039 — A run that saved a file with a long name crashed Prism with a segmentation fault (2026-11-27) — FIXED in code, not shipped
+- **Seen:** `devtools/run_flavour.sh sales` on a Mac, a research-and-document task. The Word file was saved, then
+  `zsh: segmentation fault`.
+- **Cause (PROVEN: reproduced off-screen from the saved run, and the macOS crash report shows about 12,700 repeats of a
+  QScrollArea resize):** `widgets/controls.py` `FileItem.resizeEvent` shortens the file name with `setText()`. The
+  label's minimum width followed its text, so the result screen flipped between 900 and 1096 px until the stack ran out.
+  Nothing in it is Mac-specific; any long file name on a narrow enough window should do it (Windows and Linux not tried).
+- **Wrong guess I made first:** the PySide6 version (6.11.1 on the Mac, 6.12.0 pinned elsewhere). It was not the cause.
+- **Fix:** the name label ignores its text width (`QSizePolicy.Ignored`, minimum 60 px).
+- **Check:** `tests/test_file_item_width.py` (failed before the fix: 2150 px against 106 px).
 ### ISS-038 — I deselected a licence-server guard test as "fails on main here too"; my new route was also failing it (2026-11-29) — FIXED
 - **Seen:** licence-server PR #10 (`/v1/outreach`) went red on `tests/test_ai_status.py::OldClientsAreUntouched::test_every_pre_ai_route_and_schema_is_unchanged`.
   Locally that test fails on clean `main` too (a library version adds `additionalProperties` to the snapshot), so I ran the suite with

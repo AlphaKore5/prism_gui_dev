@@ -2136,6 +2136,11 @@ class MainWindow(QMainWindow):
         responses = {k: v for k, v in (record.get("responses") or {}).items() if v}
         if not responses:
             return
+        if self._boq_mode_of(record):
+            # A BOQ carries on in the BOQ tool, with its drawing and its file;
+            # the ordinary follow-up would answer it as a chat.
+            self._open_boq_run(record)
+            return
         agents = {k: v for k, v in (record.get("agents") or {}).items() if v}
         if not agents:
             try:
@@ -2170,6 +2175,27 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, AttributeError):
             return False
 
+    @staticmethod
+    def _boq_mode_of(record: dict) -> str:
+        """"boq" or "bom" when a saved run is the BOQ tool's own, else ""."""
+        if not isinstance(record, dict) or record.get("addon") != "boq":
+            return ""
+        return "bom" if str(record.get("query") or "").startswith("Bill of Materials") else "boq"
+
+    def _open_boq_run(self, record: dict):
+        mode = self._boq_mode_of(record)
+
+        def resume():
+            cls = self._need_addon(mode, "addons.boq.dialog:BoqDialog")
+            if cls is None:
+                return
+            dialog = cls(self.cfg, [], self, mode=mode)
+            # once the window is up: reopening offers the follow-up straight away
+            QTimer.singleShot(0, lambda: dialog.resume_run(record))
+            dialog.exec()
+
+        self._authorized_then("boq", "addon", resume)
+
     def _open_run_record(self, path: str):
         """Open History on one particular run.
 
@@ -2185,6 +2211,9 @@ class MainWindow(QMainWindow):
                 record = json.load(f) or {}
         except (OSError, ValueError):
             record = {}
+        if self._boq_mode_of(record) and record.get("last_text"):
+            self._open_boq_run(dict(record, _path=path))
+            return
         if (isinstance(record, dict) and not self._run_in_flight()
                 and (record.get("thread") or record.get("responses"))):
             self._open_thread(path, record)
