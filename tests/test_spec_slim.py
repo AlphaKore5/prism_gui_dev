@@ -67,9 +67,10 @@ HOOKED_BINARIES = [
     ("cv2%sopencv_videoio_ffmpeg510_64.dll" % S, "/src/b.dll", "BINARY"),
     ("opencv_python.libs%slibavcodec.so" % S, "/src/libavcodec.so", "BINARY")]
 if sys.platform == "darwin":       # what PyInstaller makes of the DWG converter
+    # joined with this computer's separator, which is what the spec matches on
     HOOKED_BINARIES += [
-        ("core/vendor/dwg2dxf/macos-arm64/dwg2dxf", "/src/dwg2dxf", "BINARY"),
-        ("core/vendor/dwg2dxf/macos-arm64/libredwg.0.dylib", "/src/libredwg.0.dylib", "BINARY"),
+        (os.path.join("core", "vendor", "dwg2dxf", "macos-arm64", n), "/src/" + n, "BINARY")
+        for n in ("dwg2dxf", "libredwg.0.dylib")] + [
         ("libredwg.0.dylib", "/src/libredwg.0.dylib", "BINARY")]
 seen, out = {{}}, {{}}
 class A:
@@ -218,7 +219,7 @@ class EachPlatformItsOwnDwg2dxf(unittest.TestCase):
         pair = ["core/vendor/dwg2dxf/macos-arm64/dwg2dxf",
                 "core/vendor/dwg2dxf/macos-arm64/libredwg.0.dylib"]
         self.assertEqual([b for b in out["binaries"] if "dwg" in b], [])
-        self.assertEqual([d for d in out["datas"] if "dwg2dxf/macos" in d], pair)
+        self.assertEqual([d for d in map(_norm, out["datas"]) if "dwg2dxf/macos" in d], pair)
         self.assertNotIn("libredwg.0.dylib", out["datas"])
 
     def test_linux_ships_none(self):
