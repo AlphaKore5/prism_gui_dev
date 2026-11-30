@@ -66,6 +66,12 @@ HOOKED_BINARIES = [
     ("cv2%sopencv_videoio_ffmpeg4110_64.dll" % S, "/src/a.dll", "BINARY"),
     ("cv2%sopencv_videoio_ffmpeg510_64.dll" % S, "/src/b.dll", "BINARY"),
     ("opencv_python.libs%slibavcodec.so" % S, "/src/libavcodec.so", "BINARY")]
+if sys.platform == "darwin":       # what PyInstaller makes of the DWG converter
+    # joined with this computer's separator, which is what the spec matches on
+    HOOKED_BINARIES += [
+        (os.path.join("core", "vendor", "dwg2dxf", "macos-arm64", n), "/src/" + n, "BINARY")
+        for n in ("dwg2dxf", "libredwg.0.dylib")] + [
+        ("libredwg.0.dylib", "/src/libredwg.0.dylib", "BINARY")]
 seen, out = {{}}, {{}}
 class A:
     def __init__(self, *args, **kw):
@@ -204,6 +210,17 @@ class EachPlatformItsOwnDwg2dxf(unittest.TestCase):
         self.assertEqual(sorted(self._vendor(_spec("darwin"))), [
             ("core/vendor/dwg2dxf/README.md", "core/vendor/dwg2dxf"),
             ("core/vendor/dwg2dxf/macos-arm64", "core/vendor/dwg2dxf/macos-arm64")])
+
+    def test_macos_copies_the_pair_untouched_and_only_once(self):
+        """As BINARY, PyInstaller rewrites dwg2dxf's library path to one that only
+        exists inside the bundle (core/boq.py runs it from ~/.prism/tools) and
+        adds libredwg.0.dylib again at the top of the bundle."""
+        out = _spec("darwin")
+        pair = ["core/vendor/dwg2dxf/macos-arm64/dwg2dxf",
+                "core/vendor/dwg2dxf/macos-arm64/libredwg.0.dylib"]
+        self.assertEqual([b for b in out["binaries"] if "dwg" in b], [])
+        self.assertEqual([d for d in map(_norm, out["datas"]) if "dwg2dxf/macos" in d], pair)
+        self.assertNotIn("libredwg.0.dylib", out["datas"])
 
     def test_linux_ships_none(self):
         # core.boq has no bundled converter for Linux (_dwg2dxf_platform_tag).
