@@ -225,16 +225,17 @@ class TheMinimumIsReadFromTheBinaries(unittest.TestCase):
     def test_a_known_exception_does_not_cover_a_higher_version_or_another_file(self):
         self.assertEqual(self._run({self._DWG + "dwg2dxf": _macho(version=(27, 0, 0))})[0], 1)
         self.assertEqual(self._run({self._DWG + "other.dylib": _macho(version=(26, 0, 0))})[0], 1)
-        self.assertEqual(self._run({"Contents/Frameworks/libredwg.0.dylib":
+        self.assertEqual(self._run({"Contents/Frameworks/other/libredwg.0.dylib":
                                     _macho(version=(26, 0, 0))})[0], 1)
 
 
 class TheExceptionsCannotGrowSilently(unittest.TestCase):
 
-    def test_the_list_is_exactly_these_two_files(self):
+    def test_the_list_is_exactly_these_files(self):
         d = "core/vendor/dwg2dxf/macos-arm64/"
         self.assertEqual({p: v for p, (v, _why) in minos.KNOWN.items()},
-                         {d + "dwg2dxf": (26, 0, 0), d + "libredwg.0.dylib": (26, 0, 0)})
+                         {d + "dwg2dxf": (26, 0, 0), d + "libredwg.0.dylib": (26, 0, 0),
+                          "Contents/Frameworks/libredwg.0.dylib": (26, 0, 0)})
         notes = (ROOT / "RELEASE_ISSUES.md").read_text(encoding="utf-8")
         for path in minos.KNOWN:
             self.assertIn(path.rsplit("/", 1)[1], notes)
@@ -243,7 +244,8 @@ class TheExceptionsCannotGrowSilently(unittest.TestCase):
     def test_the_engine_still_ships_those_files_with_that_minimum(self):
         """Red when the engine's converter is rebuilt: then take it off KNOWN."""
         for path, (allowed, _why) in minos.KNOWN.items():
-            self.assertEqual(minos.minimum_macos(str(ENGINE / path)), (True, allowed), path)
+            if path.startswith("core/"):    # the other entry exists only inside a built app
+                self.assertEqual(minos.minimum_macos(str(ENGINE / path)), (True, allowed), path)
 
 
 @unittest.skipIf(sys.platform.startswith("win"), "a bash script that only runs on the Mac runner")
