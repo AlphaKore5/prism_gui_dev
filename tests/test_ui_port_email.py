@@ -65,7 +65,10 @@ class TheConfiguredPage(unittest.TestCase):
         p = _panel()
         kicks = [k for k in p.findChildren(C._Kicker)]
         texts = [k.text() for k in kicks]
-        self.assertEqual(texts[:3], ["SENDING ACCOUNT", "SEND AN EMAIL", "SENT FROM THIS COMPUTER"])
+        # Deadline reminders (30 Nov 2026) sit between the two cards and the
+        # sent list: under a long list nobody would find them.
+        self.assertEqual(texts[:4], ["SENDING ACCOUNT", "SEND AN EMAIL",
+                                     "DEADLINE REMINDERS", "SENT FROM THIS COMPUTER"])
         a, b, c = (k.window() and k.parentWidget() for k in kicks[:3])
         ay, by, cy = (w.mapTo(p, w.rect().topLeft()).y() for w in (a, b, c))
         self.assertEqual(ay, by)
