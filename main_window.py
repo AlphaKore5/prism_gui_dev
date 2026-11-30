@@ -592,7 +592,12 @@ class MainWindow(QMainWindow):
             self.resize(1180, 760)
         # Three columns with fixed rails need more floor than the old dock
         # layout did — below this the work column starts eating its own text.
-        self.setMinimumSize(1060, 640)
+        # ...but never more than the screen has: on a 1366x768 laptop at 150% scaling the screen is 910x512 logical, and a window that
+        # cannot shrink below 1060x640 hangs off the edge, hiding the right-hand panels and the status bar.
+        floor_w, floor_h = 1060, 640
+        if avail:
+            floor_w, floor_h = min(floor_w, int(avail.width() * 0.96)), min(floor_h, int(avail.height() * 0.96))
+        self.setMinimumSize(floor_w, floor_h)
 
     def _build_ui(self):
         central = DashboardCentral()

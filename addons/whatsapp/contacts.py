@@ -13,7 +13,7 @@ a thousand people costs the same as one that matches three.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QMenu, QSplitter, QStackedWidget, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
@@ -71,6 +71,9 @@ def _card(objname: str) -> QFrame:
     f.setAttribute(Qt.WA_StyledBackground, True)
     f.setStyleSheet(f"#{objname} {{ background: {theme.CARD}; border: 1px solid {theme.HAIRLINE}; border-radius: {theme.R_CARD}px; }}")
     return f
+
+
+_WIDE = 940                                   # at least this wide: the table and the details side by side; below it the details are a drawer
 
 
 class ContactsPage(QWidget):
@@ -161,21 +164,31 @@ class ContactsPage(QWidget):
         split.addWidget(left)
 
         right = _card("waContactDetail")
-        rl = QHBoxLayout(right)
+        rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(0)
         self.panel = ProfilePanel()
         self.panel.changed.connect(self._profile_changed)
         self.panel.deleted.connect(lambda _cid: self.refresh())
         self.panel.sendTemplate.connect(self._send_template)
         self.panel.startOrder.connect(self.orderRequested)
         self.panel.sendForm.connect(self.formRequested)
-        right.setMinimumWidth(330)
+        right.setMinimumWidth(300)
         right.setMaximumWidth(460)
-        rl.addWidget(self.panel)
+        close_row = QWidget()                          # only in the drawer: the way back to the table
+        crow = QHBoxLayout(close_row)
+        crow.setContentsMargins(theme.SPACE_3, theme.SPACE_2, theme.SPACE_3, 0)
+        crow.addStretch(1)
+        crow.addWidget(C.icon_button("x", i18n.t("Close contact details"), on_click=self._close_drawer))
+        close_row.hide()
+        self._close_row = close_row
+        rl.addWidget(close_row)
+        rl.addWidget(self.panel, stretch=1)
         split.addWidget(right)
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 0)
         split.setSizes([760, 380])
+        self._split, self._right, self._drawer_open = split, right, False
 
     # ── pieces ───────────────────────────────────────────────────────────────
     def _toolbar(self) -> QVBoxLayout:
@@ -196,17 +209,16 @@ class ContactsPage(QWidget):
         self.columns_btn = C.button(i18n.t("Columns"), "secondary", small=True, on_click=self._columns_menu)
         top.addWidget(self.columns_btn)
         box.addLayout(top)
-        row = QHBoxLayout()
-        row.setSpacing(theme.SPACE_2)
+        row_host = QWidget()
+        row = ui.WrapRow(row_host, h_space=theme.SPACE_2, v_space=theme.SPACE_2)     # the chips and the three buttons step down a line on a narrow table
         self.chips = C.FilterChips([("all", i18n.t("All")), ("in", i18n.t("Opted in")), ("out", i18n.t("Opted out")), ("blocked", i18n.t("Blocked"))], current="all")
         self.chips.changed.connect(self._on_chip)
         self.chips.setMinimumWidth(380)                                  # or the four chips wrap into a column
         row.addWidget(self.chips)
-        row.addStretch(1)
         row.addWidget(C.button(i18n.t("Add contact"), "secondary", icon_name="plus", small=True, on_click=self._add))
         row.addWidget(C.button(i18n.t("Import"), "secondary", icon_name="upload", small=True, on_click=self._import))
         row.addWidget(C.button(i18n.t("More"), "secondary", small=True, on_click=self._more_menu))
-        box.addLayout(row)
+        box.addWidget(row_host)
         return box
 
     def _bulk_bar(self) -> QWidget:
@@ -214,14 +226,12 @@ class ContactsPage(QWidget):
         self.bulk.setObjectName("waBulk")
         self.bulk.setAttribute(Qt.WA_StyledBackground, True)
         self.bulk.setStyleSheet(f"#waBulk {{ background: {theme.NEUTRAL[100]}; border-radius: {theme.R_CONTROL}px; }}")
-        lay = QHBoxLayout(self.bulk)
+        lay = ui.WrapRow(self.bulk, h_space=theme.SPACE_2, v_space=theme.SPACE_2)
         lay.setContentsMargins(theme.SPACE_3, theme.SPACE_2, theme.SPACE_3, theme.SPACE_2)
-        lay.setSpacing(theme.SPACE_2)
         self.bulk_text = C.label("", level="SUPPORT", weight=700)
         lay.addWidget(self.bulk_text)
         self.select_all_btn = C.button("", "tertiary", small=True, on_click=self._select_all_matching)
         lay.addWidget(self.select_all_btn)
-        lay.addStretch(1)
         for text, fn in ((i18n.t("Broadcast"), self._broadcast), (i18n.t("Manage tags"), self._manage_tags), (i18n.t("Export"), self._export_selected),
                          (i18n.t("Block"), self._block), (i18n.t("Delete"), self._delete), (i18n.t("Clear"), self._clear_selection)):
             lay.addWidget(C.button(text, "secondary" if text != i18n.t("Delete") else "tertiary", small=True, on_click=fn))
@@ -397,12 +407,46 @@ class ContactsPage(QWidget):
         self._all_matching = False
         self._draw()
 
+    def minimumSizeHint(self) -> QSize:
+        return QSize(320, 360)                     # the table and its details fold below _WIDE; they never push the window wider
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        wide = self.width() >= _WIDE
+        docked = self._right.parentWidget() is self._split
+        if wide and not docked:
+            self._right.setParent(None)
+            self._split.addWidget(self._right)
+            self._right.setMaximumWidth(460)
+            self._close_row.hide()
+            self._right.show()
+        elif not wide:
+            if docked:
+                self._right.setParent(self)
+            self._close_row.show()
+            self._place_drawer()
+
+    def _place_drawer(self):
+        margin = theme.SPACE_4
+        width = max(300, min(420, self.width() - 2 * margin))
+        self._right.setMaximumWidth(width)
+        self._right.setGeometry(self.width() - width - margin, margin, width, max(0, self.height() - 2 * margin))
+        self._right.setVisible(self._drawer_open)
+        self._right.raise_()
+
+    def _close_drawer(self):
+        self._drawer_open = False
+        self._place_drawer()
+
     def _on_row(self, r: int):
         if 0 <= r < len(self._rows):
             row = self._rows[r]
             if row["id"] != self._current_id:
                 self._current_id = row["id"]
                 self.panel.load(row["id"], row)
+            if self._right.parentWidget() is not self._split:        # narrow: choosing someone opens their details over the table
+                self._drawer_open = True
+                self._place_drawer()
 
     # ── filter, sort, page ───────────────────────────────────────────────────
     def _search_now(self):

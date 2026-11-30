@@ -169,8 +169,25 @@ class PipelineActions:
             "send_proforma": self._send_proforma,
             "chase_advance": self._chase_advance,
             "open_po": self._open_inquiry_folder,
+            "invoice": self._add_invoice_for_row,
             "reopen": self._reopen,
         }
+
+    def _add_invoice_for_row(self):
+        """"Add the invoice" on a Won card: the Payments view, with the
+        customer, address and order value filled in from the inquiry, so the
+        enquiry, quote, order and money stay one story."""
+        row = self._row_now()
+        if not row:
+            return
+        self.show_view("payments")
+        inv = self.payments.add_invoice(
+            party=row.get("Customer", "") or row.get("Email", ""),
+            amount=row.get("Order value", "") or row.get("Quotation value", ""),
+            email=row.get("Email", ""), inquiry_no=row.get("Inquiry no", ""))
+        if inv is not None:
+            self.status.setText(i18n.t("Invoice {ref} added to Payments.")
+                                .replace("{ref}", inv.ref_no))
 
     def act_on(self, row: dict, key: str, **kw) -> None:
         """Run one action on one row, as if it were picked in a table."""
@@ -865,14 +882,14 @@ class PipelineActions:
 
 # ── the three views, the board, the drawer, the sidebar ───────────────────
 VIEWS = [("pipeline", "Pipeline"), ("client", "Client file"),
-         ("mail", "All mail")]
+         ("mail", "All mail"), ("payments", "Payments")]
 
 
 class PipelineScreen:
     """The view switch around the existing tabs, mixed into InquiryDialog.
     Page 0 of `views` is the board; page 1 is the untouched `tabs`, shown
     without its tab bar for Client file / All mail and with it for the
-    temporary "Classic tabs"."""
+    temporary "Classic tabs"; page 2 is Payments (payments_page.py)."""
 
     def _build_views(self):
         from PySide6.QtWidgets import (
@@ -890,8 +907,11 @@ class PipelineScreen:
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(theme.SPACE_2)
         self.view_tabs = C.Tabs([i18n.t(label) for _k, label in VIEWS])
+        # A tab moved by show_view itself must not switch again (that ran
+        # every view's refresh twice -- Payments then asked the server twice).
         self.view_tabs.changed.connect(
-            lambda i: self.show_view(VIEWS[i][0]) if 0 <= i < len(VIEWS) else None)
+            lambda i: self.show_view(VIEWS[i][0])
+            if 0 <= i < len(VIEWS) and not self._switching else None)
         row.addWidget(self.view_tabs)
         self.board_range = QComboBox()
         for key, label in UI.REGISTER_RANGES:
@@ -915,6 +935,9 @@ class PipelineScreen:
         self.board = board_mod.BoardView(self)
         self.views.addWidget(self.board)
         self.views.addWidget(self.tabs)
+        from addons.inquiry.payments_page import PaymentsPage
+        self.payments = PaymentsPage(self)
+        self.views.addWidget(self.payments)
         self.body.addWidget(self.views, stretch=1)
         self.board_range.currentIndexChanged.connect(
             lambda _i: self.board.set_range(self.board_range.currentData()))
@@ -981,6 +1004,10 @@ class PipelineScreen:
         bar = self.tabs.tabBar()
         if view == "pipeline":
             self.views.setCurrentIndex(0)
+        elif view == "payments":
+            self.views.setCurrentIndex(2)
+            self.payments.refresh()
+            bar.setVisible(False)
         else:
             self.views.setCurrentIndex(1)
             if view == "client":

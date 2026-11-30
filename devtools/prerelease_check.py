@@ -50,7 +50,7 @@ PY = str(PY) if PY.exists() else sys.executable
 
 WATCHED = ("addons", "widgets", "dialogs", "licensing", "tests")
 WATCHED_FILES = ("core_bridge.py", "main_window.py", "workers.py", "updater.py",
-                 "inquiry_config.py", "email_config.py", "theme.py", "wakeword.py")
+                 "inquiry_config.py", "email_config.py", "hosted_mail.py", "theme.py", "wakeword.py")
 
 results: list[tuple[str, bool, str]] = []
 
