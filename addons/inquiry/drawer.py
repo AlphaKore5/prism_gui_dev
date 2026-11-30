@@ -106,6 +106,7 @@ def drawer_actions(stage: str, sub: str, row: dict, p: dict,
         S += ["chase_advance"]
     elif stage == "won":
         out["primary"] = "open_po"
+        S.append("invoice")
         if has_drawing:
             S.append("boq")
     elif stage == "lost":
@@ -150,6 +151,7 @@ def action_text(key: str, p: dict, row: dict) -> str:
         "chase_advance": i18n.t("Remind about the advance"),
         "send_proforma": i18n.t("Send the proforma"),
         "open_po": i18n.t("Open the {po}").replace("{po}", po),
+        "invoice": i18n.t("Add the invoice"),
         "reopen": i18n.t("Reopen it"),
         "lost": i18n.t("Mark as lost"),
         "edit": i18n.t("Edit details"),
@@ -168,7 +170,7 @@ ICONS = {"prepare": "file-text", "revise": "file-text", "remind": "bell",
          "win_back": "send", "said_yes": "check", "advance": "check",
          "countered": "message-circle", "read_po": "file", "record_po": "file",
          "not_order": "x", "price_po": "file-text", "open_po": "file",
-         "reopen": "arrow-right", "lost": "x", "got_po": "file",
+         "invoice": "file-text", "reopen": "arrow-right", "lost": "x", "got_po": "file",
          "already_quoted": "phone", "boq": "grid"}
 
 # What the "Prism thinks" box offers, in order.

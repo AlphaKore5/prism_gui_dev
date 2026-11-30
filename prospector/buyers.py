@@ -43,9 +43,17 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 LIST, TENDER, HIRING, NEWS, FUNDING, ASKING = "list", "tender", "hiring", "news", "funding", "asking"
-CHANNELS = (LIST, TENDER, HIRING, NEWS, FUNDING, ASKING)
+# A project someone posted, with a budget, on Freelancer.com (28-Nov-2026: 40 fitting asks a week for Prism's own
+# products, docs/BUYER_RADAR_TEST_RESULTS.md). Free and keyless, so it works for every customer.
+PROJECTS = "projects"
+# People who left a 1- or 2-star review of a competitor's app in the last 30 days: unhappy with what they use now
+# (28-Nov-2026 test: 9 such reviews of AiSensy, Interakt and Wati in a month). Needs the competitors' Google Play apps.
+SWITCHERS = "switchers"
+CHANNELS = (LIST, TENDER, HIRING, NEWS, FUNDING, ASKING, PROJECTS, SWITCHERS)
+RIVALS_MAX = 4                  # competitor apps read per hunt: two calls each (1-star and 2-star)
 DECLARED, INFERRED = "declared", "inferred"
-KIND_OF = {LIST: INFERRED, TENDER: DECLARED, ASKING: DECLARED, HIRING: INFERRED, NEWS: INFERRED, FUNDING: INFERRED}
+KIND_OF = {LIST: INFERRED, TENDER: DECLARED, ASKING: DECLARED, HIRING: INFERRED, NEWS: INFERRED, FUNDING: INFERRED,
+           PROJECTS: DECLARED, SWITCHERS: INFERRED}
 # What a hunt searches unless the owner changes it. LIST comes first: companies that FIT the customer, found in a
 # company index and gated on size and place before any signal is searched (22-Nov-2026: signal-first searches of
 # the open web found news about companies that were never customers). News, funding, tenders and "asked online"
@@ -71,6 +79,10 @@ WEAK_BELOW = 40                 # a card scoring under this is a weak match: cou
 SCORE_BATCH = 12                # cards to a model call: fewer calls, so fewer rate-limit waits
 SCORE_PAUSE = 2.0               # seconds between model calls: a free Groq key allows only so many tokens a minute
 CARD_TEXT = 260                 # characters of a page the model reads per card
+# A post, a project or a review is read WHOLE (28-Nov-2026: judged by their first lines, 39 of 45 asks that looked like
+# buyers were not — an essay, a founder researching, someone wanting it free, a business not started yet).
+ASK_TEXT = 1200
+ASK_CHANNELS = ("asking", "projects", "switchers")
 
 # Hosts that are never a buyer: social feeds, directories, aggregators of
 # company data. (Tender portals and job boards are NOT here — they are evidence.)
@@ -109,6 +121,7 @@ class Offer:
     ideal: str = ""                # one line: who exactly buys it (size, country, kind of business), as read from the offer
     company_kinds: tuple = ()      # what the buying companies DO, as a company directory would say it: the list searches
     max_staff: int = 0             # the largest headcount that still fits; 0 = size does not matter / not known
+    rivals: tuple = ()             # competitors' Google Play apps, as the owner pasted them (links or package names)
 
     def domain(self) -> str:
         return host_of(self.website)
@@ -124,6 +137,8 @@ class Query:
     category: str = ""
     source: str = "exa"            # "exa", or one of monid_sources.SOURCES
     location: str = ""             # a city or state, for the sources that take one (Indeed)
+    stars: int = 0                 # Google Play reviews: the one star rating to read (1 or 2)
+    label: str = ""                # what the owner called it (a competitor's app as pasted)
 
 
 @dataclass
@@ -146,6 +161,8 @@ class Hit:
     scored_by: str = "rule"        # "model" | "rule"
     decision: str = NEW
     reason: str = ""
+    replies: int = -1              # replies a post has, or bids a project has; -1 when the source does not say
+    budget: str = ""               # a project's budget as the poster gave it ("₹1,500–12,500"); "" when none
 
     @property
     def score(self) -> int:
@@ -404,6 +421,31 @@ def read_offer(offer: Offer, ask) -> tuple:
 
 # ── the searches ──────────────────────────────────────────────────────────────
 
+_PACKAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
+
+
+def app_id(text: str) -> str:
+    """A Google Play package name from what the owner pasted: a store link (…details?id=com.x.y) or the package
+    itself. "" for a plain name: Google Play's own search was failing on 28-Nov-2026, so a name is not guessed."""
+    raw = (text or "").strip()
+    m = re.search(r"[?&]id=([A-Za-z0-9_.]+)", raw)
+    if m:
+        raw = m.group(1)
+    return raw if _PACKAGE.match(raw) else ""
+
+
+def rival_apps(offer: Offer) -> tuple:
+    """((package, as pasted), …) for the competitor apps that could be read, and the names that could not."""
+    apps, unread = [], []
+    for item in offer.rivals or ():
+        pkg = app_id(str(item))
+        if pkg and pkg not in [a for a, _ in apps]:
+            apps.append((pkg, str(item).strip()))
+        elif not pkg and str(item).strip():
+            unread.append(str(item).strip())
+    return tuple(apps[:RIVALS_MAX]), tuple(unread)
+
+
 def _where(offer: Offer) -> str:
     return (offer.regions or "").strip()[:80] or "India"
 
@@ -432,6 +474,12 @@ def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, 
     where = _where(offer)
     loc = _location(offer)
     out = []
+    if SWITCHERS in wanted and monid:
+        # Not per buyer type: one read per competitor app and star rating, the newest 30 days.
+        for pkg, label in rival_apps(offer)[0][:2 if preview else RIVALS_MAX]:
+            for stars in (1, 2):
+                out.append(Query(SWITCHERS, "", pkg, 10 if preview else 25, 30, source="playstore", stars=stars,
+                                 label=label))
     if LIST in wanted:
         # No fallback to a buyer type's name: "Founder / Owner" as a company search finds nothing worth reading (22-Nov-2026).
         kinds = [k for k in (offer.company_kinds or ()) if str(k).strip()]
@@ -440,8 +488,8 @@ def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, 
     for t in live:
         need = (t.needs or [t.name])[0]
         for ch in wanted:
-            if ch == LIST:
-                continue                                   # planned above, from the company kinds
+            if ch in (LIST, SWITCHERS):
+                continue                                   # planned above: from the company kinds, from the rival apps
             if ch == TENDER:
                 text = (f"open tender or request for quotation inviting bids for {need}, "
                         f"{where}, bid submission closing date")
@@ -463,6 +511,9 @@ def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, 
                     out.append(Query(ch, t.key, f"{t.name} raises funding {loc}".strip(), num, 0, source="gnews", location=loc))
                 else:
                     out.append(Query(ch, t.key, f"{t.name} in {where} raises a funding round", num, 180))
+            elif ch == PROJECTS:
+                # Freelancer.com matches words, not sentences: the need in a few words, no "how do I".
+                out.append(Query(ch, t.key, " ".join(need.split()[:6]), num, 7, source="freelancer"))
             elif ch == ASKING:
                 if monid:
                     out.append(Query(ch, t.key, f"how do I {need}", num, 0, source="reddit"))
@@ -477,6 +528,7 @@ def estimate(offer: Offer, types: list, channels, *, preview: bool = False, moni
     """What a hunt will ask for, before it runs: {"searches", "model_calls"}.
     The model reads at most SCORE_CAP cards, SCORE_BATCH to a call."""
     q = plan_queries(offer, types, channels, preview=preview, monid=monid)
+    free = sum(1 for x in q if x.source == "freelancer")
     web = [x for x in q if x.channel != LIST]
     cards = min(SCORE_CAP, sum(x.num for x in web))
     # one more call checks the searches against what the owner wants, before any search is paid for
@@ -485,7 +537,8 @@ def estimate(offer: Offer, types: list, channels, *, preview: bool = False, moni
     if len(web) != len(q):                      # the company list: its searches, a signal lookup per company, two reads
         searches += LIST_SIGNALS_PREVIEW if preview else LIST_SIGNALS
         calls += 2
-    return {"searches": searches, "model_calls": calls}
+    # `free`: Freelancer.com searches cost nothing, so the credit estimate leaves them out.
+    return {"searches": searches, "model_calls": calls, "free": free}
 
 
 # ── the intent check ──────────────────────────────────────────────────────────
@@ -522,6 +575,16 @@ def check_queries(offer: Offer, summary: str, types: list, queries: list, ask, l
     search runs as planned, and the owner is told it was not checked."""
     if not queries:
         return queries, []
+    # A competitor's app is the owner's own choice, not a search phrase to judge: those reads always run.
+    fixed = [q for q in queries if q.channel == SWITCHERS]
+    queries = [q for q in queries if q.channel != SWITCHERS]
+    if not queries:
+        return fixed, []
+    kept, notes = _check(offer, summary, types, queries, ask, learned)
+    return fixed + kept, notes
+
+
+def _check(offer: Offer, summary: str, types: list, queries: list, ask, learned: str = "") -> tuple:
     names = {t.key: t.name for t in types}
     try:
         raw = ask(check_prompt(offer, summary, names, queries, learned), "qualify", True, 0.1)
@@ -634,12 +697,82 @@ def make_hit(row: dict, q: Query, today: date, *, own_domain: str = "") -> "Hit 
     # Monid's rows say who (the company hiring) and where from ("Indeed", "r/smallbusiness"); an Exa row does not.
     who = " ".join(str(row.get("who") or "").split())[:120] or title or host
     source = " ".join(str(row.get("source_name") or "").split())[:60] or host
+    try:
+        replies = int(row.get("replies")) if row.get("replies") is not None else -1
+    except (TypeError, ValueError):
+        replies = -1
+    keep = ASK_TEXT if q.channel in ASK_CHANNELS else 600
     return Hit(id=hit_id(url), channel=q.channel, kind=KIND_OF[q.channel], who=who,
-               title=title, snippet=snippet[:600], url=url, source=source, published=published,
-               closes=closes, status=status, buyer_type=q.type_key)
+               title=title, snippet=snippet[:keep], url=url, source=source, published=published,
+               closes=closes, status=status, buyer_type=q.type_key, replies=replies,
+               budget=" ".join(str(row.get("budget") or "").split())[:40])
 
 
-_RULE_INTENT = {LIST: 20, TENDER: 75, ASKING: 60, HIRING: 50, NEWS: 40, FUNDING: 45}
+_DOUBTS = (
+    ("a story or a lesson, not a request",
+     r"here'?s what (actually )?happened|lessons? (i )?learn|what i learned|my experience with|unpopular opinion|"
+     r"i stopped |a thread on|tips for|how i (built|grew|got)"),
+    ("someone researching or building a product, not buying",
+     r"we'?re building|we are building|i'?m building|i built|building a (tool|saas|product|platform)|would you (use|pay)|"
+     r"curious (how|to know|what)|validat|market research|feedback on (my|our)|roast my|for my (startup|saas) idea"),
+    ("wants it free or to avoid paying",
+     r"for free\b|free (tool|alternative|option)|without paying|bypass|any way around|avoid (the )?(charge|payment|fee)|"
+     r"don'?t want to pay|no budget"),
+    ("a business not started yet",
+     r"planning to start|thinking of starting|want to start|about to start|before i start|setting up (a|my|our) |"
+     r"start(ing)? (a|my) .{0,30}business"),
+    ("someone selling services, not buying",
+     r"i (can|will) (help|build|do)|we offer|our services|hire me|available for (work|projects|hire)|dm me for|"
+     r"looking for clients|\[for hire\]|my portfolio"),
+)
+
+
+def doubts(h: Hit) -> list:
+    """The reasons a careful reader would doubt this ask is a buyer, read from its whole text (the 28-Nov-2026 review
+    of 45 asks, by hand). Plain rules: they only lower a card, and the model is told them as a warning."""
+    if h.channel not in ASK_CHANNELS:
+        return []
+    text = f"{h.title} {h.snippet}"
+    return [why for why, rx in _DOUBTS if re.search(rx, text, re.I)]
+
+
+_SMALL = re.compile(r"^(?:(₹|Rs\.?\s?|INR\s?)|(\$|USD\s?))?\s*([\d,]+)(?:\s*[–-]\s*([\d,]+))?")
+
+
+def budget_too_small(budget: str) -> bool:
+    """A project whose whole budget could not pay for a month of what is sold: under ₹1,000, or under $15."""
+    m = _SMALL.match((budget or "").strip())
+    if not m or not (m.group(1) or m.group(2)):
+        return False
+    try:
+        top = int((m.group(4) or m.group(3)).replace(",", ""))
+    except ValueError:
+        return False
+    return top < 1000 if m.group(1) else top < 15
+
+
+def freshen(h: Hit, today: date) -> Hit:
+    """An ask is worth most while it is fresh and little-answered (28-Nov-2026 test: Reddit asks with one reply were
+    still open after days; LinkedIn asks had 150+ answers within hours). Only asks a person posted are moved:
+    a few days old with few replies goes up, a crowded or week-old one goes down."""
+    if h.kind != DECLARED or h.channel == TENDER:
+        return h
+    age = _age_days(h.published, today)
+    bump = 0
+    if age is not None and age <= 3 and 0 <= h.replies <= 5:
+        bump = 10
+    elif h.replies >= 50:
+        bump = -15
+    if age is not None and age > 7:
+        bump -= 10
+    if h.channel == PROJECTS and budget_too_small(h.budget):
+        bump -= 25
+        h.why = (h.why + " " if h.why else "") + "The budget is too small to pay for what you sell."
+    h.intent = max(0, min(100, h.intent + bump))
+    return h
+
+
+_RULE_INTENT = {LIST: 20, TENDER: 75, ASKING: 60, HIRING: 50, NEWS: 40, FUNDING: 45, PROJECTS: 70, SWITCHERS: 55}
 
 
 def rule_score(h: Hit) -> Hit:
@@ -652,13 +785,20 @@ def rule_score(h: Hit) -> Hit:
         intent = 55
     if h.status == OLD:
         intent -= 20
+    worries = doubts(h)
+    if worries:
+        intent -= 30
     h.fit, h.intent, h.scored_by = 50, max(0, intent), "rule"
     h.why = {LIST: "A company that matches the kind of customer you sell to. No signal was read.",
              TENDER: "A public bid page that matched your search.",
              ASKING: "A post that matched what you sell.",
+             PROJECTS: "A project someone posted, with a budget, that matched what you sell.",
+             SWITCHERS: "Left a bad review of a competitor's app in the last 30 days.",
              HIRING: "Hiring for a job that uses what you sell.",
              NEWS: "A recent move that may need what you sell.",
              FUNDING: "Recently funded, so it may be buying."}[h.channel]
+    if worries:
+        h.why += " But it reads like " + "; ".join(worries) + "."
     return h
 
 
@@ -667,8 +807,17 @@ def score_prompt(offer_summary: str, types: dict, hits: list, competitors: str =
     skips = skips or {}
     rows = []
     for h in hits:
+        whole = h.channel in ASK_CHANNELS
         row = {"id": h.id, "buyer_type": types.get(h.buyer_type, h.buyer_type), "channel": h.channel,
-               "title": h.title, "text": h.snippet[:CARD_TEXT], "host": h.source, "date": h.published or h.closes}
+               "title": h.title, "text": h.snippet[:ASK_TEXT if whole else CARD_TEXT], "host": h.source,
+               "date": h.published or h.closes}
+        if h.budget:
+            row["budget"] = h.budget
+        if h.replies >= 0:
+            row["replies"] = h.replies
+        worries = doubts(h)
+        if worries:
+            row["reads_like"] = worries
         if skips.get(h.buyer_type):
             row["skip_kinds"] = skips[h.buyer_type][:5]
         rows.append(row)
@@ -695,7 +844,16 @@ def score_prompt(offer_summary: str, types: dict, hits: list, competitors: str =
         "that would buy what is sold (say so in why). intent 80+ only when the page itself says the organisation "
         "is asking for, or inviting bids for, what is sold. intent 40-70 for hiring or expansion that "
         "implies a need. A festival greeting, a thank-you or a generic company post is NOT a sign of need: intent 20 "
-        "or lower. Anything else 30 or lower. Do not invent facts the page does not state."
+        "or lower. Anything else 30 or lower. Do not invent facts the page does not state.\n"
+        "For posts, projects and reviews, read the WHOLE text — a title proves nothing — and judge as a careful "
+        "salesperson would: a story, a lesson or an opinion is not a request (role=other); a founder researching a "
+        "market or building a product ('we are building', 'would you use', 'curious how others…') is role=vendor; "
+        "someone selling their own services or bidding for work is role=vendor; someone who wants it free or to avoid "
+        "paying has intent 20 or lower; a business not started yet has fit 30 or lower; if the seller sells to businesses, "
+        "someone who sells only to households is role=other; a project whose budget could not pay for what is sold has intent "
+        "30 or lower; a review by someone who PAID for a competitor and is unhappy is a buyer (intent 60-80), a "
+        "complaint about a free or personal use is role=other. A row's reads_like is a warning from plain rules: "
+        "agree only if the text bears it out."
     )
 
 
@@ -753,9 +911,21 @@ def hunt(offer: Offer, summary: str, types: list, channels, search, ask=None, *,
     today = today or date.today()
     queries = plan_queries(offer, types, channels, preview=preview, monid=monid)
     stale = LIST in set(channels or ()) and not any(q.channel == LIST for q in queries)
+    switch_notes = []
+    if SWITCHERS in set(channels or ()):
+        _apps, unread = rival_apps(offer)
+        if unread:
+            switch_notes.append("Unhappy with a competitor could not read " + ", ".join(unread[:4]) + ": paste the "
+                                "app's Google Play link instead of its name.")
+        if not _apps and not unread:
+            switch_notes.append("Unhappy with a competitor needs your competitors' Google Play links.")
+        elif _apps and not monid:
+            switch_notes.append("Unhappy with a competitor reads Google Play reviews through Monid: add your Monid "
+                                "key (MONID_API_KEY). It is not on credits yet.")
     planned = len(queries)
     res = HuntResult(stats={"searches": planned, "failed": 0, "rows": 0, "closed": 0,
                             "vendors": 0, "duplicates": 0, "skipped": 0})
+    res.notes.extend(switch_notes)
     if stale:
         res.notes.append("Companies like your customer was skipped: your offer was read before Prism knew what your "
                          "buyers' companies do. Press Find my buyers to read it again, then run this.")
@@ -834,6 +1004,8 @@ def hunt(offer: Offer, summary: str, types: list, channels, search, ask=None, *,
     elif live:
         res.notes.append("No model was available, so every card is scored by plain rules. Read the "
                          "evidence on each one before you act.")
+    for h in live:
+        freshen(h, today)
     kept = [h for h in live if h.decision != NOT_A_FIT]
     if list_qs:
         kept += _company_list(offer, summary, list_qs, lister, ask, res, preview=preview, on_progress=on_progress,
@@ -870,6 +1042,91 @@ def _company_list(offer, summary, list_qs, lister, ask, res, *, preview, on_prog
         res.stats[k] = res.stats.get(k, 0) + v
     res.notes.extend(notes)
     return [h for h in hits if h.source not in taken]
+
+
+# ── a reply, drafted for the owner to send ────────────────────────────────────
+
+REPLY_WORDS = 130
+
+
+def reply_prompt(offer: Offer, summary: str, h: Hit) -> str:
+    """How to answer THIS ask, in the place it was asked. The owner sends it; Prism never posts (subreddits ban
+    plain ads, Freelancer.com is answered by a bid — docs/BUYER_RADAR_RESEARCH_2.md)."""
+    if h.channel == PROJECTS:
+        where = ("a bid on a Freelancer.com project. Write the proposal text: what you understood they need, how you "
+                 "would do it in two or three steps, and one question that shows you read it. No greeting fluff, "
+                 "no price unless the project names a budget")
+    elif h.channel == ASKING:
+        where = ("a reply in an online discussion (Reddit or a forum). Answer their question usefully first. Mention "
+                 "what you sell at most once, honestly as the maker ('I make …'), and offer one free thing "
+                 "(a sample or a short call). No links, no hard sell, no hashtags")
+    elif h.channel == SWITCHERS:
+        where = ("a short, polite first message to someone who left a bad review of a competitor's app. Name the exact "
+                 "problem they had, say plainly how yours handles it, offer one free thing (moving them over, a setup "
+                 "call). Never run the competitor down")
+    else:
+        where = "a short first e-mail to this organisation about what they posted. Name what you saw, offer one free thing"
+    seller = (summary or offer.text or "").strip()[:600]
+    post = (h.title + "\n" + h.snippet).strip()[:1500]
+    return (f"You write for a seller. What the seller offers: {seller}\n"
+            f"Who it is for: {(offer.ideal or '').strip()[:200]}\n\n"
+            f"What the buyer posted ({h.source}):\n{post}\n\n"
+            f"Write {where}. At most {REPLY_WORDS} words, plain English, first person, no invented facts, numbers or "
+            f"client names. Return only the text to send.")
+
+
+def draft_reply(offer: Offer, summary: str, h: Hit, ask) -> str:
+    """The reply for one card, for the owner to edit and send. BuyersError, in words, when it cannot be written."""
+    if ask is None:
+        raise BuyersError("Writing a reply needs an AI model. Add your Groq key, or ask Alphakore to switch on credits.")
+    try:
+        text = ask(reply_prompt(offer, summary, h), "draft", False, 0.4)
+    except Exception as e:                               # noqa: BLE001 — the model's words, never a trace
+        raise BuyersError(f"Couldn't write the reply: {e}") from None
+    text = (text or "").strip().strip('"').strip()
+    if not text:
+        raise BuyersError("The AI returned nothing. Try again in a minute.")
+    return text
+
+
+# ── an e-mail, drafted for the owner to send from their own mailbox ──────────
+
+_GENERIC_WHO = re.compile(r"^(client on |a google play reviewer|u/|reviewer )", re.I)
+
+
+def email_prompt(offer: Offer, summary: str, h: Hit) -> str:
+    """The first e-mail to the organisation behind a card, written from what it posted (28-Nov-2026, the owner:
+    "an option to contact them not from here but from some source like mail… drafts a mail according to the
+    context"). The e-mail goes to the company's own published address, so it never mentions where the post was."""
+    seller = (summary or offer.text or "").strip()[:600]
+    post = (h.title + "\n" + h.snippet).strip()[:1500]
+    return (f"You write for a seller. What the seller offers: {seller}\n"
+            f"Who it is for: {(offer.ideal or '').strip()[:200]}\n\n"
+            f"What this organisation posted (as '{h.who}', on {h.source}):\n{post}\n\n"
+            "Write the first e-mail to this organisation, sent to the address on its own website. Name its exact "
+            "need in its own words, say in two or three short lines how the seller handles it, and offer one free "
+            "thing (a sample, a short call, a trial). Do not mention the site or app where it was posted, do not "
+            "invent facts, numbers or client names, at most 140 words, plain English, first person.\n"
+            'Reply with JSON only: {"company": "<the organisation\'s own name if the text states it, else empty>", '
+            '"subject": "<under 9 words>", "body": "<the e-mail, no signature>"}')
+
+
+def draft_email(offer: Offer, summary: str, h: Hit, ask) -> dict:
+    """{"company", "subject", "body"} for one card. BuyersError, in words, when it cannot be written."""
+    if ask is None:
+        raise BuyersError("Writing an e-mail needs an AI model. Add your Groq key, or ask Alphakore to switch on credits.")
+    try:
+        data = parse_json(ask(email_prompt(offer, summary, h), "draft", True, 0.4))
+    except Exception as e:                               # noqa: BLE001 — the model's words, never a trace
+        raise BuyersError(f"Couldn't write the e-mail: {e}") from None
+    data = data if isinstance(data, dict) else {}
+    subject = " ".join(str(data.get("subject") or "").split())[:120]
+    body = str(data.get("body") or "").strip()
+    if not (subject and body):
+        raise BuyersError("The AI returned no e-mail. Try again in a minute.")
+    named = " ".join(str(data.get("company") or "").split())[:120]
+    who = "" if _GENERIC_WHO.match(h.who or "") else h.who
+    return {"company": who or named, "subject": subject, "body": body}
 
 
 def decide(hits: list, ids, decision: str, reason: str = "") -> int:
@@ -1000,17 +1257,19 @@ def monid_ready(cfg: dict) -> bool:
     return (not gateway.is_pool(eff.get("exa_api_key"))) and monid_sources.available(eff)
 
 
-def make_search(cfg: dict):
-    """The `search` callable for this config, or None when there is no way to search at all.
+def make_search(cfg: dict, channels=None):
+    """The `search` callable for this config, or None when there is no way to search at all. Freelancer.com
+    projects need no key: with PROJECTS among `channels` there is always a way, and the other searches then fail
+    (counted and said) until a key is added.
 
     A query is answered by its own source: Exa (a key, or the credit pool) for tenders and for the Exa fallbacks,
     Monid (monid_sources, the owner's own key) for Indeed, Google News, Reddit and Hacker News. A Monid problem that
     is the owner's to fix (the wallet is empty, the key was refused) is kept in `search.errors` for the hunt to say,
     and stops the Monid searches that were still to run, instead of asking forty times."""
-    from . import gateway, monid_sources, signals
+    from . import freelancer_source, gateway, monid_sources, signals
     exa_key = signals.exa_key(cfg)
     monid_key = "" if gateway.is_pool(exa_key) else monid_sources.api_key(cfg)
-    if not (exa_key or monid_key):
+    if not (exa_key or monid_key or PROJECTS in set(channels or ())):
         return None
     exa = None
     if exa_key:
@@ -1020,12 +1279,15 @@ def make_search(cfg: dict):
     stopped = []
 
     def search(q):
+        if q.source == "freelancer":                    # free and keyless: on the pool and on own keys alike
+            return freelancer_source.run(q.text, days=q.days or freelancer_source.DAYS, num=q.num)
         if q.source == "exa":
             return exa(q) if exa else None
         if not monid_key or stopped:
             return None
         try:
-            return monid_sources.run(q.source, q.text, key=monid_key, location=q.location, days=q.days, num=q.num)
+            return monid_sources.run(q.source, q.text, key=monid_key, location=q.location, days=q.days, num=q.num,
+                                     stars=q.stars)
         except monid_sources.MonidError as e:
             errors.append(str(e))
             stopped.append(1)

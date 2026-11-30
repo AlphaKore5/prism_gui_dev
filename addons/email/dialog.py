@@ -23,14 +23,16 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QSizePolicy, QSpinBox, QStyle, QStyledItemDelegate,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QFrame,
+    QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QFrame,
 )
 
 import core_bridge as CB
 import email_config
 import i18n
 from widgets.loader import Loader, busy_button
-from addons.email import sent_log
+from addons.email import sent_log, server_send
+from addons.email.server_box import ServerSendBox
+from addons.email.workers import ServerSendWorker
 from addons.email.panel import linkify, pillify
 import theme
 from dialogs.base import PrismDialog
@@ -65,7 +67,10 @@ class EmailSetupDialog(PrismDialog):
         super().__init__(
             i18n.t("Email account"),
             i18n.t("Send from your own account, one copy per recipient."),
-            icon="mail", parent=parent, closable=False)
+            # Tighter than usual so the window, with the server hint, still
+            # fits a 768-high laptop screen.
+            icon="mail", parent=parent, closable=False,
+            body_spacing=theme.SPACE_2)
         self.setWindowTitle("Email account setup")
         self.setMinimumWidth(560)
         self.cfg = dict(cfg)
@@ -147,6 +152,26 @@ class EmailSetupDialog(PrismDialog):
             if lbl is not None:
                 lbl.setStyleSheet(f"font-weight: 400; color: {theme.INK};")
         root.addLayout(form)
+
+        # What to type in the two boxes nobody knows by heart. Selectable, so
+        # a server name can be copied rather than retyped. Prism's sign-in is
+        # a password one, hence the warnings on the Microsoft lines.
+        self.server_hint = QLabel(i18n.t(
+            "SMTP host and port (Microsoft may block password sign-in):\n"
+            "Gmail: smtp.gmail.com, 465 (use an app password)\n"
+            "Outlook / Hotmail: smtp-mail.outlook.com, 587\n"
+            "Microsoft 365 work: smtp.office365.com, 587\n"
+            "GoDaddy: smtpout.secureserver.net, 465"))
+        self.server_hint.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.server_hint.setStyleSheet(
+            f"color: {theme.MUTE}; background: #F6F5F2;"
+            f" border-radius: 12px;"
+            f" padding: {theme.SPACE_2}px {theme.SPACE_3}px; font-size: 12.5px;")
+        # Held at its full height, or the last line is cut off (see the note
+        # about size hints above).
+        self.server_hint.ensurePolished()
+        self.server_hint.setMinimumHeight(self.server_hint.sizeHint().height())
+        root.addWidget(self.server_hint)
 
         # The placeholder alone reads as "empty" to anyone who has not
         # stopped to read the grey text — the same misreading that, on the
@@ -507,6 +532,7 @@ class EmailComposeDialog(PrismDialog):
         self.source_files: list[dict] = []   # attached to every email
         self._worker = None
         self._send_worker = None
+        self._server_worker = None
         self._draft_stage = ""
         self._last_run: dict = {}
         self._sent_ok: list[str] = []
@@ -685,6 +711,15 @@ class EmailComposeDialog(PrismDialog):
                                             on_click=self._toggle_pace), 13)
         head.addWidget(self.pace_toggle, alignment=Qt.AlignTop)
         pace_col.addLayout(head)
+        # 29-Nov-2026, the owner: the outreach must keep going when Prism is
+        # not turned on. Ticked, Send hands the whole send to Prism's server
+        # (server_send.py): same list, words, files, pace and start time,
+        # from the same account -- and this computer can be switched off.
+        self.server_check = QCheckBox(i18n.t(
+            "Send from Prism's server — it keeps going when Prism is closed"))
+        self.server_check.setChecked(email_config.send_from_server(cfg))
+        self.server_check.toggled.connect(self._sync)
+        pace_col.addWidget(self.server_check)
 
         self.pace_details = QWidget()
         details = QFormLayout(self.pace_details)
@@ -796,6 +831,20 @@ class EmailComposeDialog(PrismDialog):
             w.valueChanged.connect(self._sync)
         self._show_pace(self._policy != email_config.send_policy({})
                         or not email_config.save_to_sent(self.cfg))
+        # Ticked, the card becomes the send's own schedule, speed, safety
+        # and follow-ups (server_box.py, laid out the way GMass, Instantly
+        # and lemlist lay theirs out -- docs/EMAIL_SERVER_SEND_GAPS.md).
+        saved = {"copy_to_sent": email_config.save_to_sent(cfg),
+                 **email_config.server_settings(cfg)}
+        self.server_box = ServerSendBox(
+            saved, email_config.default_sender(cfg).get("address", ""))
+        self.server_box.changed.connect(self._server_changed)
+        self.server_box.testRequested.connect(self._send_test)
+        self.server_box.previewRequested.connect(self._preview)
+        pace_col.addWidget(self.server_box)
+        self._server_recipients: list = []
+        self._server_today_asked = ""
+        self._test_worker = None
         root.addWidget(pace)
 
         # ── optional: let Prism write it ──────────────────────────────────
@@ -860,11 +909,12 @@ class EmailComposeDialog(PrismDialog):
 
     # ── pace and limits ─────────────────────────────────────────────────
     def _show_pace(self, open_: bool):
-        self.pace_details.setVisible(open_)
+        self.pace_details.setVisible(open_ and not self.from_server())
         self.pace_toggle.setText(i18n.t("Done") if open_ else i18n.t("Change"))
+        self._pace_open = open_
 
     def _toggle_pace(self):
-        self._show_pace(not self.pace_details.isVisible())
+        self._show_pace(not getattr(self, "_pace_open", False))
 
     def _pace_summary(self) -> str:
         """The setting in a few words, for the folded card."""
@@ -883,6 +933,8 @@ class EmailComposeDialog(PrismDialog):
                 if start else i18n.t("sends now"))
         copy = (i18n.t("copy kept in Sent") if self.save_to_sent()
                 else i18n.t("no copy in Sent"))
+        if self.from_server():
+            return self.server_box.summary()
         return " · ".join([gap, per_run, per_day, when, copy])
 
     def policy(self) -> dict:
@@ -897,6 +949,11 @@ class EmailComposeDialog(PrismDialog):
     def save_to_sent(self) -> bool:
         """Whether this send files a copy in the account's Sent folder."""
         return self.sent_copy_check.isChecked()
+
+    def from_server(self) -> bool:
+        """Whether Send hands this to Prism's server instead of sending from here."""
+        check = getattr(self, "server_check", None)
+        return bool(check is not None and check.isChecked())
 
     def start_at(self) -> float:
         """When the send begins, as time.time(); 0 = the moment Send is
@@ -938,6 +995,8 @@ class EmailComposeDialog(PrismDialog):
                                 "the rest stay in the list").format(
                 k=allowed, n=n, why="; ".join(reasons)))
         start = self.start_at()
+        if self.from_server():
+            return self.server_box.estimate_words()
         if start:
             words.append(i18n.t("Starts {when} — keep Prism open until then").format(
                 when=time.strftime(_WHEN_FMT, time.localtime(start))))
@@ -947,12 +1006,18 @@ class EmailComposeDialog(PrismDialog):
         """The numbers persist: set once, kept for the next window. The
         Sent-folder switch travels with them."""
         new = self.policy()
-        copy = self.save_to_sent()
+        server = self.from_server()
+        copy = self.server_box.values()["copy_to_sent"] if server else self.save_to_sent()
         if (new == email_config.send_policy(self.cfg)
-                and copy == email_config.save_to_sent(self.cfg)):
+                and copy == email_config.save_to_sent(self.cfg)
+                and server == email_config.send_from_server(self.cfg)
+                and (not server or self.server_box.remembered() == email_config.server_settings(self.cfg))):
             return
         self.cfg = email_config.with_send_policy(self.cfg, new)
         self.cfg = email_config.with_save_to_sent(self.cfg, copy)
+        self.cfg = email_config.with_send_from_server(self.cfg, server)
+        if server:
+            self.cfg = email_config.with_server_settings(self.cfg, self.server_box.remembered())
         try:
             CB.config.save(self.cfg)
         except Exception:                                   # noqa: BLE001
@@ -1172,6 +1237,26 @@ class EmailComposeDialog(PrismDialog):
             missing.append(i18n.t("a subject"))
         if not self.body_edit.toPlainText().strip():
             missing.append(i18n.t("the message"))
+        if hasattr(self, "server_box"):
+            server = self.from_server()
+            self.server_box.setVisible(server)
+            self.pace_toggle.setVisible(not server)
+            self.pace_details.setVisible(getattr(self, "_pace_open", False) and not server)
+            if server:
+                if recipients != self._server_recipients:
+                    self._server_recipients = list(recipients)
+                    self.server_box.set_recipients(recipients)
+                self._ask_server_today()
+        if hasattr(self, "keep_open_note"):
+            server = self.from_server()
+            self.per_run_spin.setEnabled(not server)
+            self.keep_open_note.setText(i18n.t(
+                "Prism's server sends these from your own account, at this pace, "
+                "so Prism can be closed once you press Send. Follow it on the "
+                "Email screen.") if server else i18n.t(
+                "Prism does the sending from this computer, so it has to stay "
+                "open — and this window with it — until the emails have gone. "
+                "Closing it cancels a scheduled send."))
         if hasattr(self, "pace_note"):
             self.pace_note.setText(self._pace_words())
             self.pace_summary.setText(self._pace_summary())
@@ -1190,6 +1275,15 @@ class EmailComposeDialog(PrismDialog):
             self.send_btn.setToolTip("")
             allowed, _why = self.plan()
             later = bool(self.start_at())
+            if self.from_server():
+                self.send_btn.setText(
+                    (i18n.t("Send to {who} from the server") if n == 1
+                     else i18n.t("Send to {n} people from the server")).format(
+                        who=recipients[0]["email"], n=n))
+                problem = self.server_box.problem()
+                self.send_btn.setEnabled(not problem)
+                self.send_btn.setToolTip(problem)
+                return
             if allowed == 0:
                 self.send_btn.setEnabled(False)
                 self.send_btn.setToolTip(i18n.t(
@@ -1353,6 +1447,9 @@ class EmailComposeDialog(PrismDialog):
             self._sync()
             return
         policy = self.policy()
+        if self.from_server():
+            self._send_from_server(sender, recipients, subject, body, policy)
+            return
         allowed, reasons = self.plan()
         if allowed <= 0:
             QMessageBox.information(
@@ -1420,6 +1517,168 @@ class EmailComposeDialog(PrismDialog):
                 when=time.strftime(_WHEN_FMT, time.localtime(start))))
         self._send_worker.start()
 
+    # ── send from Prism's server ─────────────────────────────────────────
+    def _server_changed(self):
+        """The card's settings changed: the summary, the estimate and Send follow."""
+        if not hasattr(self, "pace_summary"):
+            return
+        self.pace_summary.setText(self._pace_summary())
+        if self.from_server() and not (self._server_worker and self._server_worker.isRunning()):
+            problem = self.server_box.problem()
+            ready = bool(self.recipients and self.subject_edit.text().strip()
+                         and self.body_edit.toPlainText().strip())
+            self.send_btn.setEnabled(ready and not problem)
+            self.send_btn.setToolTip(problem)
+
+    def _ask_server_today(self):
+        """How many have already gone today from this address on the server (they count against its daily limit). Once per address."""
+        address = (self._sender().get("address") or "").lower()
+        if not address or address == self._server_today_asked:
+            return
+        self._server_today_asked = address
+        w = ServerSendWorker(server_send.mailboxes)
+        w.done.connect(lambda boxes, a=address: self.server_box.set_server_today(next(
+            (m.get("sent_today", 0) for m in boxes or () if (m.get("address") or "").lower() == a), 0)))
+        w.failed.connect(lambda _m, _r: None)
+        self._today_worker = w
+        w.start()
+
+    def _send_test(self):
+        """One mail to the owner now, as the first person will get it."""
+        if self._test_worker is not None and self._test_worker.isRunning():
+            return
+        sender = self._sender()
+        subject = self.subject_edit.text().strip()
+        body = self.body_edit.toPlainText().strip()
+        if not subject or not body:
+            self.status.setText(i18n.t("Write the subject and the message first."))
+            return
+        first = (self.recipients or [{}])[0]
+        to = sender.get("address", "")
+        self.server_box.test_btn.setEnabled(False)
+        self.status.setText(i18n.t("Sending a test to {to} from the server…").format(to=to))
+        self._test_worker = ServerSendWorker(server_send.send_test, sender, to, subject, body,
+                                             list(self.source_files), first.get("name", ""))
+        self._test_worker.done.connect(lambda out: self._tested(i18n.t("Test sent to {to}. Check that inbox.").format(
+            to=(out or {}).get("sent_to", to))))
+        self._test_worker.failed.connect(lambda message, _r: self._tested(message, error=True))
+        self._test_worker.start()
+
+    def _tested(self, message: str, error: bool = False):
+        self.server_box.test_btn.setEnabled(True)
+        self.status.setText(message)
+        if error:
+            self._warn_server(message)
+
+    def _preview(self, index: int):
+        """The first e-mail and every follow-up exactly as one person will get them."""
+        people = self.recipients
+        if not people:
+            return
+        person = people[min(max(index, 0), len(people) - 1)]
+        name = (person.get("name") or "").strip() or "there"
+        subject = self.subject_edit.text().strip()
+        parts = [i18n.t("To: {to}").format(to=person.get("email", "")),
+                 i18n.t("Subject: {s}").format(s=subject.replace("{name}", name)), "",
+                 self.body_edit.toPlainText().strip().replace("{name}", name)]
+        day = 0
+        for i, f in enumerate(self.server_box.followups()):
+            day += f["after_days"]
+            parts += ["", "─" * 40, i18n.t("Follow-up {n} — {d} days after the first, if no reply").format(n=i + 1, d=day),
+                      i18n.t("Subject: {s}").format(s=(f["subject"] or "Re: " + subject).replace("{name}", name)), "",
+                      f["body"].replace("{name}", name)]
+        self._show_preview(person.get("name") or person.get("email", ""), "\n".join(parts))
+
+    def _show_preview(self, who: str, text: str):
+        """A read-only window with the e-mails. Tests patch this."""
+        dlg = PrismDialog(i18n.t("As {who} will get it").format(who=who), "", icon="eye", parent=self)
+        view = QTextEdit()
+        view.setReadOnly(True)
+        view.setPlainText(text)
+        view.setMinimumHeight(360)
+        dlg.body.addWidget(view)
+        dlg.footer.set_primary(dlg.button(i18n.t("Close"), "primary", on_click=dlg.accept))
+        dlg.resize(620, 560)
+        dlg.exec()
+
+    def _send_from_server(self, sender: dict, recipients: list, subject: str,
+                          body: str, policy: dict):
+        """Hand the whole send to Prism's server (server_send.hand_over).
+        Nothing leaves this computer but the request; the server sends
+        everyone at this pace -- a list longer than the daily cap carries on
+        the next day -- and Prism can be closed."""
+        if self._server_worker and self._server_worker.isRunning():
+            return
+        problem = self.server_box.problem()
+        if problem:
+            self.status.setText(problem)
+            return
+        settings = self.server_box.values()
+        files = ", ".join(f["name"] for f in self.source_files) or i18n.t("none")
+        shown = ", ".join(r["email"] for r in recipients[:5])
+        more = ", …" if len(recipients) > 5 else ""
+        question = i18n.t(
+            "Hand this to Prism's server?\n\nTo: {to} ({n} people)\nSubject: "
+            "{subject}\nFiles: {files}\nFrom: {sender}\n\nEach person gets "
+            "their own copy, sent from your account even when Prism is "
+            "closed. You can pause or stop it on the Email screen.").format(
+            to=f"{shown}{more}", n=len(recipients), subject=subject,
+            files=files, sender=sender.get("address", ""))
+        question += "\n\n" + self.server_box.summary() + "\n" + self.server_box.estimate_words()
+        if settings["followups"]:
+            question += "\n" + i18n.t("{n} follow-up(s) go in the same thread to anyone who has not replied.").format(
+                n=len(settings["followups"]))
+        if not self._confirm_server(question):
+            return
+        self._remember_policy()
+        self.send_btn.setEnabled(False)
+        self.send_btn.setText(i18n.t("Handing it to the server…"))
+        self.status.setText(i18n.t(
+            "Signing in to {address} on Prism's server and uploading the "
+            "send…").format(address=sender.get("address", "")))
+        self.server_box.setEnabled(False)
+        self._server_worker = ServerSendWorker(
+            server_send.hand_over, sender, list(recipients), subject, body,
+            list(self.source_files), settings, list_name=self._list_name)
+        self._server_worker.done.connect(self._on_handed_over)
+        self._server_worker.failed.connect(self._on_hand_over_failed)
+        self._server_worker.start()
+
+    def _confirm_server(self, question: str) -> bool:
+        """The one question before handing over. Tests answer it without a window."""
+        return QMessageBox.question(
+            self, i18n.t("Send from the server"), question,
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
+    def _on_handed_over(self, out: dict):
+        blast = (out or {}).get("blast") or {}
+        skipped = (out or {}).get("skipped") or []
+        title = i18n.t("Handed to the server: {n} to send.").format(
+            n=blast.get("total", 0))
+        body = i18n.t("It keeps going with Prism closed. Follow it on the "
+                      "Email screen.")
+        if skipped:
+            body += " " + i18n.t("{n} left out: {why}.").format(
+                n=len(skipped), why="; ".join(
+                    f"{s.get('email')} ({s.get('reason')})" for s in skipped[:3]))
+        self.status.setText(title)
+        self.send_btn.setText(i18n.t("Handed over"))
+        parent_win = self.parent()
+        top_win = parent_win.window() if (parent_win and hasattr(parent_win, "window")) else parent_win
+        C.show_toast(top_win or self, title=title, body=body,
+                     tone="warn" if skipped else "ok", duration=5000)
+        QTimer.singleShot(1800, self.accept)
+
+    def _on_hand_over_failed(self, message: str, _reason: str = ""):
+        self.server_box.setEnabled(True)
+        self.status.setText(i18n.t("Not handed over: {why}").format(why=message))
+        self._sync()
+        self._warn_server(message)
+
+    def _warn_server(self, message: str) -> None:
+        """Say why the server refused. Tests patch this."""
+        QMessageBox.warning(self, i18n.t("Send from the server"), message)
+
     def _on_send_waiting(self, seconds_left: int):
         m, s = divmod(max(0, int(seconds_left)), 60)
         h, m = divmod(m, 60)
@@ -1435,7 +1694,7 @@ class EmailComposeDialog(PrismDialog):
                   self.brief_edit, self.list_btn, self.attach_btn,
                   self.remove_btn, self.clear_list_btn, self.write_btn,
                   self.gap_spin, self.jitter_spin, self.per_run_spin,
-                  self.per_day_spin, self.later_check):
+                  self.per_day_spin, self.later_check, self.server_check):
             w.setEnabled(not sending)
             if isinstance(w, QPushButton):      # a disabled button says why
                 w.setToolTip(i18n.t("Locked while the emails are going out.")
@@ -1558,7 +1817,8 @@ class EmailComposeDialog(PrismDialog):
     def _cleanup_workers(self):
         """Wind up every worker before this dialog is destroyed — a QThread
         destroyed while running aborts the whole process."""
-        for worker in (self._worker, self._send_worker):
+        for worker in (self._worker, self._send_worker, self._server_worker,
+                       getattr(self, "_test_worker", None), getattr(self, "_today_worker", None)):
             if worker is None:
                 continue
             try:

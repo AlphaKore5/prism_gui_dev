@@ -1,7 +1,7 @@
 """item 56 (4 Nov 2026) -- the inquiry add-on's own background threads.
 Every add-on keeps its own (CONTRIBUTING.md rule 4: every background
-thread subclasses workers._Worker) -- this one holds AIMatchWorker, the
-only one this add-on has needed off the GUI thread so far.
+thread subclasses workers._Worker) -- AIMatchWorker, and PaymentSyncWorker
+(30 Nov 2026: payment reminders handed to Prism's server).
 """
 from __future__ import annotations
 
@@ -34,3 +34,46 @@ class AIMatchWorker(_Worker):
             self.done.emit(requests, unmatched)
         except Exception as e:                           # noqa: BLE001
             self.failed.emit(str(e))
+
+
+class PaymentSyncWorker(_Worker):
+    """Hand the changed reminder ladders to Prism's server and read back what it did (payment_server.py). Off the GUI thread because
+    connecting the mailbox makes the server try a login, which can take twenty seconds.
+
+    `push` items may carry "files" (the statement, already read here as base64). The mailbox is connected only when there is none on
+    the server yet or the sending account changed (`connect`), and once more if the server no longer knows it."""
+
+    done = Signal(dict)            # {"mailbox_id", "ladders", "refused"}
+    failed = Signal(str, str)      # (message, reason)
+
+    def __init__(self, sender: dict, mailbox_id: str, connect: bool, push: list, keys: list):
+        super().__init__()
+        self.sender, self.mailbox_id, self.connect = dict(sender or {}), mailbox_id, connect
+        self.push, self.keys = list(push), list(keys)
+
+    def run(self):
+        import hosted_mail
+        from addons.inquiry import payment_server as PS
+        try:
+            mid = self.mailbox_id
+            active = any(p.get("active") for p in self.push)
+            if active and (self.connect or not mid):
+                mid = str(hosted_mail.connect(PS.DOOR, self.sender).get("id") or "")
+            refused = []
+            for batch in PS.batches(self.push):
+                try:
+                    out = hosted_mail.call(PS.DOOR, "email/payments/sync", mailbox_id=mid, invoices=batch)
+                except hosted_mail.HostedMailError as e:
+                    if e.reason != "unknown_mailbox" or not active:
+                        raise
+                    mid = str(hosted_mail.connect(PS.DOOR, self.sender).get("id") or "")
+                    out = hosted_mail.call(PS.DOOR, "email/payments/sync", mailbox_id=mid, invoices=batch)
+                refused += list(out.get("refused") or [])
+            ladders = []
+            for keys in PS.batches(self.keys, 500):
+                ladders += list(hosted_mail.call(PS.DOOR, "email/payments/list", keys=keys).get("ladders") or [])
+            self.done.emit({"mailbox_id": mid, "ladders": ladders, "refused": refused})
+        except hosted_mail.HostedMailError as e:
+            self.failed.emit(str(e), e.reason)
+        except Exception as e:                           # noqa: BLE001
+            self.failed.emit(str(e), "error")
