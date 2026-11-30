@@ -127,6 +127,10 @@ def build_quotation(cfg: dict, row: dict, register_rows: list, lines: list,
     numbered off the register (and above `taken`, see numbers_in_use()),
     dated today, under the saved terms."""
     quoting = CB.get_quoting()
+    lines = list(lines)
+    packing = packing_line(lines, settings_of(cfg), quoting)
+    if packing is not None:
+        lines.append(packing)
     return quoting.Quotation(
         number=quoting.next_quote_number(register_rows or [], taken=taken),
         date=date.today(),
@@ -134,7 +138,22 @@ def build_quotation(cfg: dict, row: dict, register_rows: list, lines: list,
         contact=row.get("Contact person", ""),
         email=row.get("Email", ""),
         inquiry_no=row.get("Inquiry no", ""),
-        lines=list(lines), terms=terms_of(cfg))
+        lines=lines, terms=terms_of(cfg))
+
+
+PACKING = "Packing & Forwarding"
+
+
+def packing_line(lines: list, settings: dict, quoting):
+    """Packing & forwarding as its own line (HSN 9985, as Tally prints it) when the quotation details set a percentage: a share of the
+    goods above it, taxed with them. None when there is none, or the lines already carry one."""
+    from addons.inquiry import profile as P
+    percent = quoting.to_decimal(P.of(settings).get("packing_percent") or 0)
+    if percent <= 0 or not lines or any(l.description == PACKING for l in lines):
+        return None
+    goods = sum((l.amount for l in lines), quoting.rupees(0))
+    return quoting.QuoteLine(PACKING, quoting.to_decimal(1), "lot", quoting.rupees(goods * percent / 100), "9985",
+                             basis="%s%% of the goods" % percent.normalize())
 
 
 def default_body(quote, settings: dict) -> str:

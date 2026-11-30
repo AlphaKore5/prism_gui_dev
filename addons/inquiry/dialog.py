@@ -4717,7 +4717,8 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
             except Exception as e:
                 problems.append(str(e))
 
-        if not items and not cost_lines:
+        from addons.inquiry import own_sheet
+        if not items and not cost_lines and not own_sheet.is_set(own_sheet.of(settings)):
             self._explain("\n\n".join(problems) if problems else i18n.t(
                 "Prism needs either your rate list or your cost sheet before "
                 "it can price anything. Add one under Setup → Files."))
