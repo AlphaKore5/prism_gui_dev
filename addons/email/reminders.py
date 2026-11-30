@@ -38,7 +38,8 @@ ABOUT = ("Payment", "Document submission", "Order or delivery", "Renewal",
          "Something else")
 
 # Person states. HANDING and SERVER are for sending from Prism's server: being
-# handed over, and waiting there for its day.
+# handed over (or handed over with no answer yet: asked again, harmlessly), and
+# waiting there for its day. `server_id` holds the reminder's key on the server.
 WAITING, SENDING, SENT, FAILED, CHECK, HANDING, SERVER = (
     "waiting", "sending", "sent", "failed", "check", "handing", "server")
 BUSY = (SENDING, HANDING)       # rows nobody may change right now
@@ -248,7 +249,8 @@ def set_done(data: dict, person_id: str, done: bool) -> None:
     if person is None:
         return
     person["done"] = bool(done)
-    if person.get("state") != SERVER:
+    # HANDING too: a hand-over with no answer may be on the server, and a stop by key is harmless if it is not.
+    if person.get("state") not in (SERVER, HANDING):
         return
     if done:
         queue_cancel(data, person)
@@ -269,10 +271,10 @@ def try_again(data: dict, person_ids) -> int:
 
 def remove(data: dict, person_ids) -> None:
     for p in data["people"]:
-        if p["id"] in person_ids and p["state"] == SERVER:
+        if p["id"] in person_ids and p["state"] in (SERVER, HANDING):
             queue_cancel(data, p)
     data["people"] = [p for p in data["people"]
-                      if p["id"] not in person_ids or p["state"] in BUSY]
+                      if p["id"] not in person_ids or p["state"] == SENDING]
 
 
 def recover_interrupted(data: dict) -> None:

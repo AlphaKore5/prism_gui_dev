@@ -225,22 +225,32 @@ Files: `addons/email/reminders.py` (the list and rules), `reminder_workers.py`
 ### Reminders from Prism's server (2026-11-30)
 
 Tick **Send from Prism's server, so Prism can be closed** before switching on.
-It uses the outreach routes above: one send per person, starting 09:00 the
-morning after their deadline, between 09:00 and 18:00 on this computer's time
-zone. `{days_late}` is counted for that planned day.
+Each person becomes one keyed reminder on prism-wa's schedules (`email_pay.py`,
+kind `reminder`), the same engine that sends Email inquiry automation's payment
+reminders. It goes at 09:00 the morning after the deadline, or, when that has
+passed, in the next 09:00-18:00 hour on this computer's clock. `{days_late}` and
+`{name}` are filled here for that planned day. Routes: `/v1/outreach/email/reminders/sync`
+and `/list` (the Email Outreach licence).
 
-- Prism must be open and online to hand people over, to read back what went,
-  and **to stop a mail**: Done, a new date, Remove and switching off cancel that
-  person's send. Until a cancel gets through, the mail will still go, and the
-  screen says how many are waiting.
-- A hand-over with no clear answer is looked up by its tag on the server before
-  anything is asked again. `email/blasts/create` and `/test` are no longer
-  retried by the app, which could have created a send twice.
-- Up to 50 people are handed over per check. The server's own daily limit for
-  the account applies.
-- Needs prism-wa `feat/hosted-email` and the licence server's
-  `feat/outreach-email` deployed. Until then the check says the server cannot
-  send e-mail yet, and nobody is mailed.
+- **Nobody twice.** The key is the person, their date and their address
+  (`reminder_server.key_for`). The server keeps one reminder per key, replaces it
+  while it has not gone and never sends one that went, so a hand-over with no
+  answer is simply handed over again at the next check; nothing is searched for.
+- **Stopping.** Done, a new date (a new key), Remove and switching off send the
+  key as stopped; the answer says whether it had already gone (then the person is
+  marked sent). Prism must be open and online for a stop to reach the server;
+  until then the screen says how many are waiting.
+- **Read back** by key in one call: sent, bounced or refused. A reply is kept on
+  the person. A reminder the server no longer knows becomes *May have gone already*.
+- Up to 50 people are handed over per check. The account's daily limit on the
+  server applies; a copy goes to the Sent folder.
+- `email/blasts/create` and `/test` are never retried by the app (a lost answer
+  could have created a send twice); the keyed sync may be, harmlessly.
+- Needs prism-wa `feat/payment-reminders` (migration 0032) and the licence
+  server's `feat/payment-reminders` deployed. Until then the check says the server
+  cannot send these yet, and nobody is mailed.
 
 Code: `addons/email/reminder_server.py`. Tests:
-`tests/test_email_reminders_server.py` (the server is a stand-in).
+`tests/test_email_reminders_server.py` (the server is a stand-in that keeps
+reminders the way prism-wa does); the engine itself is tested on Postgres in
+prism-wa `tests/test_email_payments.py`.

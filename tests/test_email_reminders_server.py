@@ -1,5 +1,6 @@
-"""Deadline reminders sent by Prism's server. The server here is a stand-in
-that keeps sends the way prism-wa does; nothing leaves the machine."""
+"""Deadline reminders sent by Prism's server, on prism-wa's keyed schedules (email/reminders/sync and /list). The server here is a
+stand-in that keeps reminders the way prism-wa's email_pay.py does -- one per key, replaced while it has not gone, never sent
+twice -- so nothing leaves the machine. The real engine is tested on Postgres in prism-wa (tests/test_email_payments.py)."""
 from __future__ import annotations
 
 import datetime
@@ -24,15 +25,16 @@ from addons.email.reminder_dialog import ReminderDialog  # noqa: E402
 _app = QApplication.instance() or QApplication([])
 
 TODAY = datetime.date(2026, 12, 10)
-NOW = 1_800_000_000.0
+NOW = datetime.datetime(2026, 12, 10, 11, 0).timestamp()       # 11:00 here, inside the sending hours
 
 
 class Server:
-    """email/* as the licence server answers them."""
+    """email/* as the licence server answers them, the reminders kept as prism-wa keeps them."""
 
     def __init__(self):
-        self.blasts, self.calls = {}, []
+        self.ladders, self.calls, self.mails = {}, [], []
         self.fail = {}                  # route -> (reason, happens after acting)
+        self.refuse = set()             # keys the server refuses (a bad address)
 
     def __call__(self, route, data):
         self.calls.append(route)
@@ -47,36 +49,42 @@ class Server:
     def mailboxes_connect(self, data):
         return {"mailbox": {"id": "box1"}}
 
-    def blasts_create(self, data):
-        key = f"b{len(self.blasts) + 1}"
-        self.blasts[key] = dict(data, id=key, state="sending", status="waiting")
-        return {"blast": {"id": key}, "skipped": []}
+    def _view(self, key):
+        r = self.ladders[key]
+        return {"key": key, "state": r["state"], "stop_reason": r.get("stop_reason"), "reply": r.get("reply", ""),
+                "sent": [{"step": 0, "state": "sent", "at": r["went"]}] if r.get("went") else [],
+                "next": {"key": "after", "at": r["rungs"][0]["at"]} if r["state"] == "active" else None}
 
-    def blasts_list(self, data):
-        return {"blasts": list(self.blasts.values())}
+    def reminders_sync(self, data):
+        out, refused = [], []
+        for item in data["invoices"]:
+            key = item["key"]
+            if key in self.refuse:
+                refused.append({"key": key, "reason": "not an e-mail address"})
+                continue
+            if not item.get("active", True):
+                if key in self.ladders and self.ladders[key]["state"] == "active":
+                    self.ladders[key].update(state="stopped", stop_reason=item.get("reason"))
+                out.append(self._view(key) if key in self.ladders else {"key": key, "state": "none"})
+                continue
+            assert data.get("mailbox_id") == "box1"
+            r = self.ladders.setdefault(key, {"state": "active"})
+            r["rungs"] = item["rungs"]
+            if not r.get("went"):                       # what has not gone is replaced; what went never goes again
+                r.update(state="active", stop_reason=None)
+            out.append(self._view(key))
+        return {"ladders": out, "refused": refused}
 
-    def blasts_get(self, data):
-        return {"blast": self._one(data)}
-
-    def blasts_people(self, data):
-        b = self._one(data)
-        return {"people": [{"email": b["recipients"][0]["email"],
-                            "status": b["status"], "error": ""}]}
-
-    def blasts_stop(self, data):
-        b = self._one(data)
-        if b["state"] != "sending":
-            raise server_send.ServerSendError("finished", "wrong_state")
-        b.update(state="stopped", status="cancelled")
-        return {"blast": b}
-
-    def _one(self, data):
-        if data["blast_id"] not in self.blasts:
-            raise server_send.ServerSendError("no such send", "unknown_blast")
-        return self.blasts[data["blast_id"]]
+    def reminders_list(self, data):
+        return {"ladders": [self._view(k) for k in data["keys"] if k in self.ladders]}
 
     def goes(self, key, status="sent"):
-        self.blasts[key].update(state="done", status=status)
+        r = self.ladders[key]
+        if status == "sent":
+            self.mails.append(r["rungs"][0])
+            r.update(state="done", went="2026-12-11T03:30:00+00:00")
+        else:
+            r.update(state="stopped", stop_reason=status)
 
 
 class Case(unittest.TestCase):
@@ -112,161 +120,182 @@ class Case(unittest.TestCase):
     def change(self, fn):
         R.update(self.cfg, fn)
 
+    def only_key(self):
+        (key,) = self.server.ladders
+        return key
+
 
 class HandingOver(Case):
-    def test_one_send_each_starting_the_morning_after(self):
-        self.store("20/12/2026", "01/12/2026")
+    def test_one_reminder_each_the_morning_after_with_the_words_filled(self):
+        self.store("2026-12-12", "2026-12-14")
         self.sync()
-        self.assertEqual([p["state"] for p in self.people()], [R.SERVER, R.SERVER])
-        first = self.server.blasts["b1"]
-        start = datetime.datetime.fromisoformat(first["start_at"]).astimezone()
-        self.assertEqual((start.date(), start.hour), (datetime.date(2026, 12, 21), 9))
-        self.assertEqual(first["body"], "Dear {name}, 1 days late.")
-        self.assertEqual(self.server.blasts["b2"]["body"], "Dear {name}, 9 days late.")
-        self.assertEqual((first["start_hour"], first["end_hour"]), (9, 18))
+        self.assertEqual(len(self.server.ladders), 2)
+        self.assertEqual({p["state"] for p in self.people()}, {R.SERVER})
+        rung = self.server.ladders[S.key_for(self.people()[0])]["rungs"][0]
+        when = datetime.datetime.fromisoformat(rung["at"])
+        self.assertEqual((when.date(), when.hour), (datetime.date(2026, 12, 13), 9))
+        self.assertEqual((rung["subject"], rung["body"]), ("Due 12 Dec 2026", "Dear Asha, 1 days late."))
+
+    def test_a_late_hand_over_goes_in_the_sending_hours(self):
+        self.store("2026-12-01")
+        self.sync(now=datetime.datetime(2026, 12, 10, 20, 0).timestamp())
+        when = datetime.datetime.fromisoformat(self.server.ladders[self.only_key()]["rungs"][0]["at"])
+        self.assertEqual((when.date(), when.hour), (datetime.date(2026, 12, 11), 9))
 
     def test_never_handed_over_twice(self):
-        self.store("20/12/2026")
-        for _ in range(3):
-            self.sync()
-        self.assertEqual(len(self.server.blasts), 1)
-
-    def test_a_lost_answer_is_found_again_not_repeated(self):
-        self.store("20/12/2026")
-        self.server.fail["email/blasts/create"] = ("unreachable", True)
-        self.assertEqual(self.sync()["error"], "server")
-        self.assertEqual(self.people()[0]["state"], R.HANDING)
-        self.server.fail.clear()
-        self.sync(now=NOW + 1)
-        self.assertEqual(self.people()[0]["state"], R.SERVER)
-        self.assertEqual(len(self.server.blasts), 1)
-
-    def test_a_gateway_error_is_not_taken_as_a_refusal(self):
-        self.store("20/12/2026")
-        self.server.fail["email/blasts/create"] = ("OUTREACH_ERROR", True)
+        self.store("2026-12-12")
         self.sync()
-        self.assertEqual(self.people()[0]["state"], R.HANDING)
-
-    def test_one_that_never_arrived_is_only_repeated_after_a_wait(self):
-        self.store("20/12/2026")
-        self.server.fail["email/blasts/create"] = ("unreachable", False)
         self.sync()
-        self.server.fail.clear()
-        self.sync(now=NOW + 10)
+        self.assertEqual(len(self.server.ladders), 1)
+        self.assertEqual(self.server.calls.count("email/reminders/sync"), 1)
+
+    def test_a_lost_answer_is_asked_again_harmlessly(self):
+        self.store("2026-12-12")
+        self.server.fail["email/reminders/sync"] = ("timeout", True)       # the server acted; the answer was lost
+        out = self.sync()
+        self.assertEqual(out["error"], "server")
         self.assertEqual(self.people()[0]["state"], R.HANDING)
-        self.sync(now=NOW + S.LOST_AFTER + 1)
+        del self.server.fail["email/reminders/sync"]
+        self.sync()
+        self.assertEqual(len(self.server.ladders), 1)
         self.assertEqual(self.people()[0]["state"], R.SERVER)
-        self.assertEqual(len(self.server.blasts), 1)
+
+    def test_one_that_went_while_the_answer_was_lost_is_not_sent_again(self):
+        self.store("2026-12-01")
+        self.server.fail["email/reminders/sync"] = ("timeout", True)
+        self.sync()
+        self.server.goes(self.only_key())
+        del self.server.fail["email/reminders/sync"]
+        self.sync()
+        self.sync()
+        self.assertEqual(len(self.server.mails), 1)
+        self.assertEqual(self.people()[0]["state"], R.SENT)
+
+    def test_a_refused_address_is_marked_and_not_repeated(self):
+        self.store("2026-12-12")
+        self.server.refuse.add(S.key_for(self.people()[0]))
+        out = self.sync()
+        self.assertEqual(out["failed"], 1)
+        person = self.people()[0]
+        self.assertEqual((person["state"], person["attempts"]), (R.FAILED, R.MAX_ATTEMPTS))
+        self.sync()
+        self.assertEqual(self.server.calls.count("email/reminders/sync"), 1)
 
     def test_a_server_that_is_not_ready_changes_nothing(self):
-        self.store("20/12/2026")
+        self.store("2026-12-12")
         self.server.fail["email/mailboxes/connect"] = ("outdated", False)
-        self.assertEqual(self.sync()["error"], "server")
+        out = self.sync()
+        self.assertEqual(out["error"], "server")
         self.assertEqual(self.people()[0]["state"], R.WAITING)
 
     def test_this_computer_sends_nothing_in_server_mode(self):
-        self.store("01/12/2026")
-        self.assertEqual(W.send_due(self.cfg, today=TODAY)["sent"], 0)
+        self.store("2026-12-01")
+        W.run_once(self.cfg)                         # CB.mailer.send_bulk would raise
+        self.assertEqual(self.people()[0]["state"], R.SERVER)
 
 
 class Stopping(Case):
-    def handed(self):
-        self.store("20/12/2026")
+    def setUp(self):
+        super().setUp()
+        self.store("2026-12-12")
         self.sync()
-        return self.people()[0]["id"]
 
-    def test_done_cancels_that_send(self):
-        who = self.handed()
-        self.change(lambda d: R.set_done(d, who, True))
-        self.sync(cancel_only=True)
-        self.assertEqual(self.server.blasts["b1"]["state"], "stopped")
+    def test_done_cancels_that_reminder(self):
+        self.change(lambda d: R.set_done(d, d["people"][0]["id"], True))
+        self.sync()
+        self.assertEqual(self.server.ladders[self.only_key()]["state"], "stopped")
         self.assertEqual(self.people()[0]["state"], R.WAITING)
-        self.sync()
-        self.assertEqual(len(self.server.blasts), 1)    # done: not handed again
-
-    def test_done_after_it_went_stays_sent(self):
-        who = self.handed()
-        self.server.goes("b1")
-        self.change(lambda d: R.set_done(d, who, True))
-        self.sync()
-        self.change(lambda d: R.set_done(d, who, False))
-        self.sync()
-        self.assertEqual(self.people()[0]["state"], R.SENT)
-        self.assertEqual(len(self.server.blasts), 1)
-
-    def test_unticking_before_it_is_cancelled_keeps_the_send(self):
-        who = self.handed()
-        self.change(lambda d: R.set_done(d, who, True))
-        self.change(lambda d: R.set_done(d, who, False))
-        self.sync()
-        self.assertEqual(self.server.blasts["b1"]["state"], "sending")
-
-    def test_a_new_date_cancels_the_old_send_first(self):
-        who = self.handed()
-        self.change(lambda d: R.edit_person(d, who, "deadline", "25/12/2026"))
-        self.sync()
-        self.assertEqual(self.server.blasts["b1"]["state"], "stopped")
-        self.assertEqual(self.server.blasts["b2"]["state"], "sending")
-
-    def test_while_a_cancel_fails_no_second_send_is_made(self):
-        who = self.handed()
-        self.change(lambda d: R.edit_person(d, who, "deadline", "25/12/2026"))
-        self.server.fail["email/blasts/stop"] = ("unreachable", False)
-        self.sync()
-        self.assertEqual(len(self.server.blasts), 1)
-        self.assertEqual(len(R.load(self.cfg)["cancel"]), 1)
-
-    def test_removing_and_switching_off_cancel(self):
-        self.store("20/12/2026", "21/12/2026")
-        self.sync()
-        first = self.people()[0]["id"]
-        self.change(lambda d: R.remove(d, {first}))
-        self.change(lambda d: d.update(on=False))
-        self.sync()
-        self.assertEqual({b["state"] for b in self.server.blasts.values()}, {"stopped"})
         self.assertEqual(R.load(self.cfg)["cancel"], [])
 
-    def test_the_clock_still_looks_when_off_with_sends_left(self):
-        self.handed()
+    def test_done_after_it_went_stays_sent(self):
+        self.server.goes(self.only_key())
+        self.change(lambda d: R.set_done(d, d["people"][0]["id"], True))
+        self.sync()
+        self.assertEqual((self.people()[0]["state"], self.people()[0]["sent_on"]), (R.SENT, "2026-12-11"))
+
+    def test_unticking_before_it_is_cancelled_keeps_the_reminder(self):
+        pid = self.people()[0]["id"]
+        self.change(lambda d: R.set_done(d, pid, True))
+        self.change(lambda d: R.set_done(d, pid, False))
+        self.sync()
+        self.assertEqual(self.server.ladders[self.only_key()]["state"], "active")
+
+    def test_a_new_date_cancels_the_old_reminder_and_makes_a_new_one(self):
+        old = self.only_key()
+        pid = self.people()[0]["id"]
+        self.change(lambda d: R.edit_person(d, pid, "deadline", "2026-12-20"))
+        self.sync()
+        self.assertEqual(self.server.ladders[old]["state"], "stopped")
+        new = S.key_for(self.people()[0])
+        self.assertNotEqual(new, old)
+        self.assertEqual(self.server.ladders[new]["state"], "active")
+
+    def test_while_a_cancel_fails_no_new_reminder_is_made(self):
+        pid = self.people()[0]["id"]
+        self.change(lambda d: R.edit_person(d, pid, "deadline", "2026-12-20"))
+        self.server.fail["email/reminders/sync"] = ("timeout", False)
+        self.sync()
+        self.assertEqual(len(self.server.ladders), 1)
+        self.assertTrue(R.load(self.cfg)["cancel"])
+
+    def test_removing_and_switching_off_cancel(self):
+        self.store("2026-12-13")
+        self.sync()
+        first, second = [S.key_for(p) for p in self.people()]
+        self.change(lambda d: R.remove(d, {d["people"][0]["id"]}))
         self.change(lambda d: d.update(on=False))
-        clock = W.ReminderClock(load_config=lambda: self.cfg)
-        with mock.patch.object(W.licensing, "has", return_value=True), \
-                mock.patch.object(W.ReminderSendWorker, "start"):
-            self.assertTrue(clock.check())
+        self.sync()
+        self.assertEqual({self.server.ladders[first]["state"], self.server.ladders[second]["state"]}, {"stopped"})
+
+    def test_done_while_a_hand_over_had_no_answer_still_stops_it(self):
+        self.store("2026-12-13")
+        self.server.fail["email/reminders/sync"] = ("timeout", True)
+        self.sync()
+        del self.server.fail["email/reminders/sync"]
+        pending = next(p for p in self.people() if p["state"] == R.HANDING)
+        self.change(lambda d: R.set_done(d, pending["id"], True))
+        self.sync()
+        self.assertEqual(self.server.ladders[pending["server_id"]]["state"], "stopped")
+
+    def test_the_clock_still_looks_when_off_with_reminders_left(self):
+        self.change(lambda d: d.update(on=False))
+        self.assertTrue(R.on_server(R.load(self.cfg)))
 
 
 class ReadingBack(Case):
     def test_sent_and_bounced(self):
-        self.store("20/12/2026", "21/12/2026")
+        self.store("2026-12-12", "2026-12-13")
         self.sync()
-        self.server.goes("b1")
-        self.server.goes("b2", "bounced")
-        self.sync()
-        self.assertEqual([p["state"] for p in self.people()], [R.SENT, R.FAILED])
-        self.sync(now=NOW + 10 * R.RETRY_AFTER)
-        self.assertEqual(len(self.server.blasts), 2)
+        first, second = [S.key_for(p) for p in self.people()]
+        self.server.goes(first)
+        self.server.goes(second, status="bounced")
+        out = self.sync()
+        self.assertEqual((out["sent"], out["failed"]), (1, 1))
+        states = [p["state"] for p in self.people()]
+        self.assertEqual(states, [R.SENT, R.FAILED])
 
-    def test_a_send_the_server_forgot_is_not_repeated(self):
-        self.store("20/12/2026")
+    def test_a_reminder_the_server_forgot_is_not_repeated(self):
+        self.store("2026-12-12")
         self.sync()
-        self.server.blasts.clear()
+        self.server.ladders.clear()
         self.sync()
         self.assertEqual(self.people()[0]["state"], R.CHECK)
-        self.assertEqual(self.server.blasts, {})
+        self.assertEqual(len(self.server.ladders), 0)
 
 
 class OnceOnly(unittest.TestCase):
-    def test_creating_a_send_is_never_retried_by_itself(self):
+    def test_creating_a_send_is_never_retried_by_itself_and_a_keyed_sync_may_be(self):
         seen = {}
         with mock.patch("licensing.client.call",
                         side_effect=lambda ep, body, **kw: seen.update({ep: kw["retries"]}) or {}), \
                 mock.patch.object(server_send, "direct", return_value=None):
             server_send.call("email/blasts/create")
             server_send.call("email/blasts/test")
-            server_send.call("email/blasts/list")
+            server_send.call("email/reminders/sync")
         self.assertEqual(seen["/v1/outreach/email/blasts/create"], 0)
         self.assertEqual(seen["/v1/outreach/email/blasts/test"], 0)
-        self.assertEqual(seen["/v1/outreach/email/blasts/list"], server_send.RETRIES)
+        # Keyed: asking again replaces the same reminder, so a retry is harmless.
+        self.assertEqual(seen["/v1/outreach/email/reminders/sync"], server_send.RETRIES)
 
 
 class Window(Case):

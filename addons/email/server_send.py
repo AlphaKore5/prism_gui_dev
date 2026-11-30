@@ -224,19 +224,6 @@ def mailboxes() -> list:
     return list(call("email/mailboxes/list").get("mailboxes") or [])
 
 
-def get(blast_id: str) -> dict:
-    return dict(call("email/blasts/get", blast_id=blast_id).get("blast") or {})
-
-
-def people(blast_id: str) -> list:
-    return list(call("email/blasts/people", blast_id=blast_id).get("people") or [])
-
-
-def create(**data) -> dict:
-    """One send, on a mailbox already connected. {"blast", "skipped"}."""
-    return call("email/blasts/create", **data)
-
-
 def pause(blast_id: str) -> dict:
     return dict(call("email/blasts/pause", blast_id=blast_id).get("blast") or {})
 
