@@ -37,6 +37,7 @@ _DWG = ("the engine's bundled DWG converter was built by Homebrew on macOS 26; o
 KNOWN = {
     "core/vendor/dwg2dxf/macos-arm64/dwg2dxf": ((26, 0, 0), _DWG),
     "core/vendor/dwg2dxf/macos-arm64/libredwg.0.dylib": ((26, 0, 0), _DWG),
+    "Contents/Frameworks/libredwg.0.dylib": ((26, 0, 0), _DWG),   # PyInstaller's copy of the same library
 }
 
 
