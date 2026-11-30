@@ -1043,12 +1043,13 @@ class BuyerHuntWorker(_Worker):
         try:
             from prospector import buyers, gateway
             from prospector import buyers_list
-            search = buyers.make_search(self.cfg)
+            search = buyers.make_search(self.cfg, self.channels)
             if search is None:
                 raise buyers.BuyersError(
                     "Finding buyers needs an Exa key. Add it under Search settings, or ask "
                     "Alphakore to switch on credits.")
-            if gateway.pooled():
+            # Freelancer.com alone needs no server lookup (free, keyless); anything else, or nothing picked, does.
+            if gateway.pooled() and not (self.channels and set(self.channels) <= {buyers.PROJECTS}):
                 # Asked BEFORE the hunt: a server without the hunt lookup would still have charged for the model's
                 # check of the planned searches, then failed every search (PR #18 review, 25-Nov-2026).
                 try:
@@ -1074,3 +1075,45 @@ class BuyerHuntWorker(_Worker):
             self.done.emit(res)
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e))
+
+
+class BuyerReplyWorker(_Worker):
+    """Write the reply to one buyer's post or project, for the owner to edit and send — Prism never posts.
+    One model call, off the UI thread. `done` carries the text; `failed` a sentence for the owner."""
+    done = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, offer, summary: str, hit, cfg: dict):
+        super().__init__()
+        self.offer, self.summary, self.hit, self.cfg = offer, summary, hit, _run_cfg(cfg)
+
+    def run(self):
+        try:
+            from prospector import buyers
+            text = buyers.draft_reply(self.offer, self.summary, self.hit, buyers.make_ask(self.cfg))
+            self.done.emit(text)
+        except Exception as e:                          # noqa: BLE001
+            self.failed.emit(str(e) or "Couldn't write the reply.")
+
+
+class BuyerEmailWorker(_Worker):
+    """Write the first e-mail to the organisation behind a card, then look for the address its own website
+    publishes (prospector.contact_find: never guessed). `done` carries {"company", "domain", "email", "found_on",
+    "subject", "body"}; `failed` a sentence for the owner. Prism never sends it: the owner does."""
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, offer, summary: str, hit, cfg: dict):
+        super().__init__()
+        self.offer, self.summary, self.hit, self.cfg = offer, summary, hit, _run_cfg(cfg)
+
+    def run(self):
+        try:
+            from prospector import buyers, contact_find
+            mail = buyers.draft_email(self.offer, self.summary, self.hit, buyers.make_ask(self.cfg))
+            where = contact_find.find(mail["company"], self.cfg, website=buyers._own_site(self.hit)) \
+                if mail["company"] else {"company": "", "domain": "", "email": "", "found_on": "", "phones": []}
+            self.done.emit({**where, "company": mail["company"] or where["company"],
+                            "subject": mail["subject"], "body": mail["body"]})
+        except Exception as e:                          # noqa: BLE001
+            self.failed.emit(str(e) or "Couldn't write the e-mail.")

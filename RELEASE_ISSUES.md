@@ -152,6 +152,18 @@ something you did not run.
 
 ## Issue log (newest first)
 
+### ISS-038 — I deselected a licence-server guard test as "fails on main here too"; my new route was also failing it (2026-11-29) — FIXED
+- **Seen:** licence-server PR #10 (`/v1/outreach`) went red on `tests/test_ai_status.py::OldClientsAreUntouched::test_every_pre_ai_route_and_schema_is_unchanged`.
+  Locally that test fails on clean `main` too (a library version adds `additionalProperties` to the snapshot), so I ran the suite with
+  it `--deselect`ed and wrote it off. On CI it passes on `main`, and what failed it there was my new route, which the pre-AI snapshot
+  (`tests/golden/openapi_pre_ai.json`) did not know.
+- **Fix:** `/v1/outreach/` and its `Outreach*` schema are listed as newer than the snapshot and the one path is pinned by name, the
+  way Pulse and the AI gateway are. Checked by comparing the path and schema SETS with the snapshot (equal), since the full
+  comparison cannot pass on this machine.
+- **Rule:** a test that fails on clean `main` locally can still be failed by my change. Never deselect it: run it, and compare what
+  it reports on my branch with what it reports on `main` (here: the set of paths and schemas). Any route or schema added to the
+  licence server must be named in that test.
+
 ### ISS-037 — A helper's test run wrote reel folders into the real Desktop (2026-11-26) — CAUGHT, cleaned, nothing else touched
 - **Found by:** the helper agent reported it, and I checked the folder, `~/.prism/config.json` and the engine clones afterwards.
 - **What went wrong:** two early test runs in a helper's shell had no sandbox `HOME` (the `export` did not carry between

@@ -1,0 +1,104 @@
+{
+ "status": "success",
+ "result": {
+  "projects": [
+   {
+    "id": 40839815,
+    "title": "Power Automate Approval Workflow Automation",
+    "seo_url": "power-automate/Power-Automate-Approval-Workflow",
+    "description": "I want to turn a manual approval chain inside Microsoft 365 into a fully automated Power Automate cloud flow. The finished solution must:\n\n• Trigger when a request is submitted, route the approval card to the right approver, capture the decision, and branch accordingly.  \n• Send Email or Teams notifications at each step so requestors and stakeholders always know the status.  \n• Create, update, or ",
+    "preview_description": "I want to turn a manual approval chain inside Microsoft 365 into a fully automated Power Automate cl",
+    "time_submitted": 1795853915,
+    "bid_stats": {
+     "bid_count": 12,
+     "bid_avg": 498.5833333333333,
+     "min_amount": null,
+     "max_amount": null,
+     "min_period": null,
+     "max_period": null,
+     "bidder_count_per_country": null,
+     "min_review_count": null,
+     "max_review_count": null
+    },
+    "budget": {
+     "minimum": 400.0,
+     "maximum": 750.0,
+     "name": null,
+     "project_type": null,
+     "currency_id": null
+    },
+    "currency": {
+     "code": "INR",
+     "sign": "₹"
+    },
+    "status": "active",
+    "type": "hourly"
+   },
+   {
+    "id": 40839717,
+    "title": "Implementasi WhatsApp API & Pelatihan",
+    "seo_url": "chatbot/Implementasi-WhatsApp-API-Pelatihan",
+    "description": "Saya membutuhkan solusi WhatsApp Business API lengkap yang langsung siap dipakai di perusahaan saya. Fokusnya adalah:\n\n• Menjawab pertanyaan pelanggan secara otomatis melalui chatbot atau aturan pesan.  \n• Mendukung tim customer service agar bisa mengambil alih percakapan dengan mulus.  \n• Mengirim notifikasi, pengingat, dan informasi promo secara terjadwal kepada pelanggan.  \n• Melatih tim intern",
+    "preview_description": "Saya membutuhkan solusi WhatsApp Business API lengkap yang langsung siap dipakai di perusahaan saya.",
+    "time_submitted": 1795848810,
+    "bid_stats": {
+     "bid_count": 31,
+     "bid_avg": 986.9677419354839,
+     "min_amount": null,
+     "max_amount": null,
+     "min_period": null,
+     "max_period": null,
+     "bidder_count_per_country": null,
+     "min_review_count": null,
+     "max_review_count": null
+    },
+    "budget": {
+     "minimum": 750.0,
+     "maximum": 1500.0,
+     "name": null,
+     "project_type": null,
+     "currency_id": null
+    },
+    "currency": {
+     "code": "USD",
+     "sign": "$"
+    },
+    "status": "active",
+    "type": "fixed"
+   },
+   {
+    "id": 40839718,
+    "title": "Claude AI Agents for CRM Automation",
+    "seo_url": "api-integration/Claude-Agents-for-CRM-Automation",
+    "description": "We are  a Sydney-based digital marketing agency \nWe are looking for an experienced and cost-effective Claude AI specialist to develop AI agents and integrate them with our existing custom-built PHP/MySQL CRM.\n\nThe project includes developing AI agents for:\n\nSEO, keyword rankings and Google Search Console indexing issues.\n\nGoogle Business Profile and local SEO optimisation.\n\nWordPress website monit",
+    "preview_description": "We are  a Sydney-based digital marketing agency \nWe are looking for an experienced and cost-effectiv",
+    "time_submitted": 1795848752,
+    "bid_stats": {
+     "bid_count": 217,
+     "bid_avg": 936.0061290322582,
+     "min_amount": null,
+     "max_amount": null,
+     "min_period": null,
+     "max_period": null,
+     "bidder_count_per_country": null,
+     "min_review_count": null,
+     "max_review_count": null
+    },
+    "budget": {
+     "minimum": 750.0,
+     "maximum": 1500.0,
+     "name": null,
+     "project_type": null,
+     "currency_id": null
+    },
+    "currency": {
+     "code": "AUD",
+     "sign": "$"
+    },
+    "status": "active",
+    "type": "fixed"
+   }
+  ],
+  "total_count": 254
+ }
+}

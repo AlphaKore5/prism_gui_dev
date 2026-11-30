@@ -189,3 +189,68 @@ pressed, and carried across an account save the way `folder` is:
 `cfg["email"]["save_to_sent"]`, read by `email_config.save_to_sent()`,
 written by `with_save_to_sent()`. Missing means on. The terminal's `/email`
 reads the same key.
+
+## Deadline reminders (2026-11-30)
+
+The ask, from a customer meeting: *payment is due in 30 days; if it has not
+come, mail them on the 31st.* **Email Outreach → Deadline reminders → Open
+reminders.**
+
+1. Say what the deadline is about, and what the mail is and why.
+2. Type the message, or have AI write it once. `{name}`, `{deadline}` and
+   `{days_late}` are filled per person. Square-bracket blanks are refused.
+3. List people (name, email, deadline) by hand or from a CSV. The table is
+   editable. Dates are day first.
+4. Switch on. The message is then fixed until it is switched off.
+
+**What it does.** About 20 seconds after Prism opens, and every 15 minutes, it
+mails everyone whose deadline day is over, once, from the chosen account. The
+gap and daily limit under *Pace and limits* apply, and each mail is written to
+the sent log. Tick **Done** for someone who has paid.
+
+**Limits.** Prism must be open: nothing is sent from a server. There is no time
+of day: a mail can go just after midnight if Prism is open then. Prism does not
+know who has paid; only the Done tick stops a mail. One list and one message.
+
+**Not mailing anyone twice.** A person is saved as *sending* before the mail
+leaves; if Prism stops there, they show as *May have gone already* and are only
+retried when asked. A timeout is treated the same way. A refused address is
+tried three times, an hour apart. A lock file stops two Prisms sending at once.
+A damaged `reminders.json` is never overwritten, and nothing is sent from it.
+
+Files: `addons/email/reminders.py` (the list and rules), `reminder_workers.py`
+(sending and the clock), `reminder_dialog.py` (the window). Tests:
+`tests/test_email_reminders.py`. The list is `~/Prism Email/reminders.json`.
+
+### Reminders from Prism's server (2026-11-30)
+
+Tick **Send from Prism's server, so Prism can be closed** before switching on.
+Each person becomes one keyed reminder on prism-wa's schedules (`email_pay.py`,
+kind `reminder`), the same engine that sends Email inquiry automation's payment
+reminders. It goes at 09:00 the morning after the deadline, or, when that has
+passed, in the next 09:00-18:00 hour on this computer's clock. `{days_late}` and
+`{name}` are filled here for that planned day. Routes: `/v1/outreach/email/reminders/sync`
+and `/list` (the Email Outreach licence).
+
+- **Nobody twice.** The key is the person, their date and their address
+  (`reminder_server.key_for`). The server keeps one reminder per key, replaces it
+  while it has not gone and never sends one that went, so a hand-over with no
+  answer is simply handed over again at the next check; nothing is searched for.
+- **Stopping.** Done, a new date (a new key), Remove and switching off send the
+  key as stopped; the answer says whether it had already gone (then the person is
+  marked sent). Prism must be open and online for a stop to reach the server;
+  until then the screen says how many are waiting.
+- **Read back** by key in one call: sent, bounced or refused. A reply is kept on
+  the person. A reminder the server no longer knows becomes *May have gone already*.
+- Up to 50 people are handed over per check. The account's daily limit on the
+  server applies; a copy goes to the Sent folder.
+- `email/blasts/create` and `/test` are never retried by the app (a lost answer
+  could have created a send twice); the keyed sync may be, harmlessly.
+- Needs prism-wa `feat/payment-reminders` (migration 0032) and the licence
+  server's `feat/payment-reminders` deployed. Until then the check says the server
+  cannot send these yet, and nobody is mailed.
+
+Code: `addons/email/reminder_server.py`. Tests:
+`tests/test_email_reminders_server.py` (the server is a stand-in that keeps
+reminders the way prism-wa does); the engine itself is tested on Postgres in
+prism-wa `tests/test_email_payments.py`.
