@@ -342,6 +342,13 @@ class _ClickLabel(QLabel):
         super().mouseReleaseEvent(event)
 
 
+def _mobile_why_not() -> str:
+    """Why no mobile number can be fetched under this month's limit, in words; '' when one can."""
+    from prospector import gateway
+    why = gateway.mobiles_why_not() if gateway.pooled() else ""
+    return i18n.t(why) if why else ""
+
+
 def _check_row(text: str) -> tuple:
     """(row, box, words): a checkbox beside words that WRAP. A QCheckBox's own
     text never wraps, and one long line forces the whole column wider than
@@ -732,7 +739,10 @@ class PersonPanel(QWidget):
             self.email_source = _label(i18n.t("Source: {src}").format(
                 src=i18n.t(email_source_of(lead))), "pMuted")
             col.addWidget(self.email_source)
-        if tone[3] != "verified":
+        from prospector import apollo
+        # An Apollo search card (first name, surname's initial) gets its e-mail and full name together from the
+        # same link: Find e-mails reveals it (the owner, 25-Nov-2026: "reveal should mean find the email").
+        if apollo.is_preview(lead) or tone[3] != "verified":
             self.find_email = _link(i18n.t("Find their e-mail…"),
                                     lambda: self.enrichRequested.emit(self.view.row, ["email"]))
             col.addWidget(self.find_email)
@@ -763,7 +773,9 @@ class PersonPanel(QWidget):
                 col.addWidget(_link(i18n.t("Open the page it came from"),
                                     lambda: self.open_url(found.get("source_url") or "")))
         elif phones.needs_phone(lead):
-            self.find_phone = _link(i18n.t("Find their phone…"),
+            # The number their COMPANY publishes (its website, a directory) — not theirs; their own is
+            # "Get mobile number…" below. Named so the two are not read as the same thing (25-Nov-2026).
+            self.find_phone = _link(i18n.t("Find their company's phone…"),
                                     lambda: self.enrichRequested.emit(self.view.row, ["phone"]))
             col.addWidget(self.find_phone)
         # Their OWN mobile (Apollo, through Prism's credits). When it could not become the
@@ -787,9 +799,16 @@ class PersonPanel(QWidget):
                     "pMuted")
                 col.addWidget(self.mobile_source)
         elif mobiles.needs_mobile(lead):
-            self.find_mobile = _link(i18n.t("Find their mobile…"),
+            self.find_mobile = _link(i18n.t("Get mobile number…"),
                                      lambda: self.enrichRequested.emit(self.view.row, ["mobile"]))
             col.addWidget(self.find_mobile)
+            why_not = _mobile_why_not()
+            if why_not:                     # off, and the reason in words beside it
+                self.find_mobile.setEnabled(False)
+                self.find_mobile.setToolTip(why_not)
+                note = _label(why_not, "pMuted")
+                note.setWordWrap(True)
+                col.addWidget(note)
         # LinkedIn only when it is LinkedIn; the page a search found them on
         # (an Exa people page) is its own link (identity.move_profile_link).
         for key, icon_name, text in (("linkedin", "linkedin", "LinkedIn profile"),
@@ -1191,8 +1210,10 @@ class PersonPanel(QWidget):
             ("phone", i18n.t("Phone — the number their company publishes (one Exa "
                              "lookup; a credit only for a number found)"),
              phones.needs_phone(lead)),
-            ("mobile", i18n.t("Mobile — their own mobile number (Apollo; takes a few minutes; "
-                              "a credit only for a number found)"), mobiles.needs_mobile(lead)),
+            ("mobile", _mobile_why_not() or i18n.t(
+                "Mobile — their own mobile number (Apollo; takes a few minutes; "
+                "a credit only for a number found)"),
+             mobiles.needs_mobile(lead) and not _mobile_why_not()),
             ("company", i18n.t("Company — website, size, revenue and HQ (one Exa search)"),
              bool(_text(lead.company) or _extra(lead, "website"))),
             ("qualify", i18n.t("Qualify — research, score and draft an opener (Groq and "

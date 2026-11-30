@@ -4464,3 +4464,50 @@ Also: the two `...FAS-Smoke Detector...` layers had been saved as smoke-extract 
 **Still open:** duct height is read on about 15% of runs, so area still rests on one assumed height;
 acoustic vs thermal insulation; fittings; chained wall strips in `pair_runs()` (merging them was
 tried and made return and toilet exhaust worse, so it was not done).
+
+## Edit queue, noted 30 Nov 2026 from the owner — done same day, not pushed
+
+- [x] **Q1. Continuing a BOQ from the main History must open it in the BOQ tool.**
+      Seen 30 Nov: a follow-up started from the main History went to the general
+      chat (`main_window.py:_follow_up_from_history`): no drawing, no calculation,
+      text instead of Excel. STEP jobs already reopen in their own screen
+      (`_is_step_run`).
+- [x] **Q2. A reference sample BOQ the person sets once.** A visible option in the
+      BOQ screen to add their sample BOQ as the reference. It stays as the
+      reference, across jobs and restarts, until they remove it. (Today
+      `self.templates` lasts only as long as the open window.)
+- [x] **Q3. The file format choice must stick.** "File format" goes back to "Let
+      the tool decide" even after Excel was picked. Whatever the person selects
+      stays until they change it themselves. (`format_combo` in
+      `addons/boq/dialog.py` is not saved.)
+
+Done as: `main_window._open_boq_run` (Q1); `addons/boq/reference.py`, one
+reference per kind of work, on the "make it" step (Q2); `boq_file_format` /
+`bom_file_format` in the settings (Q3). Tests: `tests/test_boq_reference.py`.
+
+**Rolled back the same day, at the owner's word:** "Prism calculates the weights"
+(`addons/boq/calculated.py`). The AI writes the whole BOQ again; a copy of the
+removed code is in `~/prism-test-logs/prism_calculates_backup_30Nov/`.
+
+- [x] **Q4 (30 Nov). Formulas in the Excel, with the AI still writing the whole BOQ.**
+      `addons/boq/live_formulas.py` runs on the finished workbook, General jobs only:
+      a number becomes a formula only when the formula gives that number; what does
+      not add up is left as written, marked orange and listed on "Formula check".
+      Not covered: raw-material net weights grouped by material stay typed.
+      Tests: `tests/test_boq_live_formulas.py`.
+
+- [x] **Q5 (30 Nov). A client's locker scan came back with no totals and blank doors.**
+      General jobs only: the writer is asked for plain numbers instead of its own
+      formulas (HVAC and ELV keep the live-workbook request), calculations left as
+      text become formulas, and a drawing job is asked for a first draft with a
+      figure on every line, marked ASSUMED. Not yet rerun with the real AI.
+
+- [x] **Q6 (30 Nov). General jobs: thinking, allowance box, short rules, better Excel check.**
+      Root cause found by testing: Prism's server turns Haiku's thinking off for BOQ.
+      Server: Beastburner/prism-license-server PR #12 adds role `boq.general_a`
+      (thinking up to 8,000 tokens). App: General Prism Agent Claude write-ups use it,
+      falling back to `boq.agent_a` while the server lacks it; a "Cutting allowance"
+      box on step 3; `GENERAL_DRAWING_PROMPT` replaces the stacked notes for a
+      General drawing job; live_formulas flags weights that do not match their own
+      size, and two-column totals. HVAC/ELV requests compared: unchanged.
+      Tests: `tests/test_boq_general_thinking.py`. Not yet run with the real AI.

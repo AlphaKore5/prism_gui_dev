@@ -127,6 +127,10 @@ def account_block(cfg: dict, accounts: list[dict]) -> dict:
         block["send"] = dict(existing["send"])
     if "save_to_sent" in existing and "save_to_sent" not in block:
         block["save_to_sent"] = bool(existing["save_to_sent"])
+    if "send_from_server" in existing and "send_from_server" not in block:
+        block["send_from_server"] = bool(existing["send_from_server"])
+    if isinstance(existing.get("server"), dict) and "server" not in block:
+        block["server"] = dict(existing["server"])
     block["accounts"] = accounts
     return block
 
@@ -256,5 +260,35 @@ def with_save_to_sent(cfg: dict, on: bool) -> dict:
     out = dict(cfg or {})
     block = settings_of(cfg)
     block["save_to_sent"] = bool(on)
+    out["email"] = block
+    return out
+
+
+def send_from_server(cfg: dict) -> bool:
+    """Whether Email Outreach hands a send to Prism's server (addons/email/server_send.py), so it keeps going with Prism closed.
+    Missing = off: sending from this computer is what every install did before."""
+    return bool(settings_of(cfg).get("send_from_server", False))
+
+
+def server_settings(cfg: dict) -> dict:
+    """The schedule, speed, safety switches and follow-ups last used for a send from Prism's server ({} = the defaults)."""
+    saved = settings_of(cfg).get("server")
+    return dict(saved) if isinstance(saved, dict) else {}
+
+
+def with_server_settings(cfg: dict, settings: dict) -> dict:
+    """A copy of cfg remembering them, like the pace."""
+    out = dict(cfg or {})
+    block = settings_of(cfg)
+    block["server"] = dict(settings or {})
+    out["email"] = block
+    return out
+
+
+def with_send_from_server(cfg: dict, on: bool) -> dict:
+    """A copy of cfg with that switch written into the email block, remembered like the pace."""
+    out = dict(cfg or {})
+    block = settings_of(cfg)
+    block["send_from_server"] = bool(on)
     out["email"] = block
     return out

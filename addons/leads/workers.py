@@ -453,6 +453,38 @@ class LeadsPhoneWorker(_Worker):
             self.failed.emit(str(e))
 
 
+class LeadsRevealWorker(_Worker):
+    """Reveal the preview rows the owner ticked (the Apollo way, 25-Nov-2026): Apollo's full name, e-mail and
+    company website for each, written into the same rows. Through whichever way in this machine has — the credit
+    pool (the licence server asks Apollo), the owner's Monid wallet, or an Apollo key of their own. `done` carries
+    apollo.reveal_leads' counts."""
+    progress = Signal(int, int)             # people asked so far, of how many
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, leads: list, cfg: dict):
+        super().__init__()
+        self.leads, self.cfg = list(leads or []), _run_cfg(cfg)
+
+    def run(self):
+        try:
+            from prospector import apollo, gateway, monid_run
+            key = apollo.api_key(self.cfg)
+            transport = None
+            if not key and gateway.pooled():
+                if not gateway.ready("apollo"):
+                    self.failed.emit("Revealing people isn't switched on for your account yet. Nothing was "
+                                     "charged — contact Alphakore and we'll turn it on.")
+                    return
+                transport = apollo.pool_transport()
+            elif not key and monid_run.available(self.cfg):
+                transport = apollo.monid_transport(monid_run.api_key(self.cfg))
+            self.done.emit(apollo.reveal_leads(self.leads, key, transport=transport,
+                                               on_progress=lambda i, n: self.progress.emit(i, n)))
+        except Exception as e:                          # noqa: BLE001
+            self.failed.emit(str(e))
+
+
 class LeadsMobileWorker(_Worker):
     """Find each SELECTED person's own mobile number (Apollo, through the licence
     server), off the UI thread. Apollo answers in minutes, so this holds a thread
@@ -730,8 +762,7 @@ class SourceWorker(_Worker):
         free, so that line counts pages and people; revealing is billed, so
         that line counts credits against the target."""
         if stage == "reveal":
-            self.progress.emit(
-                f"Revealing {done} of {total or self.target} (Apollo credits)")
+            self.progress.emit(f"Revealing {done} of {total or self.target}…")
         else:
             self.progress.emit(f"Searching Apollo — page {done} · {found} found")
 
@@ -776,11 +807,9 @@ class SourceWorker(_Worker):
                     # same free search, a reveal about $0.026.
                     transport = apollo.monid_transport(monid_run.api_key(self.cfg))
                 if not key and transport is None:
-                    if gateway.pooled() and exa_key:
-                        self.progress.emit("Apollo isn't switched on for your account yet — "
-                                           "searching with Exa instead…")
-                        apollo_run, self.source = False, "exa"
-                    elif gateway.pooled():
+                    # On the pool an Exa search is never started in Apollo's place: it costs credits the owner
+                    # did not approve (the question before the run priced Apollo). PR #18 review, 25-Nov-2026.
+                    if gateway.pooled():
                         self.failed.emit("Searching Apollo isn't switched on for your account yet — "
                                          "contact Alphakore.")
                         return
@@ -799,16 +828,21 @@ class SourceWorker(_Worker):
                 # it does NOT emit as a failure is the plan/scope refusal:
                 # that wall is there for every later run too, so it goes out
                 # as `blocked` and the rail stops offering Apollo.
+                # The reveals PAID for, across every company group: `room` counts the people kept, and a person
+                # the filters drop was still paid for, so without this each group got a fresh ceiling and an
+                # import of 200 companies could reveal 4x the "Reveal up to" the owner approved (PR #18 review).
+                spent = 0
                 for part in parts:
-                    room = self.target - len(leads)     # Apollo bills each reveal
-                    if room <= 0:
+                    room = self.target - len(leads)     # people still wanted
+                    left = self.target - spent          # reveals still allowed
+                    if room <= 0 or left <= 0:
                         break
                     got: dict = {}
                     try:
                         leads += apollo.search_people(
                             part if part is not None else (self.spec or {}), key,
-                            target=room, skip=skip, stats=got,
-                            on_progress=self._apollo_progress, transport=transport)
+                            target=room, budget=left, skip=skip, stats=got,
+                            on_progress=self._apollo_progress, transport=transport, reveal=False)
                     except apollo.ApolloError as exc:
                         if transport is None and monid_run.available(self.cfg) and (
                                 str(exc) == apollo.BAD_KEY or _plan_refusal(exc, apollo)):
@@ -817,12 +851,13 @@ class SourceWorker(_Worker):
                             self.progress.emit("Your Apollo key was refused — asking Apollo through "
                                                "your Monid wallet instead…")
                             transport, key = apollo.monid_transport(monid_run.api_key(self.cfg)), ""
+                            spent += int(got.get("revealed") or 0)
                             got = {}
                             try:
                                 leads += apollo.search_people(
                                     part if part is not None else (self.spec or {}), key,
-                                    target=room, skip=skip, stats=got,
-                                    on_progress=self._apollo_progress, transport=transport)
+                                    target=room, budget=max(0, self.target - spent), skip=skip, stats=got,
+                                    on_progress=self._apollo_progress, transport=transport, reveal=False)
                             except apollo.ApolloError as again:
                                 lost = again
                                 break
@@ -835,10 +870,13 @@ class SourceWorker(_Worker):
                                 raise
                             self.blocked.emit(why)
                             return
+                    spent += int(got.get("revealed") or 0)
                     _add_stats(stats, got)
                     asked = self._asked(part, asked)
                 if transport is not None and not leads:
-                    if not exa_key:
+                    # On the pool the Exa backup is approved with the run: the question before it names
+                    # its cost (workbench._exa_backup_cost; the owner, 25-Nov-2026).
+                    if not exa_key or (gateway.pooled() and not gateway.ready("people")):
                         if lost is not None:
                             raise lost          # nothing to fall back on: say why
                     else:
@@ -1005,11 +1043,23 @@ class BuyerHuntWorker(_Worker):
         try:
             from prospector import buyers, gateway
             from prospector import buyers_list
-            search = buyers.make_search(self.cfg)
+            search = buyers.make_search(self.cfg, self.channels)
             if search is None:
                 raise buyers.BuyersError(
                     "Finding buyers needs an Exa key. Add it under Search settings, or ask "
                     "Alphakore to switch on credits.")
+            # Freelancer.com alone needs no server lookup (free, keyless); anything else, or nothing picked, does.
+            if gateway.pooled() and not (self.channels and set(self.channels) <= {buyers.PROJECTS}):
+                # Asked BEFORE the hunt: a server without the hunt lookup would still have charged for the model's
+                # check of the planned searches, then failed every search (PR #18 review, 25-Nov-2026).
+                try:
+                    gateway.status()
+                except gateway.GatewayError:
+                    pass
+                if not gateway.ready("hunt"):
+                    raise buyers.BuyersError(
+                        "Finding buyers isn't switched on for your account yet. Nothing was charged — "
+                        "contact Alphakore and we'll turn it on.")
             gateway.reset()
             res = buyers.hunt(
                 self.offer, self.summary, self.types, self.channels, search,
@@ -1025,3 +1075,45 @@ class BuyerHuntWorker(_Worker):
             self.done.emit(res)
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e))
+
+
+class BuyerReplyWorker(_Worker):
+    """Write the reply to one buyer's post or project, for the owner to edit and send — Prism never posts.
+    One model call, off the UI thread. `done` carries the text; `failed` a sentence for the owner."""
+    done = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, offer, summary: str, hit, cfg: dict):
+        super().__init__()
+        self.offer, self.summary, self.hit, self.cfg = offer, summary, hit, _run_cfg(cfg)
+
+    def run(self):
+        try:
+            from prospector import buyers
+            text = buyers.draft_reply(self.offer, self.summary, self.hit, buyers.make_ask(self.cfg))
+            self.done.emit(text)
+        except Exception as e:                          # noqa: BLE001
+            self.failed.emit(str(e) or "Couldn't write the reply.")
+
+
+class BuyerEmailWorker(_Worker):
+    """Write the first e-mail to the organisation behind a card, then look for the address its own website
+    publishes (prospector.contact_find: never guessed). `done` carries {"company", "domain", "email", "found_on",
+    "subject", "body"}; `failed` a sentence for the owner. Prism never sends it: the owner does."""
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, offer, summary: str, hit, cfg: dict):
+        super().__init__()
+        self.offer, self.summary, self.hit, self.cfg = offer, summary, hit, _run_cfg(cfg)
+
+    def run(self):
+        try:
+            from prospector import buyers, contact_find
+            mail = buyers.draft_email(self.offer, self.summary, self.hit, buyers.make_ask(self.cfg))
+            where = contact_find.find(mail["company"], self.cfg, website=buyers._own_site(self.hit)) \
+                if mail["company"] else {"company": "", "domain": "", "email": "", "found_on": "", "phones": []}
+            self.done.emit({**where, "company": mail["company"] or where["company"],
+                            "subject": mail["subject"], "body": mail["body"]})
+        except Exception as e:                          # noqa: BLE001
+            self.failed.emit(str(e) or "Couldn't write the e-mail.")

@@ -32,8 +32,11 @@ ROOT_FILES = {
     "dashboard_data.py", "deps.py", "deps_worker.py", "dev_import.py",
     "diagnostics.py", "docexport.py", "email_config.py", "entitlement_copy.py",
     "favorites.py", "festivals.py", "flavour.py", "friendly.py", "gui_gc.py",
+    # mail sent from Prism's server: Inquiry (payment reminders) and Email Outreach both use it, and neither add-on
+    # may import the other (CONTRIBUTING.md rule 2), so it sits at the root like email_config.py (30-Nov-2026)
+    "hosted_mail.py",
     "i18n.py", "identity.py", "inquiry_config.py", "main_window.py",
-    "output_folders.py", "plans.py", "pulse.py", "roles.py", "send_ledger.py",
+    "output_folders.py", "plans.py", "pulse.py", "quality.py", "roles.py", "send_ledger.py",
     "support_kb.py", "theme.py", "uninstall.py", "viewer.py", "viewer_data.py",
     "wakeword.py", "workers.py", "workspace.py",
     # docs

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QPushButton,
     QPlainTextEdit, QTextEdit, QLineEdit, QMessageBox, QCheckBox,
     QComboBox, QWidget, QStackedWidget, QGridLayout, QSizePolicy, QFrame,
+    QSpinBox,
 )
 
 import core_bridge as CB
@@ -50,6 +51,10 @@ from addons.boq.pipeline_strip import PipelineStrip
 from addons.boq import cad_render
 from addons.boq import openrouter_writer
 from addons.boq import result_view
+from addons.boq import answer_checks
+from addons.boq import sample_reader
+from addons.boq import reference
+from addons.boq import live_formulas
 from addons.boq.measured import MeasuredTable
 from addons.boq.pricing import PricingTable
 from addons.boq.elv_dialog import ElvReadDialog
@@ -141,6 +146,96 @@ _MULTI_ITEM_NOTE = (
     "item's section, even where two items look similar. An unlabelled "
     "page still belongs to whichever single item its own content "
     "describes, never to more than one.")
+
+# 30 Nov 2026. The three things below are for jobs OUTSIDE the trades that
+# have their own rules. HVAC and ELV (CCTV and the rest of it) are left exactly
+# as they were: see _general_job, and tests/test_boq_followup_drawing.py,
+# which holds them to it.
+_OWN_RULES_TRADES = re.compile(r"\b(?:hvac|elv|cctv)\b", re.I)
+
+# A job asked for raw material in KG and every weight came back "TO CONFIRM":
+# a weight is almost never written in a drawing, so "use only what is stated"
+# read as "do not calculate one". Added only when the person's own words ask
+# for weights. General serves many industries, so it names no part, material or
+# unit of any one of them.
+_CALCULATE_NOTE = (
+    "\n\nWEIGHTS. The person asked for weights. A weight worked out from stated "
+    "figures counts as stated: calculate it from the quantity, the sizes and "
+    "the material's standard density or unit weight (per piece, per metre or "
+    "per square metre). Where an input it needs is not in the file, you may "
+    "take that unit figure from an attached sample (never the sample's sizes, "
+    "quantities or totals), or the usual value for such an item: write ASSUMED "
+    "beside it and list it in the open questions. Use TO CONFIRM only where no "
+    "sensible value exists. For weights, this replaces any rule above that "
+    "forbids it. Every size and count still comes from the file, and a price is "
+    "never assumed. Convert units before using them.")
+
+# A follow-up on a job whose drawing has already gone to the AI takes the
+# drawing with it again: without it the model can only edit its own earlier
+# words, and carries every misreading forward.
+FOLLOWUP_DRAWING_NOTE = (
+    "The drawing is attached again. Read every page of it before changing "
+    "anything. Make the change asked for; correct something else only where "
+    "the file clearly shows it is wrong or missing. Then give the whole "
+    "document again and list what changed.")
+
+# 30 Nov 2026, a client's locker scan: asked to write live formulas itself, the
+# writer put "=L*1", "={name}" and "see Top line" in the weight cells, so the
+# workbook had no totals at all. Prism adds the formulas now
+# (addons/boq/live_formulas.py), so General jobs ask for plain numbers.
+_PLAIN_NUMBERS = (
+    "\n\nWRITE FINISHED NUMBERS. Every size, quantity, area, weight and total is "
+    "a plain number in its own cell: never a formula, a calculation, a variable "
+    "name or a note such as 'see above'. Do not make a table of inputs. Prism "
+    "adds the Excel formulas itself. Give each table a TOTAL row that is the sum "
+    "of its lines.")
+
+# 30 Nov 2026: by the end of the day a General drawing job carried the old
+# "use only what is stated" prompt plus three notes overruling parts of it. One
+# short set instead, for General jobs made from the drawing alone; HVAC and ELV
+# keep MAKE_WITH_DRAWING_NO_MEASUREMENT_PROMPT exactly as it was.
+GENERAL_DRAWING_PROMPT = (
+    "Make the whole BOQ by reading the attached file. Read every page: a written "
+    "specification, a drawing and a handwritten note are all real sources.\n"
+    "- Take sizes, counts, materials and notes from the file. Work out what follows "
+    "from them: a part's size from the overall size and the number of divisions it "
+    "is split into, a count from what is drawn. Write ASSUMED in the remarks of any "
+    "figure you worked out or assumed, with how you got it, and list it under OPEN "
+    "QUESTIONS. Use TO CONFIRM only where nothing in the file gives a basis. Never "
+    "assume a price.\n"
+    "- A note or brace that names some parts applies only to the parts it names.\n"
+    "- Every separate compartment or bay needs its dividers counted as parts.\n"
+    "- If the file shows more than one separate item, give each its own section.\n"
+    "- Put a figure on every line, give each table a TOTAL row, and end with "
+    "## RAW MATERIAL REQUIREMENT (one row per material) and ## OPEN QUESTIONS.")
+
+_GENERAL_WEIGHTS = (
+    "\n- Weights: work every one out from the cut size, the thickness and the "
+    "material's standard density, per piece and in total.")
+
+_ALLOWANCE_NOTE = (
+    "\n\nCUTTING ALLOWANCE: {mm} mm. Add it to the length and to the width of every "
+    "sheet and plate part, and to the cut length of every pipe, tube, bar and rod "
+    "part. If a note in the file names the parts an allowance applies to, apply it "
+    "to those parts only and say so. Show finished and cut sizes separately.")
+
+# The same run left every door "TO CONFIRM" although the overall size and the
+# number of divisions were on the page. What is promised is a first draft.
+_DRAFT_NOTE = (
+    "\n\nTHIS IS A FIRST DRAFT FOR A PERSON TO CHECK, so put a figure on every "
+    "line. Where a size or a count is not written but follows from the file (a "
+    "part's size from the overall size and the number of divisions it is split "
+    "into, a count from what is drawn), work it out, write ASSUMED in that "
+    "line's remarks with how you got it, and list it in the open questions. Use "
+    "TO CONFIRM only where nothing in the file gives a basis. For this, it "
+    "replaces any rule above that says to leave such a figure blank. A price is "
+    "never assumed.")
+
+FILL_WEIGHTS_PROMPT = (
+    "Some lines have no weight, or a weight total is missing. Supply what each "
+    "one needs: where a size or unit weight is not stated, use an attached "
+    "sample's unit figure if there is one, otherwise the usual value, and mark "
+    "it ASSUMED. Change nothing else.")
 
 # item 44 (3 Nov 2026): every prompt below used to say "the attached
 # drawing" / "labelled on the drawing" throughout. cad_render.prepare_for_ai
@@ -390,6 +485,11 @@ class BoqDialog(PrismDialog):
         self._tokens_used = {"prompt_tokens": 0, "completion_tokens": 0,
                              "total_tokens": 0}
         self.cad_path = ""
+        # The drawing that has already gone to the AI in this job; a follow-up
+        # sends it again. "" until the person has said yes to sending one.
+        self._drawing_sent = ""
+        self._weight_gaps: list[str] = []
+        self._past_industry = ""        # the trade of a job reopened from History
         self.templates: list[dict] = []
         self.images: list[dict] = []
         self.notes: list[dict] = []
@@ -847,6 +947,11 @@ class BoqDialog(PrismDialog):
         self.format_combo.addItem(i18n.t("CSV"), "csv")
         self.format_combo.addItem(i18n.t("PDF"), "pdf")
         pick_row(2, "File format", self.format_combo)
+        # The choice stays until the person changes it: a fresh window used to
+        # go back to "Let the tool decide" every time.
+        saved = self.cfg.get(f"{self.mode}_file_format") or ""
+        self.format_combo.setCurrentIndex(max(self.format_combo.findData(saved), 0))
+        self.format_combo.currentIndexChanged.connect(self._remember_format)
         # Which industry this job is for -- item 26: BOQ is sold across
         # industries, and each one reads its own drawings by its own
         # rules, so the rule-set that runs (HVAC_DRAWING_RULES.md's
@@ -995,6 +1100,43 @@ class BoqDialog(PrismDialog):
         mbox.addWidget(self.make_choice)
         self.make_choice_box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         root.addWidget(self.make_choice_box)
+        # The sample set once and used until removed (addons/boq/reference.py).
+        ref_row = QWidget()
+        rrow = QHBoxLayout(ref_row)
+        rrow.setContentsMargins(0, 0, 0, 0)
+        rrow.setSpacing(theme.SPACE_2)
+        self.reference_label = QLabel("")
+        self.reference_label.setObjectName("meta")
+        self.reference_label.setWordWrap(True)
+        rrow.addWidget(self.reference_label, 1)
+        self.reference_btn = C.button("", "tertiary", small=True,
+                                      on_click=self._choose_reference)
+        self.reference_remove_btn = C.button(i18n.t("Remove"), "tertiary", small=True,
+                                             on_click=self._remove_reference)
+        rrow.addWidget(self.reference_btn)
+        rrow.addWidget(self.reference_remove_btn)
+        ref_row.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        root.addWidget(ref_row)
+        # The cutting allowance, said once in a box rather than left to the
+        # wording of the request (General jobs; for this job only).
+        self.allowance_row = QWidget()
+        arow = QHBoxLayout(self.allowance_row)
+        arow.setContentsMargins(0, 0, 0, 0)
+        arow.setSpacing(theme.SPACE_2)
+        alab = QLabel(i18n.t("Cutting allowance"))
+        alab.setObjectName("meta")
+        self.allowance_box = QSpinBox()
+        self.allowance_box.setRange(0, 2000)
+        self.allowance_box.setSingleStep(25)
+        self.allowance_box.setSuffix(" mm")
+        self.allowance_box.setSpecialValueText(i18n.t("none"))
+        anote = QLabel(i18n.t("added to the length and width of every cut part"))
+        anote.setObjectName("meta")
+        arow.addWidget(alab)
+        arow.addWidget(self.allowance_box)
+        arow.addWidget(anote, 1)
+        self.allowance_row.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        root.addWidget(self.allowance_row)
         self._with_drawing = False
 
         # QTextEdit, not QPlainTextEdit: the writing AI returns markdown
@@ -1117,6 +1259,7 @@ class BoqDialog(PrismDialog):
         # Files already attached on the home screen come along automatically.
         if attachments:
             self._absorb([a["path"] for a in attachments])
+        self._sync_reference()
 
     # ── what do you have / what kind of job ─────────────────────────────
 
@@ -1273,6 +1416,69 @@ class BoqDialog(PrismDialog):
         except Exception:                               # noqa: BLE001
             pass
 
+    def _remember_format(self, _index: int = 0):
+        self.cfg[f"{self.mode}_file_format"] = self._wanted_format()
+        self._save_cfg()
+
+    # ── the reference BOQ, set once ─────────────────────────────────────
+
+    def _work_kind(self) -> str:
+        """Which kind of work the reference belongs to."""
+        if getattr(self, "_custom", None):
+            return CI.choice_key(self._custom)
+        if getattr(self, "_other", False):
+            return CI.OTHER
+        return self.industry_combo.currentText()
+
+    def _sync_reference(self):
+        """Put this kind of work's saved reference among the samples, and take
+        out one that belongs to another kind."""
+        if not hasattr(self, "reference_label"):
+            return
+        if hasattr(self, "allowance_row"):
+            self.allowance_row.setVisible(self._general_job())
+        self.templates = [a for a in self.templates if not a.get("reference")]
+        path = reference.path_for(self.cfg, self._work_kind())
+        if path:
+            try:
+                att = dict(CB.files.attach(path), reference=True)
+            except OSError:
+                path = ""
+            else:
+                already = any((a.get("name"), a.get("size")) == (att.get("name"), att.get("size"))
+                              for a in self.templates)
+                if not already:
+                    self.templates.insert(0, att)
+        name = os.path.basename(path)
+        self.reference_label.setText(
+            i18n.t("Reference {noun}: {name}. Used for this kind of work until you "
+                   "remove it.").format(noun=self._noun, name=name) if path else
+            i18n.t("Reference {noun}: none. Choose a sample once and Prism uses it "
+                   "every time.").format(noun=self._noun))
+        self.reference_btn.setText(i18n.t("Change…") if path else i18n.t("Choose file…"))
+        self.reference_remove_btn.setVisible(bool(path))
+
+    def _choose_reference(self):
+        source = file_pick.open_file(self, i18n.t("Pick your reference file"),
+                                     "boq-reference", file_pick.ANY, self.cfg)
+        if source:
+            self._keep_reference(source)
+
+    def _keep_reference(self, source: str):
+        try:
+            reference.keep(self.cfg, self._work_kind(), source)
+        except OSError as e:
+            QMessageBox.warning(self, self._noun, i18n.t(
+                "Could not keep that file: {error}").replace("{error}", str(e)))
+            return
+        self._save_cfg()
+        self._sync_reference()
+
+    def _remove_reference(self):
+        reference.forget(self.cfg, self._work_kind())
+        self._save_cfg()
+        self._sync_reference()
+
     def _pick_job(self, industry: str):
         """Choose the kind of work: a built-in trade, "other", or "custom:<id>"."""
         if industry == CI.OTHER or str(industry).startswith(CI.CUSTOM_PREFIX):
@@ -1289,6 +1495,7 @@ class BoqDialog(PrismDialog):
             self._custom, self._other = None, False
             self.industry_combo.setCurrentText(industry)
         self.job_note.setVisible(False)
+        self._past_industry = ""                      # a new choice replaces it
         self.cfg[CI.LAST_KEY] = industry              # remembered for next time
         self._save_cfg()
         self._refresh_cards()
@@ -1301,6 +1508,7 @@ class BoqDialog(PrismDialog):
             self.meas_box.setVisible(False)
             self._measure()
         self._replay_pipe()
+        self._sync_reference()
         self._refresh_primary()
 
     def _add_industry(self):
@@ -1854,6 +2062,7 @@ class BoqDialog(PrismDialog):
         self.takeoff_btn.setText(i18n.t("{industry} PDF takeoff…").format(industry=industry))
         self._sync_takeoff_block()
         self._reroute_pdf_for_trade(industry)
+        self._sync_reference()
         if hasattr(self, "route_btn"):
             self.route_btn.setText(self._route_button_text())
             self.route_btn.setVisible(scan and industry != industries.GENERAL
@@ -1865,7 +2074,8 @@ class BoqDialog(PrismDialog):
         if (self.mode != "boq" or not industries.has_takeoff(industry) or self.cad_path
                 or not hasattr(self, "templates") or not hasattr(self, "drawing_card")):
             return
-        pdfs = [a for a in self.templates if a["path"].lower().endswith(".pdf")]
+        pdfs = [a for a in self.templates
+                if a["path"].lower().endswith(".pdf") and not a.get("reference")]
         if not pdfs:
             return
         self.templates = [a for a in self.templates if a not in pdfs]
@@ -2326,7 +2536,7 @@ class BoqDialog(PrismDialog):
         # entirely, with no special prompting at all. This is scoped to
         # the ONE path that has no such capability of its own.
         if fmt == "xlsx" and self.writer_combo.currentText().strip() in boq_agents.PRISM_AGENTS:
-            line += (
+            line += _PLAIN_NUMBERS if self._general_job() else (
                 "\n\nMAKE IT A LIVE WORKBOOK, not just a table of finished "
                 "numbers. First, under its own '## INPUTS' heading, give one "
                 "markdown table of every design parameter you used anywhere "
@@ -2650,11 +2860,13 @@ class BoqDialog(PrismDialog):
             "last_text": texts[0] if texts else "",
             "artifacts": getattr(self, "_artifacts_dir", "") or CB.config.current_run_dir(),
             "deliverable_path": getattr(self, "_deliverable_path", ""),
-            "boq": {"quantities_csv": self.csv_path, "source": self.cad_path},
+            "boq": {"quantities_csv": self.csv_path, "source": self.cad_path,
+                    "drawing_sent": self._drawing_was_sent()},
             "industry": self._industry_record(),
             "tokens": dict(self._tokens_used),
         })
         if texts:
+            self._check_weights(texts[0])
             self._offer_followup()
 
     def _show_feedback(self):
@@ -2785,7 +2997,18 @@ class BoqDialog(PrismDialog):
         # (self.summary stays ""), and "MEASURED FIGURES:\n" with nothing
         # under it reads as a blank measurement rather than there being
         # none to give.
+        general = self._general_job()
+        drawing_from_scratch = general and note == MAKE_WITH_DRAWING_NO_MEASUREMENT_PROMPT
+        if drawing_from_scratch:
+            note = GENERAL_DRAWING_PROMPT
+        allowance = (self.allowance_box.value()
+                     if general and hasattr(self, "allowance_box") else 0)
         prompt = note
+        resend = (not verify and self._general_job() and self._drawing_was_sent()
+                  and os.path.exists(self.cad_path))
+        if resend:
+            prompt += ("\n\n" + FOLLOWUP_DRAWING_NOTE + _COMPARTMENT_DIVIDER_NOTE
+                       + _HANDWRITTEN_NOTE + _MULTI_ITEM_NOTE)
         # item 45 (3 Nov 2026), found live: what the person actually typed
         # in "What do you need a BOQ for?" (material, extras like "add raw
         # material in Kg" or "add 100mm to length and breadth for scrap",
@@ -2826,7 +3049,9 @@ class BoqDialog(PrismDialog):
         # side (every other figure checked out, line by line). Said once,
         # plainly, whenever the person's own words raise it at all, instead
         # of leaving the scope of "scrap"/"wastage" to the model's own guess.
-        if current_ask and re.search(
+        if allowance:
+            prompt += _ALLOWANCE_NOTE.format(mm=allowance)
+        elif current_ask and re.search(
                 r"\bscrap\b|\bwastage\b|\bwaste\b", current_ask, re.I):
             prompt += (
                 "\n\nSCRAP/WASTAGE ALLOWANCE. The person's own request above "
@@ -2862,6 +3087,17 @@ class BoqDialog(PrismDialog):
                 "or weights, even if an item in it looks like the same "
                 "product -- every number in your answer must come from your "
                 "own reading of the file above, not from the sample.")
+        self._last_note = "" if verify else note
+        wants_weights = general and answer_checks.asks_for_weight(
+            f"{current_ask} {self._last_note}")
+        if drawing_from_scratch:
+            # its own short rules already say how to fill a line
+            prompt += _GENERAL_WEIGHTS if wants_weights else ""
+        else:
+            if wants_weights:
+                prompt += _CALCULATE_NOTE
+            if general and (verify or resend):
+                prompt += _DRAFT_NOTE
         if self.summary.strip():
             prompt += f"\n\nMEASURED FIGURES:\n{self.summary}"
         # Only when there IS one -- "Make with drawing" pressed before any
@@ -2887,6 +3123,12 @@ class BoqDialog(PrismDialog):
         if previous:
             prompt += f"\n\nPREVIOUS ANSWER:\n{previous}"
         files = list(extra_files) + list(self.templates) + list(self.notes)
+        if resend:
+            # first, where _prepare_drawing_attachment looks for it
+            files = [CB.files.attach(self.cad_path)] + [
+                f for f in files if f.get("path") != self.cad_path]
+            send_to_ai.hide_panel(getattr(self, "_sending", None))
+            self._sending = send_to_ai.show_panel(self, self.cad_path)
         # The actual previous deliverable, attached alongside the pasted
         # text above rather than in place of it (the text stays — some
         # tools cannot read an attached .docx/.csv at all, so dropping it
@@ -2900,6 +3142,9 @@ class BoqDialog(PrismDialog):
             except OSError:
                 pass
         prompt += self._format_request_line(note)
+        if (agent not in boq_agents.PRISM_AGENTS and self.cad_path
+                and any(f.get("path") == self.cad_path for f in files)):
+            self._drawing_sent = self.cad_path    # a browser tool uploads it whole
         self._start_followup_run(stage, agent, prompt, files)
 
     # ── the live run window: one StageCard, a fallback chain, Skip/Use
@@ -3095,6 +3340,11 @@ class BoqDialog(PrismDialog):
         if dlg.exec() == QDialog.Accepted and dlg.chosen:
             self._resume_from_history(dlg.chosen)
 
+    def resume_run(self, record: dict):
+        """Open a saved job here, ready for a follow-up (the main History's way
+        in, so a BOQ is never continued as an ordinary chat)."""
+        self._resume_from_history(record)
+
     def _restore_industry(self, info: dict):
         """A reopened job keeps the industry it was made for (a custom one only if
         it still exists; otherwise it is Other, and says so)."""
@@ -3123,8 +3373,16 @@ class BoqDialog(PrismDialog):
         boq = record.get("boq") or {}
         self.csv_path = boq.get("quantities_csv") or ""
         self.cad_path = boq.get("source") or ""
+        # A job saved before this was recorded: a "recheck" answer means the
+        # drawing was read.
+        sent = boq.get("drawing_sent", "recheck" in self._all_responses)
+        self._drawing_sent = self.cad_path if sent else ""
+        self._last_note = ""
         self._deliverable_path = record.get("deliverable_path") or ""
         self._restore_industry(record.get("industry") or {})
+        # Kept apart: the card for it may be unavailable for this file.
+        self._past_industry = (record.get("industry") or {}).get("name") or ""
+        self._sync_reference()
         artifacts = record.get("artifacts") or ""
         if artifacts and os.path.isdir(artifacts):
             self._artifacts_dir = CB.config.continue_run(
@@ -3141,6 +3399,7 @@ class BoqDialog(PrismDialog):
         if self.mode == "boq" and text:
             self.price_box.setVisible(True)
             self._refresh_primary()
+        self._check_weights(text)
         if text:
             self._offer_followup()
 
@@ -3193,7 +3452,10 @@ class BoqDialog(PrismDialog):
         THIS method still decides is only whether to ALSO show the model
         an actual picture of the drawing, as a visual cross-check against
         those already-correct numbers -- a vision-capable agent only."""
-        if stage != "recheck" or not files or not self.cad_path:
+        if stage not in ("recheck", "followup") or not files or not self.cad_path:
+            return files, None
+        if stage == "followup" and not (self._general_job()
+                                        and self._drawing_was_sent()):
             return files, None
         if files[0].get("path") != self.cad_path:
             return files, None
@@ -3214,7 +3476,49 @@ class BoqDialog(PrismDialog):
                 "text only instead.").replace("{agent}", agent).replace(
                     "{error}", str(e)))
             return files, None
+        self._drawing_sent = self.cad_path
         return rest, attachment
+
+    def _general_job(self) -> bool:
+        """False for HVAC and ELV, however the job says it is one: the choice
+        on screen, what was measured or reopened, the person's own industry or
+        their own words. Erring this way only leaves a job as it always was."""
+        said = [self.industry_combo.currentText(),
+                self._industry if self.q is not None else "",
+                self._past_industry,
+                (getattr(self, "_custom", None) or {}).get("name", ""),
+                self.ask.text(), getattr(self, "request", "")]
+        return not any(_OWN_RULES_TRADES.search(text or "") for text in said)
+
+    def _drawing_was_sent(self) -> bool:
+        return bool(self.cad_path) and self._drawing_sent == self.cad_path
+
+    # ── were the weights the person asked for actually filled in ────────
+
+    def _check_weights(self, answer: str) -> None:
+        asked = " ".join([self.ask.text(), getattr(self, "request", ""),
+                          getattr(self, "_last_note", "")])
+        self._weight_gaps = []
+        if (self.mode != "boq" or not answer or not self._general_job()
+                or not answer_checks.asks_for_weight(asked)):
+            return
+        gaps, has_column = answer_checks.weight_gaps(answer)
+        if has_column and not gaps:
+            return
+        self._weight_gaps = gaps or [""]
+        if gaps:
+            text = i18n.t(
+                "You asked for weights, but {n} line(s) have none, for example: "
+                "{names}. Check them before using this BOQ.").format(
+                    n=len(gaps), names=", ".join(list(dict.fromkeys(gaps))[:3]))
+        else:
+            text = i18n.t("You asked for weights, but this BOQ has no weight column. "
+                          "Check it before using it.")
+        self._show_fix("", "Fill the missing weights", self._fill_weights, text=text)
+
+    def _fill_weights(self) -> None:
+        self._note_credits_before()
+        self._send_followup(FILL_WEIGHTS_PROMPT, [], verify=False)
 
     def _run_prism_agent(self, stage: str, agent: str, prompt: str, files: list,
                          on_success, *, followup: bool = False):
@@ -3241,6 +3545,10 @@ class BoqDialog(PrismDialog):
         # TEXT. The drawing itself, when one was pulled out above into
         # `attachment`, goes separately as a real image/file block instead.
         if files:
+            if self._general_job():
+                files = sample_reader.with_full_sheets(
+                    files, prompt_chars=len(prompt),
+                    skip=getattr(self, "_deliverable_path", ""))
             prompt = prompt + "\n\n" + CB.files.context_block(files)
         # item 41 (2 Nov 2026), found in the real file a Prism Agent
         # produced: without this, both Claude and DeepSeek opened with "I
@@ -3271,7 +3579,8 @@ class BoqDialog(PrismDialog):
         self._set_busy(True, f"{agent} is writing your {self._noun}…")
         self._worker = OpenRouterWriteWorker(
             agent, prompt, api_key, followup=followup,
-            attachments=[attachment] if attachment else None)
+            attachments=[attachment] if attachment else None,
+            general=self._general_job())
         self._worker.done.connect(
             lambda text, s=stage, a=agent, cb=on_success:
                 self._on_prism_agent_done(s, a, text, cb))
@@ -3305,6 +3614,11 @@ class BoqDialog(PrismDialog):
                 path = os.path.join(
                     CB.config.RUNS_DIR, f"boq_{safe_agent}_{int(time.time())}.{fmt}")
                 openrouter_writer.write_file(text, fmt, path)
+                if fmt == "xlsx" and self._general_job():
+                    try:
+                        live_formulas.add(path)
+                    except Exception:                    # noqa: BLE001
+                        pass    # the file as the AI wrote it is still good
                 made_files = [{"path": path, "name": os.path.basename(path),
                               "kind": stage}]
             except Exception as e:                           # noqa: BLE001
@@ -3515,10 +3829,12 @@ class BoqDialog(PrismDialog):
             "last_text": texts[0] if texts else "",
             "artifacts": getattr(self, "_artifacts_dir", "") or CB.config.current_run_dir(),
             "deliverable_path": getattr(self, "_deliverable_path", ""),
-            "boq": {"quantities_csv": self.csv_path, "source": self.cad_path},
+            "boq": {"quantities_csv": self.csv_path, "source": self.cad_path,
+                    "drawing_sent": self._drawing_was_sent()},
             "industry": self._industry_record(),
             "tokens": dict(self._tokens_used),
         }, path=run_path)
+        self._check_weights(texts[0] if texts else "")
         self._offer_followup()
 
     def _offer_followup(self):
@@ -3534,6 +3850,9 @@ class BoqDialog(PrismDialog):
         actions = []
         if self.cad_path:
             actions.append(("verify", i18n.t("Verify and remake"), VERIFY_PROMPT))
+        if self._weight_gaps:
+            actions.append(("weights", i18n.t("Fill the missing weights"),
+                            FILL_WEIGHTS_PROMPT))
         # self._deliverable_path (the latest file an AI stage actually made —
         # write-up, verify-and-remake or a follow-up) goes FIRST: it is what
         # the person just asked for and, until now, this window kept showing

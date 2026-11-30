@@ -28,6 +28,7 @@ If I am about to do the left-hand thing, I stop.
 | Reported "357 failures" before reading the first error. They were all "unable to open database file". | Read the first traceback before quoting a count. |
 | Said a cause ("missing Groq key" for the mic) with more confidence than the evidence allowed; the owner remembered a local model. | Label every cause PROVEN, LIKELY or A GUESS. Ask what the owner remembers before building a theory on code alone. |
 | Said fixes were done when they existed only in my working folder, not in a published build the testers could install. | "Fixed" means: in a build, installed, and checked on the machine that had the problem. Otherwise say "fixed in code, not shipped". |
+| Told the owner the dev licence key in their folder would license the flavour builds. I had only checked the file existed; it was an old key (2026-11-27). | For a key or credential file, run the step that uses it, or say "present, not checked". |
 
 **B. Design that only worked for the newest client, or hid its caveat**
 | What I did | Rule |
@@ -153,6 +154,166 @@ something you did not run.
 ---
 
 ## Issue log (newest first)
+
+### ISS-042 — "Make with drawing" BOQ: weights left TO CONFIRM, follow-up blind to the drawing and the sample (2026-11-30) — FIXED in code, not pushed, not tried with the real AI
+- **Seen:** a job asking for raw material in KG saved a BOQ with "TO CONFIRM" in every weight and said nothing. The
+  follow-up that filled weights was sent no drawing, and a 4-sheet sample BOQ as six rows of its first sheet.
+- **Cause (PROVEN: the saved prompts and answers):** the drawing prompt said "use only figures stated in the file";
+  only the "recheck" stage attached the drawing; spreadsheets reached a Prism Agent as the engine's digest.
+- **Fix:** weight rule added when weights are asked for; answers are checked and a warning offers to fill them;
+  follow-ups resend a drawing that has already been sent; sample spreadsheets go in whole.
+  All of it is for General jobs only: HVAC and ELV (CCTV) send exactly what they sent before
+  (compared request by request with the old code). `tests/test_boq_followup_drawing.py`.
+- **Seen after:** with the whole sample sent, one run copied a sample made from the same drawing, line for line.
+- **Then:** weights the AI worked out itself were wrong. A Prism-calculated parts list was tried and removed the
+  same day: the AI left counts blank and the result was less complete. The AI writes the whole BOQ again.
+- **Still open:** the same answers also had wrong feet-to-mm figures, a missing part and a broken formula. No check
+  catches those; a person must still read the BOQ.
+
+### ISS-041 — Chrome will not start on an Apple silicon Mac: the patched chromedriver is killed (2026-11-28) — OPEN
+- **Seen:** browser branch run from source, Chrome 158: "Prism couldn't start Chrome", driver "unexpectedly exited.
+  Status code was: -9". The message wrongly points the person at a Chrome version mismatch.
+- **Cause (PROVEN on a copy of the driver):** `undetected-chromedriver` rewrites bytes in the downloaded driver, which
+  breaks its code signature, and macOS kills it (exit 137). After `codesign --force --sign -` the same copy prints its
+  version. Nothing in `core/automation.py` signs it, on `main` or on the browser branch.
+- **Not checked:** why earlier browser runs worked; packaged builds.
+- **Needs:** patch, then ad-hoc sign, on Apple silicon (code change, not made yet).
+
+### ISS-040 — An HVAC BOQ is cut off at 8,000 output tokens through the AI server (2026-11-28) — FIXED on the server (50,000 for BOQ, licence-server #8), issue #39
+- **Seen:** BOQ, Make my BOQ, Prism Agent Claude: "ran out of room before finishing (it stopped at 8,000 tokens)".
+- **Cause (PROVEN: the message and saved runs):** since 17 Nov the call goes through Prism's server, which stops the answer
+  at 8,000 tokens. The same write-up on the direct path used 20,652 to 40,978 tokens. `extra` (reasoning off) is not sent
+  on the server path. Non-HVAC write-ups used 4,617 to 7,243, close to the limit.
+- **Tried in the app (not committed):** ask for 50,000, then smaller when refused. It cannot get past the server's limit.
+- **Needs:** the server's limit raised for `boq.agent_a` and `boq.agent_b`:
+  https://github.com/AlphaKore5/prism_gui_dev/issues/39
+- **My mistake:** the 13 Nov truncation fix was only ever checked by unit tests. It did nothing on the server path, and I did
+  not look at that path again after the 26 Nov pull.
+- **Rule:** after a pull that moves how a call travels, re-check every fix that depended on the old route.
+
+### ISS-039 — A run that saved a file with a long name crashed Prism with a segmentation fault (2026-11-27) — FIXED in code, not shipped
+- **Seen:** `devtools/run_flavour.sh sales` on a Mac, a research-and-document task. The Word file was saved, then
+  `zsh: segmentation fault`.
+- **Cause (PROVEN: reproduced off-screen from the saved run, and the macOS crash report shows about 12,700 repeats of a
+  QScrollArea resize):** `widgets/controls.py` `FileItem.resizeEvent` shortens the file name with `setText()`. The
+  label's minimum width followed its text, so the result screen flipped between 900 and 1096 px until the stack ran out.
+  Nothing in it is Mac-specific; any long file name on a narrow enough window should do it (Windows and Linux not tried).
+- **Wrong guess I made first:** the PySide6 version (6.11.1 on the Mac, 6.12.0 pinned elsewhere). It was not the cause.
+- **Fix:** the name label ignores its text width (`QSizePolicy.Ignored`, minimum 60 px).
+- **Check:** `tests/test_file_item_width.py` (failed before the fix: 2150 px against 106 px).
+### ISS-038 — I deselected a licence-server guard test as "fails on main here too"; my new route was also failing it (2026-11-29) — FIXED
+- **Seen:** licence-server PR #10 (`/v1/outreach`) went red on `tests/test_ai_status.py::OldClientsAreUntouched::test_every_pre_ai_route_and_schema_is_unchanged`.
+  Locally that test fails on clean `main` too (a library version adds `additionalProperties` to the snapshot), so I ran the suite with
+  it `--deselect`ed and wrote it off. On CI it passes on `main`, and what failed it there was my new route, which the pre-AI snapshot
+  (`tests/golden/openapi_pre_ai.json`) did not know.
+- **Fix:** `/v1/outreach/` and its `Outreach*` schema are listed as newer than the snapshot and the one path is pinned by name, the
+  way Pulse and the AI gateway are. Checked by comparing the path and schema SETS with the snapshot (equal), since the full
+  comparison cannot pass on this machine.
+- **Rule:** a test that fails on clean `main` locally can still be failed by my change. Never deselect it: run it, and compare what
+  it reports on my branch with what it reports on `main` (here: the set of paths and schemas). Any route or schema added to the
+  licence server must be named in that test.
+
+### ISS-037 — A helper's test run wrote reel folders into the real Desktop (2026-11-26) — CAUGHT, cleaned, nothing else touched
+- **Found by:** the helper agent reported it, and I checked the folder, `~/.prism/config.json` and the engine clones afterwards.
+- **What went wrong:** two early test runs in a helper's shell had no sandbox `HOME` (the `export` did not carry between
+  shell calls). A reel test wrote six output folders named `2026-11-26 21-15*` into the real
+  `~/Desktop/Prism Artifacts/make an Instagram reel about Tulsi/`. Outputs go to the real home by design (ISS-009), so a
+  sandbox `HOME` is the only thing that keeps tests away from them.
+- **Fix:** deleted exactly those six folders (the 18 Nov ones were left alone). Confirmed afterwards: no `2026-11-26` folder
+  remains, `~/.prism/config.json` is unchanged (20 Nov, 1632 bytes), nothing under `~/.prism` was written.
+- **Check:** every test command sets `HOME=$(mktemp -d)` on the SAME line as the command, never in an earlier `export`.
+  After a test session, `ls "~/Desktop/Prism Artifacts"` for folders dated today.
+- **Lesson:** a safety variable set in one shell call is gone in the next. Put it in the command, or use a wrapper script.
+
+### ISS-033 — A "pull latest" rebase rewrote commits that were already published (2026-11-13) — CAUGHT before pushing
+- **Found by:** checking `merge-base --is-ancestor <remote branch> HEAD` before pushing the engine for a PR.
+- **What went wrong:** asked to pull, I ran `git rebase --autostash origin/main` on the engine branch. Its first nine commits
+  were already on `origin/fix/motion-text-anchor-and-render` (the branch behind an open PR), so the rebase gave them new hashes
+  and the branch no longer fast-forwarded the remote. Pushing would have needed a force-push, and the GUI repo's engine
+  pointers named the old hashes.
+- **Fix:** kept the rebased result on `local/rebased-onto-main-2026-11-13`, went back to the published lineage
+  (`backup/pre-pull-2026-11-13`), committed on top of it, and pushed as a fast-forward.
+- **Check:** before any rebase of a branch that has a PR, `git merge-base --is-ancestor <remote branch> HEAD` must say YES
+  afterwards; if the remote branch is already pushed, do not rebase it, put the new work on top.
+- **Lesson:** "rebase, never merge" is for unpublished work. I applied it to published commits because I did not look at what
+  was published first.
+- **Numbering:** first logged as ISS-023 on `motion/reference-match-part-1`, which clashed with an existing ISS-023; renumbered here.
+
+### ISS-036 — I opened a licence-server PR without running its browser test; CI went red (2026-11-26) — FIXED
+- **Seen:** licence-server PR #4 failed `tests/test_console_ui.py::test_pulse_new_badge_only_on_errors_first_seen_in_the_last_day`.
+  I had run the whole suite with `--ignore=tests/test_console_ui.py` (it needs Chromium) and added `<b>` tags inside the Pulse error
+  rows, so the test's `td b` selector matched several elements.
+- **Fix:** the drill-down names the customer with a styled `span`. Ran all 18 browser tests locally, then CI was green.
+- **Rule:** when a change edits `app/console.html`, run `tests/test_console_ui.py` before pushing; an ignored test file is a test not run.
+
+### ISS-035 — GitHub blocked asset downloads and workflow dispatches while the quota showed 4,800 of 5,000 left (2026-11-26) — OPEN (wait it out)
+- **Seen:** `HTTP 403: API rate limit exceeded` on `gh release download` and `gh workflow run`, for about an hour, while
+  `gh api rate_limit` showed ~4,870 core requests left. This is a burst limit on the account, not the hourly quota. Three
+  parallel publish runs plus a retry every 90 s kept it alive.
+- **Also:** my first waiting loop used `gh api -o`, which does not exist, so its check could never succeed.
+- **Rule:** one flavour at a time; after a 403, stop and wait 15+ minutes (retry every 5, not 1.5); test a waiting loop's check
+  command once by hand before starting it.
+
+### ISS-034 — Signing the 2.0.0 flavours failed: "this signing key is not the one published as 'udev2'" (2026-11-26) — FIXED
+- **Seen:** `sign_manifest.py` refused the key. `prism_gui/devtools/dev-signing-key.hex` (git-ignored) holds a DIFFERENT key
+  (public half 4fd56e...) than the one `licensing/keys.py` publishes as `udev2` (0b0591...).
+- **Cause (PROVEN):** the real private key is `~/prism-keys/prism-update-dev-udev2.hex`; the stray file was picked up by the old
+  default. Nothing was wrong with the builds or with `keys.py`.
+- **Fix:** sign with `UPDATE_SIGNING_KEY_HEX="$(tr -d '[:space:]' < ~/prism-keys/prism-update-dev-udev2.hex)"`; the stray file is
+  to be deleted once the 2.0.0 publish has succeeded.
+- **Rule:** the signing key lives only in `~/prism-keys/`; derive its public half and compare with `keys.py` before a release.
+
+### ISS-032 — Publishing a 2.0.0 flavour from a laptop failed with HTTP 408, and I called it "still uploading" (2026-11-26) — FIXED
+- **Seen:** `v2.0.0-studio` existed with only its two small manifests. I told the owner the installers were "still uploading";
+  the script had already died: `HTTP 408: Upload body timed out due to inactivity` (`gh release upload` with 4 files of 400-670 MB
+  at once). Measured upload line: ~1.1 MB/s (Wi-Fi), so ~5 GB per flavour per platform pair is 1.5 h, three flavours ~5 h.
+- **Cause (PROVEN: the log):** `create_flavour_release` sent every installer in ONE `gh release upload`; parallel streams starve
+  each other on a slow uplink and GitHub drops the idle one. Second mistake in the same hour: a restart command matched its OWN
+  command line with `ps | grep` and killed my shell (the trap in CLAUDE.md).
+- **Fix:** `upload_one_by_one` (one file at a time, retry a timed-out file, skip a file already there at the same size);
+  `--stage open|sign|finish` and `.github/workflows/publish-flavour.yml` move every big transfer onto GitHub's network; only the
+  signing (a few hundred KB) runs on the owner's PC, and the key is never in CI (`finish` refuses to sign).
+- **Rule:** never report an upload as running without reading the process or the log first. Big release files are published
+  from CI, not from a laptop. Stop a background job by its PID, never by a pattern that appears in your own command.
+
+### ISS-031 — PR #34 went red on a guard test I had not run, and my branch delete closed the PR (2026-11-26) — FIXED
+- **Seen:** `Tests · Linux 3/4` red on PR #34: `test_workflow_speed.py::TagRunsAndReleasesAreUntouched::test_tags_still_trigger_the_workflow_and_assets_tags_do_not`
+  pins the exact `tags:` list of `build.yml`, and I had added the flavour exclusions. Earlier in the same step, `gh pr merge`
+  was refused (branch policy) but the `git push --delete` chained after it still ran, so GitHub closed the PR; I reopened it.
+- **Cause (PROVEN):** I ran only the release tests (`test_release_*`, `test_promote_check`), not the suite, before pushing a
+  change to `build.yml`. A guard test that pins a workflow value is found by `git grep build.yml -- tests`, which I ran only after the failure.
+  The delete was chained to a command whose success I had not read.
+- **Fix:** the guard now expects the new list, with the reason in the test (rule 8).
+- **Rule:** before pushing a change to `build.yml`, run `git grep -l build.yml -- tests` and every file it lists. Never put a
+  branch delete in the same command as a merge: read the merge result first.
+
+### ISS-030 — A UI change passed PR CI and broke three tests in every flavour build (2026-11-26) — FIXED in code
+- **Seen:** the first Studio, Sales and Engineering builds from main (runs 45698103739, 45698110820, 45698116808): 5 test
+  shards red, no installer built. All 3 failures were chip tests that expect four "Try:" chips on Home
+  (`test_ui_port_home_polish.py` x2, `test_ui_port_home_layout.py` x1). Studio draws 2 chips, Sales 2, Engineering 2.
+- **Cause (PROVEN: reproduced locally with `PRISM_TEST_FLAVOUR=studio`, red on the old tests, green on the fixed ones):** PR #31
+  made Home draw only the chips whose add-on the build has. Pull-request CI runs the Complete flavour only, so all four
+  chips were present and every check was green. Only a manual flavour run (`workflow_dispatch`) runs the suite as
+  Studio/Sales/Engineering. I had run those test files only as Complete.
+- **Fix:** those two test files pin the Complete chip set in `setUp` (they test size and routing).
+  `tests/test_home_try_chips_match_build.py` tests the filter itself, per flavour.
+- **Check:** the three files pass under `PRISM_TEST_FLAVOUR` = complete, studio, sales, engineering.
+- **Rule:** a change to what a screen draws per flavour is not tested until the suite has run as each flavour
+  (`PRISM_TEST_FLAVOUR=<flavour>` locally, or a manual flavour run before merging). Local `PRISM_FLAVOUR` does not do
+  this inside pytest: a run that passes under it proves nothing.
+
+### ISS-029 — A Studio, Sales or Engineering app would have updated itself into the complete Prism (2026-11-25) — FIXED in code, not yet in a build anyone installed
+- **What happened:** nothing yet, no flavour was ever released. Found by reading: `updater.py` built every URL from
+  `platform_tag()`, so a flavour asked for `manifest.windows-x64.signed` (complete's) and the quiet `auto_stage` would
+  have staged it. `flavour.update_channel()` existed and nothing called it; the tests pinned only the data.
+- **Cause (PROVEN by test):** gate G2 landed as data with "not wired yet", and nothing failed because of it. Worse: the
+  signed manifest did not say which build it is for, and flavours share `~/.prism/update_state.json` and the staging
+  folder, so Complete could also have applied Studio's waiting update.
+- **Fix:** own channel in every name, a signed `update_channel` the client checks, own state file, staging name and
+  swap script per flavour (docs/UPDATE-SYSTEM.md section 8c). Complete is unchanged.
+- **Check:** `tests/test_update_flavours.py` (every build against every other build's manifest, literal URLs) and, in
+  the Windows build job, `packaging/windows/update_check.py` (a real install updated, same flavour afterwards).
+- **Rule:** a table that "nothing reads yet" needs a test that fails while the thing it describes is live without it.
 
 ### ISS-028 — `test_gates.py` hung 480 s on the Windows runner after passing every test (2026-11-23) — FIXED in code, Windows CI rerun pending; cause LIKELY, not proven
 - **Seen:** run 45266305406, shard 3/4, windows-latest: `RETRY test_gates.py first attempt: timed out after 480s`; the captured

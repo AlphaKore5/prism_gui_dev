@@ -23,8 +23,8 @@ ADDONS_BY_FLAVOUR: dict[str, tuple[str, ...]] = {
     "complete": ("inquiry", "boq", "gerber", "step", "bom", "email", "leads",
                  "whatsapp", "reel", "motion"),
     "studio": ("reel", "motion"),
-    "sales": ("inquiry", "email", "leads", "whatsapp"),
-    "engineering": ("boq", "bom", "step", "gerber"),
+    "sales": ("inquiry", "email", "leads", "whatsapp", "reel", "motion"),
+    "engineering": ("boq", "bom", "step", "gerber", "reel", "motion"),
 }
 
 FLAVOURS = tuple(ADDONS_BY_FLAVOUR)
@@ -87,10 +87,9 @@ def excluded_addon_keys(flavour: str | None = None) -> tuple[str, ...]:
 
 # Third-party packages a build carries only when one of the listed add-ons is
 # in it (owner decisions 2026-11-21, DECISIONS item 2). The rest of the
-# environment is bundled by every flavour. Chromium (playwright) stays for
-# Studio and Engineering because Motion rendering and the BOQ PDF quotation
-# need it; Sales has neither. Video encoding (imageio_ffmpeg) is Reel and
-# Motion only. The Engineering-only stack is STEP (cadquery with its OCP, vtk,
+# environment is bundled by every flavour. Since 2026-11-26 Studio (Reel +
+# Motion) sits inside Sales and Engineering, so every flavour carries Chromium
+# (playwright) and video encoding (imageio_ffmpeg). The Engineering-only stack is STEP (cadquery with its OCP, vtk,
 # casadi, numba/llvmlite, nlopt), Gerber's gerbonara and BOQ's pdfplumber.
 # shapely is NOT here although Gerber uses it: the OCR engine imports it in
 # every build (see ALWAYS_BUNDLED).
@@ -149,9 +148,10 @@ def spec_excludes(flavour: str | None = None) -> list[str]:
             + package_excludes(flavour))
 
 
-# Who each build says it is (gate G2). Read only by packaging/build.py, for the
-# Windows installer's folder and display name; app_meta, updater.py and the
-# archive names do not use it yet. `name` is the install folder and the
+# Who each build says it is (gate G2). Read by packaging/build.py, for the
+# Windows installer's folder and display name, and through update_channel() and
+# file_suffix() below by the updater; app_meta and the archive names do not use
+# it yet. `name` is the install folder and the
 # archive stem (no spaces, like today's "Prism"), `display` what the person
 # sees, `bundle_id` the macOS bundle / Linux .desktop id, `channel` the suffix
 # on the update channel name. "complete" is today's product and MUST stay
@@ -183,6 +183,15 @@ def update_channel(platform_tag: str, flavour: str | None = None) -> str:
     `v<ver>-assets-<this>` follow from it."""
     suffix = identity(flavour)["channel"]
     return f"{platform_tag}-{suffix}" if suffix else platform_tag
+
+
+def file_suffix(flavour: str | None = None) -> str:
+    """"" for "complete", else "-<channel>": what the updater adds to the names
+    that two flavours on one computer would otherwise share. They share ~/.prism
+    and, on Windows, the folder their program folders sit in, so without it one
+    flavour's staged update was another flavour's update to apply."""
+    channel = identity(flavour)["channel"]
+    return f"-{channel}" if channel else ""
 
 
 # main.py's frozen self-test (PRISM_SELFTEST) proves each tool a build ships.

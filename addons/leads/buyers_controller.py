@@ -34,7 +34,7 @@ from prospector import gateway
 from addons.leads import buyers_store as BS
 from addons.leads.buyers_page import BuyersPage
 from addons.leads.store import StoreError
-from addons.leads.workers import BuyerHuntWorker, BuyerOfferWorker
+from addons.leads.workers import BuyerEmailWorker, BuyerHuntWorker, BuyerOfferWorker, BuyerReplyWorker
 
 
 class BuyersController(QObject):
@@ -45,6 +45,10 @@ class BuyersController(QObject):
         self.host, self.page = host, page
         self._read_worker = None
         self._hunt_worker = None
+        self._reply_worker = None
+        self._reply_dialog = None
+        self._email_worker = None
+        self._email_dialog = None
         self._current: dict | None = None       # the hunt on screen, cards as Hit objects
         self._loaded = False
         self._after_read = None                 # (channels, preview) of a hunt waiting for the offer to be read again
@@ -53,6 +57,9 @@ class BuyersController(QObject):
         page.acceptRequested.connect(self._accept)
         page.decisionRequested.connect(self._decide)
         page.openRequested.connect(self.open_url)
+        page.replyRequested.connect(self._reply)
+        page.emailRequested.connect(self._email)
+        page.againToggled.connect(self._set_again)
         page.huntPicked.connect(self._pick_hunt)
 
     # ── where it is kept ──────────────────────────────────────────────────────
@@ -81,6 +88,15 @@ class BuyersController(QObject):
             if hunts:
                 self._current = hunts[0]
                 self.page.set_hunt(self._current)
+            again = BS.load_again(self.folder())
+            self.page.again_box.blockSignals(True)
+            self.page.again_box.setChecked(again > 0)
+            self.page.again_box.blockSignals(False)
+            if offer.text and types and BS.again_due(hunts, again):
+                last = next(h for h in hunts if not h.get("preview"))
+                self.page.set_status(i18n.t("Your last search is {d} days old, so Prism is looking again.")
+                                     .format(d=again))
+                self._hunt(self.page.offer(), summary, self.page.types(), tuple(last.get("channels") or ()), False)
         except Exception as e:                              # noqa: BLE001 — never block the tab
             self.page.set_status(str(e) or i18n.t("Couldn't read your earlier buyer searches."))
 
@@ -193,6 +209,11 @@ class BuyersController(QObject):
     def _hunt(self, offer, summary: str, types: list, channels, preview: bool, _chained: bool = False) -> None:
         if self._hunt_worker is not None or self._read_worker is not None:
             return
+        if offer.rivals != BS.load_offer(self.folder())[0].rivals and summary:
+            try:                                        # the competitor links are kept from the first search that uses them
+                BS.save_offer(self.folder(), offer, summary, types)
+            except StoreError:
+                pass
         if not _chained and B.LIST in set(channels or ()) and not offer.company_kinds:
             # An offer read before the company list existed cannot be searched for companies: read it again first,
             # then run this hunt, instead of running and saying so afterwards (22-Nov-2026).
@@ -214,10 +235,11 @@ class BuyersController(QObject):
         if gateway.pooled():
             search = gateway.rate("hunt", 1)
             read = gateway.rate("ai_qualify", 1)
-            top = est["searches"] * search + est["model_calls"] * read
+            paid = est["searches"] - est.get("free", 0)          # Freelancer.com searches cost nothing
+            top = paid * search + est["model_calls"] * read
             if not self.confirm(i18n.t("Quick preview") if preview else i18n.t("Find my buyers"), [
                     i18n.t("It will run {n} web searches and {m} AI reads — up to {c}.").format(
-                        n=est["searches"], m=est["model_calls"], c=self._cr(top)),
+                        n=paid, m=est["model_calls"], c=self._cr(top)),
                     i18n.t("A search that finds nothing is not charged.")]):
                 return
         self.page.set_busy(True, i18n.t("Searching…"))
@@ -248,6 +270,96 @@ class BuyersController(QObject):
         except Exception:                                   # noqa: BLE001 - a menu never blocks a result
             pass
         self._after_spend()
+
+    # ── a reply, and looking again ───────────────────────────────────────────
+    def _set_again(self, on: bool) -> None:
+        try:
+            BS.save_again(self.folder(), BS.AGAIN_DAYS if on else 0)
+        except StoreError as e:
+            self.page.set_status(str(e))
+
+    def _reply(self, hit) -> None:
+        """Write the reply to one card. Prism never posts it: the owner edits, copies and sends it themself."""
+        if self._reply_worker is not None:
+            return
+        if gateway.pooled():
+            price = gateway.rate("ai_qualify", 1)
+            if not self.confirm(i18n.t("Write a reply"), [i18n.t("Prism will write a reply for you to edit and send "
+                                                                 "— about {c}.").format(c=self._cr(price))]):
+                return
+        offer, summary, _types = BS.load_offer(self.folder())
+        self.page.set_busy(True, i18n.t("Writing the reply…"))
+        self._reply_worker = BuyerReplyWorker(offer, summary, hit, self.host.cfg)
+        self._reply_worker.done.connect(lambda text, h=hit: self._on_reply(h, text))
+        self._reply_worker.failed.connect(self._on_reply_failed)
+        self._reply_worker.start()
+
+    def _on_reply(self, hit, text: str) -> None:
+        self._reply_worker = None
+        self.page.set_busy(False, "")
+        self._after_spend()
+        from addons.leads.buyers_reply import ReplyDialog
+        self._reply_dialog = ReplyDialog(hit, text, parent=self.page.window())
+        self._reply_dialog.openRequested.connect(self.open_url)
+        self._reply_dialog.open()
+
+    def _email(self, hit) -> None:
+        """Write the first e-mail to the organisation behind a card and look for the address its own website
+        publishes. Prism never sends it: the owner opens it in their mail, or saves it to People."""
+        if self._email_worker is not None:
+            return
+        if gateway.pooled():
+            price = gateway.rate("ai_qualify", 1) + gateway.rate("hunt", 1)
+            if not self.confirm(i18n.t("Write an e-mail"), [i18n.t("Prism will write the e-mail and look for the "
+                                                                   "company's address on its website — about {c}.")
+                                                            .format(c=self._cr(price))]):
+                return
+        offer, summary, _types = BS.load_offer(self.folder())
+        self.page.set_busy(True, i18n.t("Writing the e-mail and looking for their address…"))
+        self._email_worker = BuyerEmailWorker(offer, summary, hit, self.host.cfg)
+        self._email_worker.done.connect(lambda mail, h=hit: self._on_email(h, mail))
+        self._email_worker.failed.connect(self._on_email_failed)
+        self._email_worker.start()
+
+    def _on_email(self, hit, mail: dict) -> None:
+        self._email_worker = None
+        self.page.set_busy(False, "")
+        self._after_spend()
+        from addons.leads.buyers_reply import EmailDialog
+        self._email_dialog = EmailDialog(hit, mail, parent=self.page.window())
+        self._email_dialog.saveRequested.connect(self._save_email)
+        self._email_dialog.open()
+
+    def _on_email_failed(self, why: str) -> None:
+        self._email_worker = None
+        self.page.set_busy(False, "")
+        self.page.set_status(why)
+
+    def _save_email(self, hit, mail: dict) -> None:
+        """Save the organisation to People with the address and the drafted e-mail as a note, and mark the card
+        accepted. The draft is a note, not a sequence: the owner sends it from their own mailbox."""
+        lead = B.to_lead(hit)
+        if mail.get("company"):
+            lead.company = mail["company"]
+        lead.email = (mail.get("email") or "").strip()
+        if mail.get("domain"):
+            lead.extra["website"] = mail["domain"]
+        if not self.host._keep_as_contacts([lead], "buyers"):
+            return
+        try:
+            from addons.leads import contacts
+            contacts.add_note(self.host._contacts_dir(), lead,
+                              "E-mail drafted from their post:\nSubject: " + mail.get("subject", "") + "\n\n" +
+                              mail.get("body", ""))
+        except Exception:                                   # noqa: BLE001 — the contact is saved; the note is a bonus
+            pass
+        self._apply([hit.id], B.ACCEPTED)
+        self.host._status.setText(i18n.t("Saved to People with the e-mail as a note."))
+
+    def _on_reply_failed(self, why: str) -> None:
+        self._reply_worker = None
+        self.page.set_busy(False, "")
+        self.page.set_status(why)
 
     def _on_hunt_failed(self, why: str) -> None:
         self._hunt_worker = None

@@ -37,11 +37,29 @@ from widgets import controls as C
 POLL_MS = 15000                       # the quiet look-again (it also catches a message turning to "read"); live updates make it a safety net
 LIVE_WAIT = 12                        # seconds the service holds a "has anything changed?" question open before answering "no"
 LIVE_BACKOFF_MS = 5000                # after the live question fails, wait this long (growing) before asking again
-_NARROW = 1120                       # below this the profile rail folds away
+_WIDE = 1040                         # at least this wide: chats | thread | profile side by side. Below it the profile is a drawer over the thread
+_SINGLE = 700                        # below this only one of the chat list and the thread is on screen at a time (a back arrow returns to the list)
+_HEAD_ONE_ROW = 560                  # a thread narrower than this puts the header's pill and buttons on a second line
+
+
+class _Card(QFrame):
+    resized = Signal()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.resized.emit()
+
+
+class _ShortStack(QStackedWidget):
+    """The chat list's pages (the list, the empty note, the loading rows) want a couple of hundred pixels each to draw well; a short window
+    gets a scrolling list instead of a chat list that will not fit."""
+
+    def minimumSizeHint(self) -> QSize:             # noqa: N802
+        return QSize(0, 80)
 
 
 def _card(objname: str) -> QFrame:
-    f = QFrame()
+    f = _Card()
     f.setObjectName(objname)
     f.setAttribute(Qt.WA_StyledBackground, True)
     f.setStyleSheet(f"#{objname} {{ background: {theme.CARD}; border: 1px solid {theme.HAIRLINE}; border-radius: {theme.R_CARD}px; }}")
@@ -106,8 +124,17 @@ class InboxPage(QWidget):
         rail = _card("waRail")
         rl = QVBoxLayout(rail)
         rl.setContentsMargins(0, 0, 0, 0)
-        rl.addWidget(self.profile)
-        rail.setMinimumWidth(290)
+        rl.setSpacing(0)
+        self.rail_close = C.icon_button("x", i18n.t("Close contact details"), on_click=self._toggle_rail)
+        self._rail_close_row = QWidget()                 # only in the drawer: the way back to the chat
+        crow = QHBoxLayout(self._rail_close_row)
+        crow.setContentsMargins(theme.SPACE_3, theme.SPACE_2, theme.SPACE_3, 0)
+        crow.addStretch(1)
+        crow.addWidget(self.rail_close)
+        self._rail_close_row.hide()
+        rl.addWidget(self._rail_close_row)
+        rl.addWidget(self.profile, stretch=1)
+        rail.setMinimumWidth(270)
         rail.setMaximumWidth(360)
         self._rail = rail
         self.split.addWidget(rail)
@@ -115,6 +142,9 @@ class InboxPage(QWidget):
         self.split.setStretchFactor(1, 1)
         self.split.setStretchFactor(2, 0)
         self.split.setSizes([360, 580, 320])
+        self._mode = "wide"                     # wide | medium | single, from the page's width (see _apply_mode)
+        self._drawer_open = False               # the profile drawer, in medium and single
+        self._show_thread_only = False          # single: thread (True) or chat list (False)
 
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_MS)
@@ -131,21 +161,24 @@ class InboxPage(QWidget):
     # ── construction ─────────────────────────────────────────────────────────
     def _build_list(self) -> QWidget:
         card = _card("waList")
-        card.setMinimumWidth(310)
+        card.setMinimumWidth(250)
         card.setMaximumWidth(460)
+        self._list_card = card
         col = QVBoxLayout(card)
         col.setContentsMargins(theme.SPACE_3, theme.SPACE_4, theme.SPACE_3, theme.SPACE_3)
         col.setSpacing(theme.SPACE_3)
 
         self.view_chips = C.FilterChips([("live", i18n.t("Live")), ("history", i18n.t("History"))], current="live")
         self.view_chips.changed.connect(self._on_view)
-        self.view_chips.setMinimumWidth(190)
+        self.view_chips.setMinimumWidth(170)
         col.addWidget(self.view_chips)
 
         row = QHBoxLayout()
         row.setSpacing(theme.SPACE_2)
         self.state_box = QComboBox()
         self.state_box.setMinimumHeight(34)
+        self.state_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)     # a long state name shortens, it does not widen the list
+        self.state_box.setMinimumContentsLength(8)
         self.state_box.setAccessibleName(i18n.t("Show chats that are"))
         self._fill_states()
         self.state_box.currentIndexChanged.connect(self._on_state)
@@ -158,7 +191,7 @@ class InboxPage(QWidget):
         self.search.changed.connect(lambda _t: self._on_search())
         col.addWidget(self.search)
 
-        self.list_stack = QStackedWidget()
+        self.list_stack = _ShortStack()
         self.list = QListWidget()
         self.list.setFrameShape(QFrame.NoFrame)
         self.list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
@@ -209,27 +242,40 @@ class InboxPage(QWidget):
         head.setObjectName("waThreadHead")
         head.setAttribute(Qt.WA_StyledBackground, True)
         head.setStyleSheet(f"#waThreadHead {{ border-bottom: 1px solid {theme.HAIRLINE}; }}")
-        hr = QHBoxLayout(head)
-        hr.setContentsMargins(theme.SPACE_5, theme.SPACE_3, theme.SPACE_4, theme.SPACE_3)
+        hv = QVBoxLayout(head)
+        hv.setContentsMargins(theme.SPACE_5, theme.SPACE_3, theme.SPACE_4, theme.SPACE_3)
+        hv.setSpacing(theme.SPACE_2)
+        hr = QHBoxLayout()
         hr.setSpacing(theme.SPACE_3)
+        hv.addLayout(hr)
+        self.back_btn = C.icon_button("chevron-left", i18n.t("Back to the chats"), on_click=self._back_to_list)
+        self.back_btn.hide()                    # only when the window is too narrow for the list and the thread together
+        hr.addWidget(self.back_btn)
         self.head_avatar_holder = QHBoxLayout()
         self.head_avatar_holder.setContentsMargins(0, 0, 0, 0)
         hr.addLayout(self.head_avatar_holder)
         titles = QVBoxLayout()
         titles.setSpacing(0)
-        self.head_name = C.label("", level="SECTION", weight=700)
-        self.head_sub = C.label("", level="META", colour=theme.NEUTRAL[600])
+        self.head_name = ui.elided("", level="SECTION", weight=700)
+        self.head_sub = ui.elided("", level="META", colour=theme.NEUTRAL[600])
         titles.addWidget(self.head_name)
         titles.addWidget(self.head_sub)
         hr.addLayout(titles, stretch=1)
+        self._head_row = hr
+        self._head_acts = QWidget()             # the window pill and the buttons: beside the name when there is room, under it when not
+        self._head_flow = ui.WrapRow(self._head_acts, h_space=theme.SPACE_2, v_space=theme.SPACE_2)
+        self._head_vbox = hv
         self.head_window = C.Pill("", "quiet")
         self.head_window.hide()
-        hr.addWidget(self.head_window)
+        self._head_flow.addWidget(self.head_window)
         self.template_btn = C.button(i18n.t("Send a template"), "secondary", small=True, on_click=lambda: self._send_template(self._contact_row()))
         self.template_btn.hide()
-        hr.addWidget(self.template_btn)
+        self._head_flow.addWidget(self.template_btn)
         self.rail_btn = C.icon_button("user", i18n.t("Show or hide contact details"), on_click=self._toggle_rail)
-        hr.addWidget(self.rail_btn)
+        self._head_flow.addWidget(self.rail_btn)
+        hr.addWidget(self._head_acts)
+        self._head_compact = False
+        card.resized.connect(self._fit_head)
         lc.addWidget(head)
         self.bar = ConversationBar()
         self.bar.changed.connect(self._team_changed)
@@ -496,6 +542,9 @@ class InboxPage(QWidget):
         row = item.data(Qt.UserRole) or {}
         self._current = row
         self._show_thread_page(True)
+        if self._mode == "single":
+            self._show_thread_only = True
+            self._apply_mode()
         who = row.get("contact_name") or row.get("contact_phone") or i18n.t("Unknown")
         self._set_head(row, who)
         self.banner.hide()
@@ -642,13 +691,78 @@ class InboxPage(QWidget):
             self.profile.reload()
 
     # ── layout ───────────────────────────────────────────────────────────────
+    def minimumSizeHint(self) -> QSize:
+        """What the page needs at the very least, whatever mode it is in: one pane. The panes fold below this; they never push the window wider."""
+        return QSize(320, 360)
+
     def _toggle_rail(self):
         # isHidden(), not "not isVisible()": the latter is also true whenever the page itself is off screen,
         # which would turn "hide" into "show".
-        self._rail_pref = self._rail.isHidden()
-        self._rail.setVisible(self._rail_pref)
+        if self._mode == "wide":
+            self._rail_pref = self._rail.isHidden()
+            self._rail.setVisible(self._rail_pref)
+        else:
+            self._drawer_open = self._rail.isHidden()
+            self._place_drawer()
+
+    def _back_to_list(self):
+        self._show_thread_only = False
+        self._apply_mode()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._rail_pref is None:
-            self._rail.setVisible(self.width() >= _NARROW)
+        self._apply_mode()
+
+    def _mode_for(self, width: int) -> str:
+        return "wide" if width >= _WIDE else "medium" if width >= _SINGLE else "single"
+
+    def _apply_mode(self):
+        """Fit the three panes to the width the page really has. Wide: chats | thread | profile. Medium: chats | thread, with the profile
+        a drawer that slides over the thread. Single: one pane at a time (chat list, or the thread with a back arrow), the profile still a
+        drawer. Nothing is wider than the window in any of them."""
+        mode = self._mode_for(self.width())
+        self._mode = mode
+        in_split = self._rail.parentWidget() is self.split
+        if mode == "wide":
+            if not in_split:
+                self._rail.setParent(None)
+                self.split.addWidget(self._rail)
+            self._rail_close_row.hide()
+            self._rail.setMaximumWidth(360)
+            self._rail.setVisible(self._rail_pref is not False)
+        else:
+            if in_split:
+                self._rail.setParent(self)
+            self._rail_close_row.show()
+            self._place_drawer()
+        single = mode == "single"
+        self._list_card.setMaximumWidth(16777215 if single else 460)
+        thread_card = self.split.widget(1)
+        self._list_card.setVisible(not (single and self._show_thread_only))
+        thread_card.setVisible(not (single and not self._show_thread_only))
+        self.back_btn.setVisible(single and self._show_thread_only)
+
+    def _place_drawer(self):
+        """The profile as a drawer on the right edge, over the thread, as tall as the page; closed unless asked for."""
+        rail = self._rail
+        if rail.parentWidget() is not self:
+            return
+        margin = theme.SPACE_4
+        width = max(270, min(360, self.width() - 2 * margin))
+        rail.setMaximumWidth(width)
+        rail.setGeometry(self.width() - width - margin, margin, width, max(0, self.height() - 2 * margin))
+        rail.setVisible(self._drawer_open)
+        rail.raise_()
+
+    def _fit_head(self):
+        """The thread's header: one line when the thread is wide enough, the pill and buttons on a line of their own when it is not."""
+        compact = self.split.widget(1).width() < _HEAD_ONE_ROW
+        if compact == self._head_compact:
+            return
+        self._head_compact = compact
+        if compact:
+            self._head_row.removeWidget(self._head_acts)
+            self._head_vbox.addWidget(self._head_acts)
+        else:
+            self._head_vbox.removeWidget(self._head_acts)
+            self._head_row.addWidget(self._head_acts)

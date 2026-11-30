@@ -40,6 +40,37 @@ from addons.boq import agents as boq_agents
 # (addons/boq/workers.py) has used since item 2.
 WRITE_EXTRA = {"reasoning": {"enabled": False}}
 
+# Through Prism's server, WRITE_EXTRA is not sent and a call that names no size
+# gets the server's own default. On 27 Nov 2026 an HVAC BOQ was cut off twice
+# that way, so the write-up asks for the room it needs. The server sets the
+# real limit and does not say what it is: asked for 50,000 on 28 Nov it refused
+# ("too big to send at once. Nothing was charged"). So the sizes are tried from
+# the largest down until one is accepted; None is the server's own default. The
+# direct path asks for nothing: its default is the model's full size.
+SERVER_SIZES = (50000, 32000, 24000, 16000, None)
+
+
+def _refused_as_too_big(error: Exception) -> bool:
+    code = str(getattr(error, "code", "")).upper()
+    return (getattr(error, "status", 0) == 413
+            or "TOO_LARGE" in code or "TOO_BIG" in code
+            or "too big" in str(error).lower())
+
+
+def _completion(api_key: str, model: str, prompt: str, **call) -> str:
+    """One write-up call, asking through the server for as much room as it
+    will accept. A refused size costs nothing, so the next one is tried."""
+    if not CB.ai_client.active():
+        return CB.openrouter.openrouter_chat(api_key, model, prompt, **call)
+    for size in SERVER_SIZES:
+        try:
+            return CB.openrouter.openrouter_chat(
+                api_key, model, prompt, **call,
+                **({"max_tokens": size} if size else {}))
+        except CB.ai_client.AiError as e:
+            if size is None or not _refused_as_too_big(e):
+                raise
+
 
 def model_for(agent: str, *, followup: bool) -> str:
     """Item 30e's two-tier choice: the heavier generation model, or the
@@ -61,9 +92,24 @@ def has_vision(agent: str) -> bool:
     return bool(boq_agents.PRISM_AGENT_HAS_VISION.get(agent))
 
 
+# 30 Nov 2026: the write-up role for General jobs (anything but HVAC and ELV),
+# which Prism's server lets think first (licence server PR #12). With thinking
+# off, Haiku misread a client's locker drawing; with it, the same prompt and
+# drawing came out right in every test. A server without the role yet refuses
+# it, and the write-up then goes as before.
+GENERAL_ROLE = "boq.general_a"
+_DEFAULT_ROLE = "boq.agent_a"
+
+
+def _role_missing(error: Exception, role: str) -> bool:
+    detail = getattr(error, "detail", None) or {}
+    return (getattr(error, "code", "") == "INVALID_REQUEST"
+            and isinstance(detail, dict) and detail.get("role") == role)
+
+
 def write(agent: str, prompt: str, api_key: str, *, followup: bool = False,
          attachments: list[dict] | None = None,
-         usage_out: dict | None = None) -> str:
+         usage_out: dict | None = None, general: bool = False) -> str:
     """One Prism Agent completion. Raises RuntimeError with the real
     reason on failure (no key, a rejected key, a network error, ...) --
     caught and shown to the user by whatever calls this off the GUI
@@ -76,18 +122,26 @@ def write(agent: str, prompt: str, api_key: str, *, followup: bool = False,
     the last line of defence, not the place a person first learns it).
 
     `usage_out`: passed straight through to CB.openrouter.openrouter_chat()
-    -- item 70's BOQ counter reads it off the worker afterward."""
+    -- item 70's BOQ counter reads it off the worker afterward.
+
+    `general`: a General / own-industry job, whose Prism Agent Claude write-up
+    goes under GENERAL_ROLE. HVAC and ELV never pass it."""
     model = model_for(agent, followup=followup)
     if attachments and not has_vision(agent):
         attachments = None
     usage = usage_out if usage_out is not None else {}
     # The server maps this role to the model (boq.agent_a = Prism Agent
     # Claude, boq.agent_b = Prism Agent Deep); `model` stays as the hint.
-    text = CB.openrouter.openrouter_chat(
-        api_key, model, prompt, attachments=attachments, usage_out=usage,
-        extra=WRITE_EXTRA,
-        role="boq.agent_b" if agent == "Prism Agent Deep" else "boq.agent_a",
-        addon="boq", feature="followup" if followup else "write")
+    role = ("boq.agent_b" if agent == "Prism Agent Deep"
+            else GENERAL_ROLE if general else _DEFAULT_ROLE)
+    call = dict(attachments=attachments, usage_out=usage, extra=WRITE_EXTRA,
+                addon="boq", feature="followup" if followup else "write")
+    try:
+        text = _completion(api_key, model, prompt, role=role, **call)
+    except CB.ai_client.AiError as e:
+        if role != GENERAL_ROLE or not _role_missing(e, role):
+            raise
+        text = _completion(api_key, model, prompt, role=_DEFAULT_ROLE, **call)
     # item 81 (13 Nov 2026), two real failures of the same kind, both
     # saved as finished BOQs with no warning. 5 Nov, "Prism Agent Deep",
     # twice in a row: the answer came back empty and the model's own
@@ -102,8 +156,11 @@ def write(agent: str, prompt: str, api_key: str, *, followup: bool = False,
             f"{agent} returned only its working notes, not a BOQ. Nothing was saved. "
             "Press Make my BOQ again.")
     if usage.get("finish_reason") == "length":
+        # The size it stopped at is the one fact that says whose limit it was.
+        used = int(usage.get("completion_tokens") or 0)
+        at = f" (it stopped at {used:,} tokens)" if used else ""
         raise RuntimeError(
-            f"{agent} ran out of room before finishing -- the BOQ stops part-way. "
+            f"{agent} ran out of room before finishing{at} -- the BOQ stops part-way. "
             "Nothing was saved. Press Make my BOQ again; if it happens twice, "
             "ask for a shorter BOQ in the request box.")
     return text

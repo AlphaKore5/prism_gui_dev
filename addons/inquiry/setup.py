@@ -37,7 +37,7 @@ import os
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTabWidget,
     QVBoxLayout, QWidget,
@@ -230,6 +230,9 @@ class InquirySetupDialog(PrismDialog):
         self.tabs.addTab(_scrolled(self._folder_tab()), i18n.t("2 · Files"))
         self.tabs.addTab(_scrolled(self._terms_tab()), i18n.t("3 · Your terms"))
         self.tabs.addTab(_scrolled(self._people_tab()), i18n.t("4 · Who's who"))
+        from addons.inquiry.profile_setup import ProfileForm
+        self.profile_form = ProfileForm(settings_of(self.cfg).get("profile") or {})
+        self.tabs.addTab(_scrolled(self.profile_form), i18n.t("5 · Quotation details"))
         # Only the first two are needed to start reading mail — is_ready()
         # says so, and the customer had no way to know it. Somebody who
         # believes all four are compulsory stops at "Your terms" because they
@@ -240,7 +243,9 @@ class InquirySetupDialog(PrismDialog):
                            (2, i18n.t("Optional — needed before you send a "
                                       "quotation, not before reading")),
                            (3, i18n.t("Optional — helps Prism tell customers "
-                                      "from suppliers"))):
+                                      "from suppliers")),
+                           (4, i18n.t("Optional — GSTIN, bank, terms: what a proper "
+                                      "quotation carries"))):
             self.tabs.setTabToolTip(index, tip)
         root.addWidget(self.tabs, stretch=1)
         self.work_folder.edit.textChanged.connect(self._update_tab_progress)
@@ -275,6 +280,8 @@ class InquirySetupDialog(PrismDialog):
                       "needed before you send one — not before reading mail."),
             3: i18n.t("Optional. Listing your customers' domains helps Prism "
                       "tell an inquiry from a supplier's mail on day one."),
+            4: i18n.t("Optional. Your GSTIN, bank, numbering and terms, printed "
+                      "on every quotation the way Tally prints them."),
         }.get(index, ""))
 
     # ── 1. the mailboxes ──────────────────────────────────────────────────
@@ -801,6 +808,49 @@ class InquirySetupDialog(PrismDialog):
             "here instead. Most catalogue sellers skip this."),
             role="meta", wrap=True))
         cost_col.addWidget(self.cost_file)
+        # A product pack reads the sizes from the enquiry and works out the
+        # weight (spec_packs.py): pick the trade, then let Prism make the
+        # formula sheet for the customer to fill once.
+        from addons.inquiry import spec_packs
+        pack_row = QHBoxLayout()
+        pack_row.setContentsMargins(0, 0, 0, 0)
+        pack_row.addWidget(QLabel(i18n.t("What you make:")))
+        self.pack_box = QComboBox()
+        self.pack_box.addItem(i18n.t("Anything — I give the weight myself"), "")
+        for key, pack in spec_packs.PACKS.items():
+            self.pack_box.addItem(i18n.t(pack.name), key)
+        chosen = self.pack_box.findData(saved.get("spec_pack", ""))
+        self.pack_box.setCurrentIndex(max(chosen, 0))
+        pack_row.addWidget(self.pack_box)
+        self.make_sheet_btn = QPushButton(i18n.t("Make a formula sheet…"))
+        self.make_sheet_btn.clicked.connect(self._make_formula_sheet)
+        pack_row.addWidget(self.make_sheet_btn)
+        pack_row.addStretch(1)
+        cost_col.addLayout(pack_row)
+        self.pack_note = C.label(i18n.t(
+            "With a product chosen, Prism reads the sizes from the enquiry (for springs: wire, OD, ID, free length, coils, "
+            "material) and works out the weight itself. The formula sheet holds your costs and your rate per kg for each "
+            "material; fill it once and choose it above."), role="meta", wrap=True)
+        cost_col.addWidget(self.pack_note)
+        # Or keep pricing in their own Excel (own_sheet.py): Prism fills the
+        # sizes into the cells they show it and reads their price cell.
+        from addons.inquiry import own_sheet
+        self._own_sheet = own_sheet.of(saved)
+        own_row = QHBoxLayout()
+        own_row.setContentsMargins(0, 0, 0, 0)
+        self.own_sheet_btn = QPushButton(i18n.t("Use my own costing Excel…"))
+        self.own_sheet_btn.clicked.connect(self._choose_own_sheet)
+        own_row.addWidget(self.own_sheet_btn)
+        self.own_sheet_clear = QPushButton(i18n.t("Stop using it"))
+        self.own_sheet_clear.clicked.connect(self._clear_own_sheet)
+        own_row.addWidget(self.own_sheet_clear)
+        own_row.addStretch(1)
+        cost_col.addLayout(own_row)
+        self.own_sheet_note = C.label("", role="meta", wrap=True)
+        cost_col.addWidget(self.own_sheet_note)
+        self._show_own_sheet()
+        self.pack_box.currentIndexChanged.connect(self._pack_changed)
+        self._pack_changed()
         self.cost_disclosure = _Disclosure(
             "I don't have fixed prices — I work each price out",
             "", widget=cost_box, open_=bool(saved.get("cost_sheet")))
@@ -864,6 +914,66 @@ class InquirySetupDialog(PrismDialog):
 
         layout.addStretch(1)
         return page
+
+    def _pack_changed(self, *_a):
+        self.make_sheet_btn.setEnabled(bool(self.pack_box.currentData()))
+
+    def _own_sheet_dialog(self, mapping: dict, pack):
+        """The mapping window. Tests patch this."""
+        from addons.inquiry.own_sheet_dialog import OwnSheetDialog
+        dlg = OwnSheetDialog(mapping, pack, self)
+        return dlg.mapping if dlg.exec() == QDialog.Accepted else None
+
+    def _choose_own_sheet(self):
+        from addons.inquiry import spec_packs
+        if not self.pack_box.currentData():                     # the sizes come from a pack: springs unless one is chosen
+            self.pack_box.setCurrentIndex(max(self.pack_box.findData("springs"), 0))
+        pack = spec_packs.pack_named(self.pack_box.currentData() or "springs")
+        mapping = self._own_sheet_dialog(dict(self._own_sheet), pack)
+        if mapping:
+            self._own_sheet = mapping
+            self._show_own_sheet()
+
+    def _clear_own_sheet(self):
+        self._own_sheet = {}
+        self._show_own_sheet()
+
+    def _show_own_sheet(self):
+        from addons.inquiry import own_sheet
+        on = own_sheet.is_set(self._own_sheet)
+        self.own_sheet_clear.setVisible(on)
+        self.own_sheet_note.setText(i18n.t(
+            "Pricing in your own Excel: {file}, price from {cell}. Prism fills the sizes from each enquiry and reads the price; "
+            "your file is never changed.").replace("{file}", os.path.basename(self._own_sheet.get("path", ""))).replace(
+                "{cell}", self._own_sheet.get("price", "")) if on else i18n.t(
+            "Already price in your own Excel? Show Prism which cells take the sizes and which cell is the price, and keep "
+            "using your sheet as it is."))
+
+    def _ask_sheet_path(self, suggested: str) -> str:
+        """Where to save the formula sheet. Tests patch this."""
+        path, _ = QFileDialog.getSaveFileName(self, i18n.t("Save the formula sheet"), suggested,
+                                              i18n.t("Excel (*.xlsx)"))
+        return path
+
+    def _make_formula_sheet(self):
+        """Write the pack's formula sheet for the customer to fill, and choose it as the cost sheet."""
+        from addons.inquiry import spec_packs
+        pack = spec_packs.pack_named(self.pack_box.currentData() or "")
+        if pack is None:
+            return
+        folder = self.work_folder.value() or os.path.expanduser("~")
+        path = self._ask_sheet_path(os.path.join(folder, i18n.t("{name} formula sheet.xlsx").replace("{name}", pack.name)))
+        if not path:
+            return
+        try:
+            spec_packs.write_formula_sheet(path, pack)
+        except Exception as e:                                  # noqa: BLE001
+            QMessageBox.warning(self, i18n.t("Formula sheet"), str(e))
+            return
+        self.cost_file.edit.setText(path)
+        self.pack_note.setText(i18n.t(
+            "Made {path}. Open it in Excel, put in your own costs and rates per kg, save it — Prism reads it from here.").replace(
+                "{path}", path))
 
     # ── 3. terms that go on every quotation ───────────────────────────────
     def _terms_tab(self) -> QWidget:
@@ -1090,6 +1200,11 @@ class InquirySetupDialog(PrismDialog):
     def _save(self):
         self._commit_form()
         folder = self.work_folder.value()
+        problem = self.profile_form.problem()
+        if problem:
+            QMessageBox.information(self, i18n.t("Email inquiry automation"), i18n.t(problem))
+            self.tabs.setCurrentIndex(4)
+            return
 
         # Blank entries are scaffolding, not mistakes — somebody pressed "Add
         # another" and changed their mind. Dropped without comment.
@@ -1153,6 +1268,9 @@ class InquirySetupDialog(PrismDialog):
             "rate_list": self.rate_file.value(),
             "auto_quote": self.auto_quote.isChecked(),
             "cost_sheet": self.cost_file.value(),
+            "spec_pack": self.pack_box.currentData() or "",
+            "own_sheet": dict(self._own_sheet),
+            "profile": self.profile_form.value(),
             "company": self.company.text().strip(),
             "signature": self.signature.text().strip(),
             "terms": {"gst_percent": self.gst.value(),

@@ -163,7 +163,7 @@ class SetupKeepsWhatItIsGiven(unittest.TestCase):
 
     def test_it_builds_with_nothing_configured(self):
         dialog = InquirySetupDialog({})
-        self.assertEqual(dialog.tabs.count(), 4)
+        self.assertEqual(dialog.tabs.count(), 5)       # 5 · Quotation details (29-Nov-2026, docs/INQUIRY_SPEC_PACKS.md)
 
     def test_a_full_round_trip(self):
         dialog = InquirySetupDialog({})

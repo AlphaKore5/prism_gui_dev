@@ -1,4 +1,4 @@
-"""Find mobiles on the screen (4-Nov-2026) — the person panel's "Find their mobile…" and its Enrichment
+"""Find mobiles on the screen (4-Nov-2026) — the person panel's "Get mobile number…" and its Enrichment
 box, through the workbench, and what the panel and the sheet say a found mobile is.
 
 The engine (prospector/mobiles.py) and its worker are tested in test_prospector_mobiles.py. Here:
@@ -73,6 +73,12 @@ class FindMobilesOnTheScreen(_Workbench):
         patcher = mock.patch.object(self._WB.LeadsWorkbench, "_refresh_credits", lambda _self: None)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # A server that HAS the mobile lookup. Since the PR #18 review (25-Nov-2026) a lookup the server never named
+        # is not offered (gateway.NEWER_OPS), and the stand-in server here names none; an old server blocking
+        # Find mobiles is held in test_leads_review_money_guards.
+        ready = mock.patch.object(G, "ready", lambda op: True)
+        ready.start()
+        self.addCleanup(ready.stop)
         _FakeMobileWorker.made = []
         orig = self._WB.LeadsMobileWorker
         self._WB.LeadsMobileWorker = _FakeMobileWorker
@@ -150,7 +156,7 @@ class FindMobilesOnTheScreen(_Workbench):
         [(title, lines)] = said
         self.assertEqual(title, "Find mobiles")
         self.assertIn("3 people", lines[0])
-        self.assertIn("up to 30 credits", lines[0])             # 3 x the 10-credit default
+        self.assertIn("up to 12 credits", lines[0])             # 3 x the 4-credit default
         self.assertIn("only for a number found", lines[1])
         self.assertIn("three data sources", lines[1])               # not "Apollo": the server asks three, cheapest first
         self.assertIn("a minute or two", lines[1])
@@ -323,14 +329,14 @@ class ThePanelSaysWhatTheMobileIs(unittest.TestCase):
 
     def test_someone_who_can_be_looked_up_is_offered_it_and_it_is_asked_for(self):
         p = self.panel(lead())
-        [find] = self.buttons(p, "Find their mobile…")
+        [find] = self.buttons(p, "Get mobile number…")
         find.click()
         self.assertEqual(self.asked, [["mobile"]])
         self.assertTrue(p.enrich_boxes["mobile"].isEnabled())
 
     def test_someone_with_no_company_website_is_not_offered_a_lookup(self):
         p = self.panel(lead(domain=""))
-        self.assertFalse(self.buttons(p, "Find their mobile…"))
+        self.assertFalse(self.buttons(p, "Get mobile number…"))
         self.assertFalse(p.enrich_boxes["mobile"].isEnabled())
 
     def test_a_found_mobile_is_their_own_number_not_the_companys(self):
@@ -347,7 +353,7 @@ class ThePanelSaysWhatTheMobileIs(unittest.TestCase):
         l = lead()
         M.apply(l, MOBILE)
         p = self.panel(l)
-        self.assertFalse(self.buttons(p, "Find their mobile…"))
+        self.assertFalse(self.buttons(p, "Get mobile number…"))
         self.assertFalse(p.enrich_boxes["mobile"].isEnabled())
 
     def test_a_number_they_came_with_keeps_the_phone_field_and_the_mobile_is_still_shown(self):

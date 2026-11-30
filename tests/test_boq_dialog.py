@@ -98,7 +98,9 @@ def tearDownModule():
 
 
 def _dialog(mode: str = "boq") -> BoqDialog:
-    return BoqDialog(CFG, [], None, mode=mode)
+    # a copy each time: the window now remembers choices (the file format) in
+    # the settings it is given, which must not carry from one test to the next
+    return BoqDialog(dict(CFG), [], None, mode=mode)
 
 
 class _FakeSignal:
@@ -1343,13 +1345,27 @@ class TheLiveWorkbookInstructionIsScopedToXlsxAndAPrismAgent(unittest.TestCase):
     its own native xlsx export -- the owner's own comparison file was
     made exactly that way, no special prompting needed at all)."""
 
-    def test_xlsx_plus_a_prism_agent_asks_for_the_inputs_table_and_formulas(self):
+    def test_hvac_and_elv_still_ask_for_the_inputs_table_and_formulas(self):
+        for trade in ("HVAC", "ELV"):
+            d = _dialog()
+            d.industry_combo.setCurrentText(trade)
+            d.writer_combo.setCurrentText("Prism Agent Claude")
+            d.format_combo.setCurrentIndex(d.format_combo.findData("xlsx"))
+            line = d._format_request_line()
+            self.assertIn("INPUTS", line, trade)
+            self.assertIn("{frame_length_ft}", line, trade)
+
+    def test_a_general_job_asks_for_plain_numbers_because_prism_adds_the_formulas(self):
+        """30 Nov 2026: asked to write formulas itself, the writer left a
+        client's locker BOQ with "=L*1" in its weight cells and no totals.
+        addons/boq/live_formulas.py adds them to a General job instead."""
         d = _dialog()
         d.writer_combo.setCurrentText("Prism Agent Claude")
         d.format_combo.setCurrentIndex(d.format_combo.findData("xlsx"))
         line = d._format_request_line()
-        self.assertIn("INPUTS", line)
-        self.assertIn("{frame_length_ft}", line)
+        self.assertIn("WRITE FINISHED NUMBERS", line)
+        self.assertNotIn("LIVE WORKBOOK", line)
+        self.assertNotIn("{frame_length_ft}", line)
 
     def test_xlsx_plus_a_prism_agent_also_asks_for_finished_vs_cut_and_a_procurement_summary(self):
         """item 60 (4 Nov 2026): the owner compared a Prism BOQ against a

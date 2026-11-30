@@ -10,7 +10,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QSizePolicy, QVBoxLayout, QWidget
 
@@ -26,6 +26,9 @@ def call(owner, route: str, data: dict = None, *, done=None, failed=None):
     w = PlatformWorker(route, data)
     if done is not None:
         w.done.connect(done)
+    # A plan refusal (the server's plan_feature / plan_limit) also offers the way to the plan or add-on that has it —
+    # one prompt for every screen (plan_compare.offer_upgrade; the owner, 27-Nov-2026: plans "like aisensy").
+    w.failed.connect(lambda m, d, o=owner: _offer_upgrade(o, m, d))
     if failed is not None:
         w.failed.connect(failed)
     elif hasattr(owner, "say"):
@@ -37,6 +40,12 @@ def call(owner, route: str, data: dict = None, *, done=None, failed=None):
         finished.connect(lambda w=w: keep.remove(w) if w in keep else None)
     w.start()
     return w
+
+
+def _offer_upgrade(owner, message: str, detail) -> None:
+    if isinstance(detail, dict) and detail.get("reason") in ("plan_feature", "plan_limit"):
+        from addons.whatsapp import plan_compare
+        plan_compare.offer_upgrade(owner, message, detail)
 
 
 def note(text: str = "") -> "NoteLabel":
@@ -162,6 +171,79 @@ class CenterFlow(C.FlowLayout):
                 x += hint.width() + self._h
             y += tallest + self._v
         return (y - self._v if lines else y) - rect.y() + bottom
+
+
+class ElidedLabel(QLabel):
+    """One line of text that never makes its panel wider: it shortens itself with an ellipsis to the room it is given, and the tooltip
+    carries the whole text whenever it had to. Its minimum width is a few letters, so a long email or name cannot push a column out of
+    the window."""
+
+    def __init__(self, text: str = "", parent=None, mode=Qt.ElideRight):
+        super().__init__(parent)
+        self._full, self._mode, self._keep = "", mode, 0
+        policy = self.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Ignored)
+        self.setSizePolicy(policy)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:          # noqa: N802 (Qt name)
+        self._full = str(text or "")
+        self._fit()
+
+    def text(self) -> str:
+        return self._full
+
+    def keep_width(self, most: int = 150) -> None:
+        """Hold the text's whole width (up to `most` px) against a neighbour that wants the row: a caption beside its value."""
+        self._keep = most
+        self.setSizePolicy(QSizePolicy.Preferred, self.sizePolicy().verticalPolicy())
+
+    def minimumSizeHint(self) -> QSize:            # noqa: N802
+        wide = self.fontMetrics().horizontalAdvance("mmm")
+        if self._keep:
+            wide = min(self._keep, self.fontMetrics().horizontalAdvance(self._full) + 2)
+        return QSize(wide, super().minimumSizeHint().height())
+
+    def sizeHint(self) -> QSize:                   # noqa: N802
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 2, super().sizeHint().height())
+
+    def resizeEvent(self, event):                  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        width = max(0, self.width() - 2)
+        shown = self.fontMetrics().elidedText(self._full, self._mode, width) if width > 8 else self._full
+        QLabel.setText(self, shown)
+        self.setToolTip(self._full if shown != self._full else "")
+
+
+def elided(text: str, keep_width: bool = False, **label_args) -> ElidedLabel:
+    """An ElidedLabel dressed like C.label(text, **label_args), so a value on the type scale shortens instead of widening its column.
+    `keep_width`: a caption beside a value asks for the width its text needs and only gives it up, shortening, when the row has less."""
+    lab = ElidedLabel(text)
+    if keep_width:
+        lab.keep_width()
+    lab.setStyleSheet(C.label("", **label_args).styleSheet())
+    return lab
+
+
+class WrapRow(C.FlowLayout):
+    """A FlowLayout that asks for the whole row when there is room (so a box that holds it sizes to it) and steps onto more lines when
+    there is not, where the plain FlowLayout only ever asks for its widest single item."""
+
+    def sizeHint(self) -> QSize:                   # noqa: N802
+        wide, tall, shown = 0, 0, 0
+        for item in self._items:
+            widget = item.widget()
+            if widget is not None and not widget.isVisibleTo(widget.parentWidget()):
+                continue
+            hint = item.sizeHint()
+            wide += hint.width() + (self._h if shown else 0)
+            tall = max(tall, hint.height())
+            shown += 1
+        left, top, right, bottom = self.getContentsMargins()
+        return QSize(wide + left + right, tall + top + bottom)
 
 
 def centered_row(*widgets, h_space: int = theme.SPACE_1, v_space: int = theme.SPACE_1) -> QWidget:

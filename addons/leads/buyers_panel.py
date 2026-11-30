@@ -35,9 +35,10 @@ from widgets import controls as C
 from widgets import icons
 
 CHANNEL = {B.LIST: "Company list", B.TENDER: "Public tender", B.HIRING: "Hiring", B.NEWS: "Company news", B.FUNDING: "Funding",
-           B.ASKING: "Asked online"}
+           B.ASKING: "Asked online", B.PROJECTS: "Posted a project", B.SWITCHERS: "Unhappy with a competitor"}
 KIND = {B.DECLARED: "They asked or invited bids", B.INFERRED: "Likely fit, from what they did"}
 TABS = (("buyer", "Buyer"), ("page", "The page"), ("fields", "All fields"))
+TWO_COLUMNS_MIN = 900  # the card's info boxes sit beside its tabs only from this width (expanded); above them below it
 
 
 def _day(iso: str, short: bool = False) -> str:
@@ -72,6 +73,8 @@ class BuyerPanel(QWidget):
     acceptRequested = Signal(object)            # the Hit
     notFitRequested = Signal(object, str)       # the Hit, and why (one of buyers_learn.REASONS' labels, or "")
     openRequested = Signal(str)
+    replyRequested = Signal(object)             # the Hit: write the reply the owner will send
+    emailRequested = Signal(object)             # the Hit: write an e-mail to the organisation's own address
     expandToggled = Signal(bool)
 
     def __init__(self, parent=None):
@@ -162,6 +165,10 @@ class BuyerPanel(QWidget):
         self._copy_btn = C.icon_button("copy", i18n.t("Copy the link to the page"), on_click=self._copy)
         acts.addWidget(self._copy_btn)
         acts.addStretch(1)
+        self.email_btn = C.button(i18n.t("Write an e-mail"), icon_name="mail", on_click=self._email)
+        acts.addWidget(self.email_btn)
+        self.reply_btn = C.button(i18n.t("Write a reply"), icon_name="pencil", on_click=self._reply)
+        acts.addWidget(self.reply_btn)
         self.notfit_btn = C.button(i18n.t("Not a fit"))
         # One tap says why, and what the owner says is what the next hunt learns from.
         why_menu = QMenu(self.notfit_btn)
@@ -238,7 +245,9 @@ class BuyerPanel(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._lay_out(self.width() >= _WIDE)
+        # Two columns only when the card is wide (expanded): beside the list, at its docked 700px, a fixed side
+        # column left the evidence squeezed into ~380px (28-Nov-2026), so the boxes sit above the tabs instead.
+        self._lay_out(self.width() >= TWO_COLUMNS_MIN)
 
     def _toggle_expand(self) -> None:
         self._expanded = not self._expanded
@@ -302,7 +311,8 @@ class BuyerPanel(QWidget):
             col.addWidget(self.open_link)
         words = i18n.t("Found by searching " + {B.LIST: "company profiles", B.TENDER: "public tenders", B.HIRING: "job posts",
                                                   B.NEWS: "company news", B.FUNDING: "funding news",
-                                                  B.ASKING: "online posts"}[h.channel])
+                                                  B.ASKING: "online posts", B.PROJECTS: "projects posted on Freelancer.com",
+                                                  B.SWITCHERS: "bad reviews of a competitor's app"}[h.channel])
         col.addWidget(_label(words, "pMuted"))
         lay.addWidget(box)
 
@@ -355,6 +365,7 @@ class BuyerPanel(QWidget):
         rows = [(i18n.t("Organisation"), h.who), (i18n.t("Title"), h.title), (i18n.t("Channel"), i18n.t(CHANNEL[h.channel])),
                 (i18n.t("Kind"), i18n.t(KIND[h.kind])), (i18n.t("Source"), h.source), (i18n.t("Address"), h.url),
                 (i18n.t("Published"), h.published), (i18n.t("Bid closes"), h.closes), (i18n.t("Status"), h.status),
+                (i18n.t("Budget"), h.budget), (i18n.t("Replies or bids"), str(h.replies) if h.replies >= 0 else ""),
                 (i18n.t("Fit"), str(h.fit)), (i18n.t("Intent"), str(h.intent)), (i18n.t("Score"), str(h.score)),
                 (i18n.t("Read by"), h.scored_by), (i18n.t("Decision"), h.decision), (i18n.t("Reason"), h.reason)]
         r = 0
@@ -381,6 +392,14 @@ class BuyerPanel(QWidget):
     def _open(self) -> None:
         if self.hit is not None:
             self.openRequested.emit(self.hit.url)
+
+    def _reply(self) -> None:
+        if self.hit is not None:
+            self.replyRequested.emit(self.hit)
+
+    def _email(self) -> None:
+        if self.hit is not None:
+            self.emailRequested.emit(self.hit)
 
     def _copy(self) -> None:
         """Put the page's address on the clipboard. Tests patch this."""

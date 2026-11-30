@@ -10,9 +10,10 @@ whether this is live, demo data, or unreachable.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QPushButton, QStackedWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QPushButton, QScrollArea, QSizePolicy,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 import i18n
 import theme
@@ -20,6 +21,9 @@ from addons.whatsapp import demo
 from widgets import controls as C
 
 _INBOX, _CONTACTS, _TEMPLATES, _CAMPAIGNS, _AUTOMATIONS, _ADS, _SHOP, _FORMS, _ANALYTICS, _SETTINGS = range(10)
+# The plan feature a whole tab is about. A tab the plan does not include shows a lock and says which plan has it
+# (the owner, 27-Nov-2026: plans "like aisensy"); it still opens, and anything locked in it offers the upgrade.
+_TAB_FEATURE = {_CAMPAIGNS: "broadcast", _SHOP: "commerce", _FORMS: "forms"}
 
 
 def _tab_names() -> tuple:
@@ -30,8 +34,91 @@ def _tab_names() -> tuple:
             i18n.t("Ads"), i18n.t("Shop"), i18n.t("Forms"), i18n.t("Analytics"), i18n.t("Settings"))
 
 
+class _TabScroll(QScrollArea):
+    """The tabs, in a row that scrolls sideways when the window is too narrow for all ten (wheel, trackpad or the arrows beside it),
+    rather than a strip that sets the window's minimum width."""
+
+    overflowChanged = Signal(bool)
+
+    def __init__(self, host: QWidget, parent=None):
+        super().__init__(parent)
+        self.setWidget(host)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setStyleSheet("QScrollArea { background: transparent; }")
+        self.viewport().setAutoFillBackground(False)
+        host.setAutoFillBackground(False)
+        self._over = False
+
+    def sizeHint(self) -> QSize:                    # noqa: N802
+        return QSize(self.widget().sizeHint().width(), self.widget().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:             # noqa: N802
+        return QSize(120, self.widget().sizeHint().height())
+
+    def wheelEvent(self, event):                    # noqa: N802
+        bar = self.horizontalScrollBar()
+        step = event.angleDelta().x() or event.angleDelta().y()
+        bar.setValue(bar.value() - step)
+        event.accept()
+
+    def scroll_by(self, direction: int):
+        bar = self.horizontalScrollBar()
+        bar.setValue(bar.value() + direction * max(80, self.viewport().width() // 2))
+
+    def resizeEvent(self, event):                   # noqa: N802
+        super().resizeEvent(event)
+        over = self.widget().minimumSizeHint().width() > self.viewport().width()
+        if over != self._over:
+            self._over = over
+            self.overflowChanged.emit(over)
+
+
+class _ConnPill(C.Pill):
+    """The connection status. Where its words are wide (a larger system font) and the window narrow, it shortens them with an
+    ellipsis and keeps them whole in the tooltip, rather than setting the window's minimum width."""
+
+    NARROWEST = 120
+
+    def __init__(self, parent=None):
+        self._full = ""
+        super().__init__("", "quiet", parent)
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+
+    def setText(self, text: str) -> None:          # noqa: N802
+        self._full = str(text or "")
+        self.setToolTip("")
+        super().setText(self._full)
+        self.updateGeometry()
+
+    def text(self) -> str:
+        return self._full
+
+    def _whole_width(self) -> int:
+        fm = self.fontMetrics()
+        return super().sizeHint().width() + fm.horizontalAdvance(self._full) - fm.horizontalAdvance(super().text())
+
+    def sizeHint(self) -> QSize:                   # noqa: N802
+        return QSize(self._whole_width(), super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:            # noqa: N802
+        return QSize(min(self.NARROWEST, self._whole_width()), super().minimumSizeHint().height())
+
+    def resizeEvent(self, event):                  # noqa: N802
+        super().resizeEvent(event)
+        fm = self.fontMetrics()
+        padding = super().sizeHint().width() - fm.horizontalAdvance(super().text())
+        shown = fm.elidedText(self._full, Qt.ElideRight, max(0, self.width() - padding))
+        if shown != super().text():
+            super().setText(shown)
+        self.setToolTip(self._full if shown != self._full else "")
+
+
 class WhatsAppWorkbench(QWidget):
     unreadChanged = Signal(int)
+    planChanged = Signal(object)            # the plan reply (usage/plan), each time it is read
 
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
@@ -48,11 +135,46 @@ class WhatsAppWorkbench(QWidget):
         self._stack.setStyleSheet("QStackedWidget { background: transparent; }")
         for _ in range(len(_tab_names())):
             self._stack.addWidget(QWidget())        # placeholders, replaced on first open
+        # What a tab the plan does not include shows instead of its page (plan_compare.LockedTab).
+        from addons.whatsapp.plan_compare import LockedTab
+        self._locked_page = LockedTab()
+        self._stack.addWidget(self._locked_page)
+        self._locked_tabs: list = []
+        self._plan_reply: dict = {}
         root.addWidget(self._stack, 1)
         self._signing_in = False
         from addons.whatsapp import sso_state
         sso_state.NOTIFY.required.connect(self._on_sign_in_required)  # the workspace asks everyone to sign in with the company account
         self._select(_INBOX)
+        from addons.whatsapp import ui
+        ui.call(self, "usage/plan", {}, done=self._apply_plan, failed=lambda _m, _d: None)
+
+    def _apply_plan(self, reply: dict) -> None:
+        """Lock the tabs this plan does not include: a lock icon, and a tooltip naming the plan that has it."""
+        from addons.whatsapp.plan_compare import lowest_plan_label
+        from widgets import icons
+        have = set((reply or {}).get("features") or [])
+        cat = (reply or {}).get("catalogue") or {}
+        self._plan_reply = dict(reply or {})
+        self.planChanged.emit(self._plan_reply)
+        was_locked = self._current in self._locked_tabs
+        self._locked_tabs = []
+        for idx, feature in _TAB_FEATURE.items():
+            b = self._tab_buttons[idx]
+            if feature in have:
+                b.setIcon(QIcon())
+                b.setToolTip("")
+                continue
+            self._locked_tabs.append(idx)
+            b.setIcon(icons.icon("lock", 13, theme.NEUTRAL[500]))
+            where = lowest_plan_label(feature, cat)
+            b.setToolTip(i18n.t("Part of {p} — your plan does not include it.").format(p=where) if where
+                         else i18n.t("Not part of your plan."))
+        if self._current >= 0 and (was_locked or self._current in self._locked_tabs):
+            self._select(self._current)             # the tab on screen just became locked, or unlocked
+
+    def plan_reply(self) -> dict:
+        return dict(self._plan_reply)
 
     def _sign_in_dialog(self):
         from addons.whatsapp.settings_sso import SignInDialog
@@ -84,17 +206,29 @@ class WhatsAppWorkbench(QWidget):
             f" border-bottom: 1px solid {theme.HAIRLINE}; }}")
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(theme.SPACE_4, 0, theme.SPACE_4, 0)
-        lay.setSpacing(theme.SPACE_5)
+        lay.setSpacing(theme.SPACE_2)
         self._tab_buttons: list[QPushButton] = []
+        host = QWidget()
+        tabs = QHBoxLayout(host)
+        tabs.setContentsMargins(0, 0, 0, 0)
+        tabs.setSpacing(theme.SPACE_5)
         for i, name in enumerate(_tab_names()):
             b = QPushButton(name)
             b.setCursor(Qt.PointingHandCursor)
             b.setFlat(True)
             b.clicked.connect(lambda _=False, k=i: self._select(k))
             self._tab_buttons.append(b)
-            lay.addWidget(b)
-        lay.addStretch(1)
-        self.conn = C.Pill("", "quiet")
+            tabs.addWidget(b)
+        self._tab_scroll = _TabScroll(host)
+        self._tab_left = C.icon_button("chevron-left", i18n.t("Show earlier tabs"), on_click=lambda: self._tab_scroll.scroll_by(-1))
+        self._tab_right = C.icon_button("chevron-right", i18n.t("Show more tabs"), on_click=lambda: self._tab_scroll.scroll_by(1))
+        for arrow in (self._tab_left, self._tab_right):
+            arrow.hide()
+        self._tab_scroll.overflowChanged.connect(lambda over: (self._tab_left.setVisible(over), self._tab_right.setVisible(over)))
+        lay.addWidget(self._tab_left)
+        lay.addWidget(self._tab_scroll, 1)
+        lay.addWidget(self._tab_right)
+        self.conn = _ConnPill()
         lay.addWidget(self.conn)
         self._set_connection("checking")
         return bar
@@ -182,10 +316,15 @@ class WhatsAppWorkbench(QWidget):
         if prev is not None and hasattr(prev, "deactivate"):
             prev.deactivate()                  # a page that refreshes itself stops when it is left
         self._current = index
-        page = self._page(index)
-        self._stack.setCurrentIndex(index)
         for k, b in enumerate(self._tab_buttons):
             self._style_tab(b, k == index)
+        self._tab_scroll.ensureWidgetVisible(self._tab_buttons[index], 24, 0)
+        if index in self._locked_tabs:              # not on this plan: say so, and the way there, instead of the page
+            self._locked_page.show_for(_tab_names()[index], _TAB_FEATURE[index], self._plan_reply)
+            self._stack.setCurrentWidget(self._locked_page)
+            return
+        page = self._page(index)
+        self._stack.setCurrentIndex(index)
         page.activate()
 
     def _use_template(self, name: str):

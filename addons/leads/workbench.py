@@ -48,13 +48,14 @@ from widgets import controls as C
 from prospector import gateway
 from prospector.filters import MAX_FACET_VALUES, SearchSpec
 from addons.leads import pool as P
+from addons.leads.month_usage import usage_line
 from addons.leads import saved_searches
 from addons.leads.filter_panel import (
     HELP_KEYS as _FILTER_HELP_KEYS, FilterPanel, reveal_in_scroll, static_suggest,
 )
 from addons.leads.credits_page import CreditPopover, CreditUsageDialog, UpgradeDialog
 from addons.leads.workers import (CreditsCallWorker, CreditsWorker, LeadsEmailWorker,
-                                  LeadsExportWorker, LeadsMobileWorker, LeadsPhoneWorker,
+                                  LeadsExportWorker, LeadsMobileWorker, LeadsPhoneWorker, LeadsRevealWorker,
                                   LeadsQualifyWorker,
                                   LeadsSendWorker, LeadsSessionLoadWorker,
                                   LeadsVerifyWorker, SourceWorker, outside_filters)
@@ -499,6 +500,10 @@ class LeadsWorkbench(QWidget):
         self._credits_worker = None
         self._credit_status = dict(status or {})
         self._credits_error = ""
+        # Apollo on the pool is offered only once the server has said it has it (gateway.NEWER_OPS), so the start
+        # is decided again now that it has spoken — unless the owner already picked a source themself.
+        if self._pooled() and not getattr(self, "_source_picked", False):
+            self._set_source(self._default_source())
         self._sync_credits()
         self._refresh_prepare()             # the cost under Find new people uses the price list
 
@@ -529,7 +534,13 @@ class LeadsWorkbench(QWidget):
                        i18n.t("You're out of credits — click to ask for more."))
         tip.append(i18n.t("Every paid lookup is charged to your credits. Click to see "
                           "how many are left, what they were spent on, and how to get more."))
+        line = usage_line(gateway.month())
+        if line:
+            tip.append(line)
         self._credits_btn.setToolTip("\n".join(tip))
+        cockpit = getattr(getattr(self, "_cockpit", None), "leads", None)
+        if cockpit is not None:
+            cockpit.set_mobile_gate(gateway.mobiles_left(), gateway.mobiles_why_not())
 
     def _show_credits(self) -> None:
         """The pill's click: Apollo's small "Team credit usage" card — how much is
@@ -542,6 +553,7 @@ class LeadsWorkbench(QWidget):
             pop.card.usageRequested.connect(self._open_credit_usage)
             pop.card.upgradeRequested.connect(self._open_upgrade)
         pop.card.set_loading()
+        pop.card.month.set_month(gateway.month())
         worker = CreditsCallWorker("usage")
         worker.done.connect(pop.show_usage)
         worker.failed.connect(pop.show_error)
@@ -554,6 +566,7 @@ class LeadsWorkbench(QWidget):
         dlg = self._credit_dlg = CreditUsageDialog(self._credit_status.get("rates") or {}, self)
         dlg.setAttribute(Qt.WA_DeleteOnClose, True)
         dlg.upgradeRequested.connect(self._open_upgrade)
+        dlg.month.set_month(gateway.month())
         dlg.destroyed.connect(lambda *_: setattr(self, "_credit_dlg", None))
         dlg.open()
 
@@ -577,6 +590,9 @@ class LeadsWorkbench(QWidget):
         if not gateway.ready(op):
             return i18n.t("That lookup isn't switched on yet — contact Alphakore "
                           "and we'll turn it on. You haven't been charged.")
+        why_not = gateway.limit_why_not(op)
+        if why_not:                         # this month's promise is used up: said before asking anything
+            return i18n.t(why_not)
         balance = self._balance()
         if balance is not None and balance <= 0:
             return i18n.t("You have no credits left. Ask Alphakore to top up and "
@@ -607,6 +623,8 @@ class LeadsWorkbench(QWidget):
             parts.append(i18n.t("{c} used").format(c=self._cr(used)))
         if gateway.exhausted():
             parts.append(i18n.t("stopped: out of credits — ask Alphakore to top up"))
+        if gateway.limited():
+            parts.append(i18n.t(gateway.limited()))     # the server's sentence, with the reset date
         return ("   ·   " + "   ·   ".join(parts)) if parts else ""
 
     # ── what a search runs with: the filters, Find new people, Search settings ─
@@ -687,7 +705,7 @@ class LeadsWorkbench(QWidget):
         for b, name in ((self._src_apollo, "apollo"), (self._src_exa, "exa")):
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, s=name: self._set_source(s))
+            b.clicked.connect(lambda _=False, s=name: self._pick_source(s))
             src.layout().addWidget(b, 1)
         # The rows are kept, not just their controls: the walkthrough points at
         # a whole setting — its name and its control — the way it is read.
@@ -841,14 +859,20 @@ class LeadsWorkbench(QWidget):
     # nothing is charged per person, Apollo charges about a credit for each one
     # it reveals — so the same spin box is a budget under one and a ceiling
     # under the other, and has to say which.
-    _TARGET_LABEL = {"apollo": "Reveal up to", "exa": "Source up to"}
+    _TARGET_LABEL = {"apollo": "Show up to", "exa": "Source up to"}
     _TARGET_TIP = {
-        "apollo": "Searching Apollo is free; revealing a person's name and "
-                  "e-mail costs a little each — and a run stops at this many, "
-                  "even when your filters leave it short.",
+        "apollo": "How many people an Apollo search shows. Searching is free: "
+                  "it shows first names and titles, and Find e-mails gets the "
+                  "e-mail and full name of the people you pick.",
         "exa": "How many people to find before qualifying. Everyone outside "
                "your filters is left out and does not count.",
     }
+
+    def _pick_source(self, source: str) -> None:
+        """The owner chose a source with the switch: from now on the screen keeps it, instead of moving to the
+        default when the server's status arrives."""
+        self._source_picked = True
+        self._set_source(source)
 
     def _set_source(self, source: str):
         """Which database a Find-people run asks. Either can be picked with or
@@ -882,9 +906,9 @@ class LeadsWorkbench(QWidget):
             reveal = gateway.rate("apollo_reveal", 2)
             if apollo:
                 out["source"] = " ".join((
-                    i18n.t("Searching Apollo is free. Each person revealed costs {p}.").format(p=self._cr(reveal)),
+                    i18n.t("Searching Apollo is free. Find e-mails gets a person's e-mail and full name for "
+                           "{p}, only for the people you pick.").format(p=self._cr(reveal)),
                     i18n.t("If Apollo finds nobody, Exa takes over.")))
-                out["target"] = i18n.t("Up to {c}.").format(c=self._cr(reveal * n))
             else:
                 out["source"] = i18n.t("Each Exa search costs {p}. A search that finds nobody is not charged.").format(
                     p=self._cr(gateway.rate("people_search", 3)))
@@ -895,29 +919,29 @@ class LeadsWorkbench(QWidget):
             out["verify"] = i18n.t("Hot and warm leads. {c} for each address found.").format(
                 c=self._cr(gateway.rate("email_find", 2)))
             out["mobiles"] = i18n.t("Find mobiles: up to {n} people a press, {c} for each number found.").format(
-                n=mobiles.LIMIT, c=self._cr(gateway.rate("phone_mobile", 10)))
+                n=mobiles.LIMIT, c=self._cr(gateway.rate("phone_mobile", 4)))
             return out
         monid = _monid_ready(self.cfg)
         backup = bool(self._key("exa_api_key"))
         if apollo and self._apollo_via_monid():
-            parts = [i18n.t("Searching Apollo is free. Each person revealed is about ₹{p} from your Monid wallet.").format(
-                p=f"{_REVEAL_RS:g}")]
+            parts = [i18n.t("Searching Apollo is free. Find e-mails gets a person's e-mail and full name for "
+                            "about ₹{p} from your Monid wallet, only for the people you pick.").format(
+                                p=f"{_REVEAL_RS:g}")]
             if backup:
                 parts.append(i18n.t("If Apollo finds nobody, Exa takes over."))
             out["source"] = " ".join(parts)
-            out["target"] = i18n.t("Up to about ₹{c}.").format(c=f"{n * _REVEAL_RS:g}")
         elif apollo:
-            parts = [i18n.t("Searching Apollo is free. Revealing a person uses about one Apollo credit.")]
+            parts = [i18n.t("Searching Apollo is free. Find e-mails gets a person's e-mail and full name for "
+                            "about one Apollo credit, only for the people you pick.")]
             if backup:
                 parts.append(i18n.t("If Apollo finds nobody, Exa takes over."))
             out["source"] = " ".join(parts)
-            out["target"] = i18n.t("Up to {n} Apollo credits.").format(n=n)
         else:
             out["source"] = i18n.t("Each Exa search uses your Exa balance.")
         if monid:
-            if not self._key("hunter_api_key"):
+            if not self._key("apollo_api_key"):
                 out["verify"] = i18n.t("Hot and warm leads — about ₹{c} for each address found, from your Monid "
-                                       "wallet (Hunter).").format(c=f"{0.0245 * usd:.1f}")
+                                       "wallet (Apollo).").format(c=f"{_REVEAL_RS:g}")
             out["mobiles"] = i18n.t("Find mobiles: up to {n} people a press, about ₹{c} for each number found, from "
                                     "your Monid wallet.").format(n=mobiles.LIMIT, c=round(W.TYPICAL_PER_NUMBER * usd))
         return out
@@ -931,9 +955,9 @@ class LeadsWorkbench(QWidget):
                            (self._verify_meta, "verify"), (self._mobiles_meta, "mobiles")):
             label.setText(hints[key])
             label.setVisible(bool(hints[key]))
-        # With a Monid wallet and no Hunter key the addresses are found through Monid: it finds, it does not
+        # With a Monid wallet and no Apollo key the addresses are found through Monid: it finds, it does not
         # just verify. Everyone else keeps the name they know.
-        if not self._pooled() and _monid_ready(self.cfg) and not self._key("hunter_api_key"):
+        if not self._pooled() and _monid_ready(self.cfg) and not self._key("apollo_api_key"):
             self._verify_row.name.setText(i18n.t("Find e-mails"))
 
     def _default_source(self) -> str:
@@ -1120,10 +1144,10 @@ class LeadsWorkbench(QWidget):
         if self._pooled():
             text = self._pool_search_meta(spec, _companies)
         elif self._source == "apollo" and self._apollo_via_monid():
-            text = i18n.t("Searches Apollo, free — about ₹{p} from your Monid wallet for each person "
-                          "revealed").format(p=f"{_REVEAL_RS:g}")
+            text = i18n.t("Searches Apollo, free — then about ₹{p} from your Monid wallet for each e-mail "
+                          "you find").format(p=f"{_REVEAL_RS:g}")
         elif self._source == "apollo":
-            text = i18n.t("Searches Apollo — about a credit per person revealed")
+            text = i18n.t("Searches Apollo, free — then about one Apollo credit for each e-mail you find")
         else:
             n, more = self._searches(spec, _companies)
             if not n:
@@ -1147,8 +1171,11 @@ class LeadsWorkbench(QWidget):
         this is a ceiling, and the words say "up to"."""
         if self._source == "apollo":
             price = gateway.rate("apollo_reveal", 2)
-            return i18n.t("Searches Apollo, free — {p} for each person revealed, up to {c}").format(
-                p=self._cr(price), c=self._cr(price * self._target.value()))
+            text = i18n.t("Searches Apollo, free — then {p} for each e-mail you find").format(p=self._cr(price))
+            backup = self._exa_backup_cost(spec, companies)
+            if backup:
+                text += i18n.t("; if Apollo finds nobody, Exa searches up to {c}").format(c=self._cr(backup))
+            return text
         n, more = self._searches(spec, companies)
         if not n:
             return i18n.t("Searches for new people")
@@ -1247,6 +1274,7 @@ class LeadsWorkbench(QWidget):
         self._cockpit.verifyRequested.connect(self._verify_selected)
         self._cockpit.emailsRequested.connect(self._find_emails)
         self._cockpit.phonesRequested.connect(self._find_phones)
+        self._cockpit.mobilesRequested.connect(self._find_mobiles)
         self._cockpit.saveListRequested.connect(self._save_list)
         self._cockpit.exportRequested.connect(self._export_selected)
         self._cockpit.sequenceRequested.connect(self._add_to_sequence)
@@ -1983,7 +2011,7 @@ class LeadsWorkbench(QWidget):
             self._status.setText(i18n.t(
                 "Wait for the job that is running to finish, then try again."))
             return
-        self._enrich_queue = [(dos, f) for f in ("email", "phone", "mobile", "company", "qualify")
+        self._enrich_queue = [(dos, f) for f in ("reveal", "email", "phone", "mobile", "company", "qualify")
                               if f in (fields or ())]
         self._next_enrichment()
 
@@ -1992,7 +2020,9 @@ class LeadsWorkbench(QWidget):
         or nothing to do) hands on to the next at once."""
         while self._enrich_queue and not self._jobs:
             dos, what = self._enrich_queue.pop(0)
-            if what == "email":
+            if what == "reveal":
+                self._reveal_selected([dos])
+            elif what == "email":
                 self._find_emails([dos])
             elif what == "phone":
                 self._find_phones([dos])
@@ -2318,10 +2348,11 @@ class LeadsWorkbench(QWidget):
                 w = csv.writer(f)
                 w.writerow(["company", "website", "location", "industry", "employees",
                             "stage"])
+                from prospector.exports import safe_cell
                 for c in companies:
-                    w.writerow([c.get("name", ""), c.get("website", ""),
-                                c.get("location", ""), c.get("industry", ""),
-                                c.get("headcount", ""), c.get("stage", "")])
+                    w.writerow([safe_cell(v) for v in (
+                        c.get("name", ""), c.get("website", ""), c.get("location", ""),
+                        c.get("industry", ""), c.get("headcount", ""), c.get("stage", ""))])
         except OSError as e:
             self._status.setText(i18n.t("Couldn't write the list {path}: {err}")
                                  .format(path=path, err=e))
@@ -2458,13 +2489,18 @@ class LeadsWorkbench(QWidget):
         if self._pooled():
             return self._confirm_pool_search(spec, companies, note)
         if self._source == "apollo" and self._apollo_via_monid():
-            n = self._target.value()
-            cost = i18n.t("It searches Apollo, which is free, and reveals each person's name and e-mail "
-                          "from your Monid wallet — about ₹{p} each, for up to {n} people — up to "
-                          "₹{c}.").format(p=f"{_REVEAL_RS:g}", n=n, c=f"{n * _REVEAL_RS:g}")
+            cost = i18n.t("It searches Apollo, which is free, and shows up to {n} people by first name and "
+                          "title. Find e-mails then gets the e-mail and full name of the people you pick — about "
+                          "₹{p} each from your Monid wallet.").format(n=self._target.value(), p=f"{_REVEAL_RS:g}")
         elif self._source == "apollo":
-            cost = i18n.t("It searches Apollo — about one Apollo credit for each "
-                          "person revealed, up to {n}.").format(n=self._target.value())
+            cost = i18n.t("It searches Apollo, which is free, and shows up to {n} people by first name and "
+                          "title. Find e-mails then gets the e-mail and full name of the people you pick — "
+                          "about one Apollo credit each.").format(n=self._target.value())
+            if _monid_ready(self.cfg):
+                # The run asks Monid instead when Apollo refuses this key (workers.SourceWorker), so that spend is
+                # named here too.
+                cost += " " + i18n.t("If Apollo refuses your key, your Monid wallet is used instead — about ₹{p} "
+                                     "for each person revealed.").format(p=f"{_REVEAL_RS:g}")
         else:
             n, more = self._searches(spec, companies)
             if companies and n == 1:
@@ -2502,7 +2538,7 @@ class LeadsWorkbench(QWidget):
         so the figure is the most it can be — and it is exact about how many
         searches there are (source.planned_searches), not a guess."""
         if self._source == "apollo":
-            return self._confirm_pool_apollo(companies, note)
+            return self._confirm_pool_apollo(companies, note, spec)
         n, more = self._searches(spec, companies)
         price = gateway.rate("people_search", 3)
         if companies and n == 1:
@@ -2536,22 +2572,31 @@ class LeadsWorkbench(QWidget):
                                 "when your credits run out."))
         return self._confirm_pool(i18n.t("Find new people"), lines)
 
-    def _confirm_pool_apollo(self, companies, note: str) -> bool:
+    def _exa_backup_cost(self, spec, companies) -> int:
+        """The most the Exa backup can cost, in credits, when an Apollo run on the pool finds nobody: every Exa
+        search it would run, at the server's price — 0 when the server cannot search Exa. The owner, 25-Nov-2026:
+        Exa stays Apollo's backup on credits, and its cost is said before the run, not discovered after it."""
+        if not gateway.ready("people"):
+            return 0
+        n, more = self._searches(spec, companies)
+        return (n + (more or 0)) * gateway.rate("people_search", 3)
+
+    def _confirm_pool_apollo(self, companies, note: str, spec=None) -> bool:
         """The credits version of the Apollo question: searching is free, each person revealed costs
         what the server's price list says, and a person Apollo does not find is not charged — so the
         figure is the most it can be."""
         price = gateway.rate("apollo_reveal", 2)
         n = self._target.value()
-        lines = [i18n.t("It searches Apollo, which is free, and reveals each person's name and e-mail "
-                        "— {p} each, for up to {n} people — up to {c}.").format(
-                            p=self._cr(price), n=n, c=self._cr(price * n)),
-                 i18n.t("A person Apollo does not find is not charged.")]
+        lines = [i18n.t("It searches Apollo, which is free, and shows up to {n} people by first name and "
+                        "title. Nothing is charged for the search.").format(n=n),
+                 i18n.t("Find e-mails then gets the e-mail and full name of the people you pick — {p} each, "
+                        "only for the people Apollo finds.").format(p=self._cr(price))]
+        backup = self._exa_backup_cost(spec if spec is not None else self._filters.spec(), companies)
+        if backup:
+            lines.append(i18n.t("If Apollo finds nobody, Exa searches instead — up to {c}. An Exa search "
+                                "that finds nobody is not charged.").format(c=self._cr(backup)))
         if companies:
             lines.append(i18n.t("It looks at {what}.").format(what=note))
-        balance = self._balance()
-        if balance is not None and n * price > balance:
-            lines.append(i18n.t("That is more than you have — the search stops "
-                                "when your credits run out."))
         return self._confirm_pool(i18n.t("Find new people"), lines)
 
     def _save_keys(self) -> None:
@@ -2768,7 +2813,14 @@ class LeadsWorkbench(QWidget):
         rows the owner picked (or on a sheet they exported and brought back)."""
         if not dossiers or self._jobs:
             return
-        from addons.leads.cockpit import needs_email
+        from addons.leads.cockpit import needs_email, needs_reveal
+        # An Apollo preview row's e-mail comes WITH its reveal (full name and e-mail, one charge): those go to
+        # the reveal, and whoever else was ticked is found once it is done (the owner, 25-Nov-2026).
+        previews = [d for d in dossiers if needs_reveal(d)]
+        if previews:
+            self._after_reveal = [d for d in dossiers if not needs_reveal(d)]
+            self._reveal_selected(previews)
+            return
         # A confirmed address has nothing left to find; asking again only
         # spends credits on an answer we already have.
         leads = [d.lead for d in dossiers if needs_email(d)]
@@ -2814,17 +2866,17 @@ class LeadsWorkbench(QWidget):
             return True
         if self._pooled():
             return self._confirm_pool_emails(n)
-        # Named in the order verify._FINDERS asks them.
-        hunter = self._key("hunter_api_key") or _monid_ready(self.cfg)      # a Monid key buys Hunter too
-        apollo = self._key("apollo_api_key") and not self.cfg.get("apollo_api_blocked")
-        who = (i18n.t("Hunter, then Apollo") if hunter and apollo
-               else i18n.t("Hunter") if hunter else i18n.t("Apollo"))
+        # Apollo is the finder (verify._FINDERS; the owner, 25-Nov-2026: "no room for hunter now").
+        if self._apollo_via_monid():
+            cost = i18n.t("about ₹{p} from your Monid wallet for each person Apollo knows").format(
+                p=f"{_REVEAL_RS:g}")
+        else:
+            cost = i18n.t("about one Apollo credit for each person Apollo knows")
         answer = QMessageBox.question(
             self, i18n.t("Find e-mails"),
-            i18n.t("Find and check e-mails for {n} leads? Prism asks {who} for "
-                   "each person's real address and checks what comes back with "
-                   "the free verifiers. A credit is used only when a finder "
-                   "knows the person. Nothing is guessed.").format(n=n, who=who))
+            i18n.t("Find and check e-mails for {n} leads? Prism asks Apollo for each "
+                   "person's real address — {cost} — and checks what comes back "
+                   "with the free verifiers. Nothing is guessed.").format(n=n, cost=cost))
         return answer == QMessageBox.StandardButton.Yes
 
     def _confirm_pool_emails(self, n: int) -> bool:
@@ -2977,6 +3029,81 @@ class LeadsWorkbench(QWidget):
                                                 or getattr(self._res, "all_leads", None)):
             self._start_export(self._autosave_dir(), announce=False)
 
+    def _reveal_selected(self, dossiers):
+        """Reveal: Apollo's full name and e-mail for the ticked preview rows, and only them (the owner, 25-Nov-2026:
+        "do it the apollo way" — search free, pay for the people you pick). Asks first, in what it costs on this
+        machine's route; the rows fill in place."""
+        if not dossiers or self._jobs:
+            return
+        from addons.leads.cockpit import needs_reveal
+        leads = [d.lead for d in dossiers if needs_reveal(d)]
+        if not leads:
+            self._status.setText(i18n.t("Those people are revealed already."))
+            return
+        if self._pooled():
+            # A reveal finds an e-mail, so it also stops when this month's e-mails are used up.
+            blocked = self._pool_blocker("apollo") or i18n.t(gateway.emails_why_not())
+            if blocked:
+                self._status.setText(blocked)
+                return
+        if not self._confirm_reveal(len(leads)):
+            return
+        self._set_running(True)
+        self._acted = list(leads)
+        self._status.setText(i18n.t("Finding e-mails for {n} people…").format(n=len(leads)))
+        self._reveal_worker = LeadsRevealWorker(leads, self.cfg)
+        self._reveal_worker.progress.connect(lambda i, n: self._status.setText(
+            i18n.t("Found {i} of {n}…").format(i=i, n=n)))
+        self._reveal_worker.done.connect(self._on_revealed)
+        self._reveal_worker.failed.connect(self._on_failed)
+        self._job_started()
+        self._reveal_worker.start()
+
+    def _confirm_reveal(self, n: int) -> bool:
+        """The question before a reveal, in this route's money: Prism's credits, the owner's Monid wallet (rupees),
+        or their own Apollo account."""
+        if self._pooled():
+            price = gateway.rate("apollo_reveal", 2)
+            lines = [i18n.t("Find the e-mail and full name of {n} people from Apollo — {p} each, up to {c}.").format(
+                         n=n, p=self._cr(price), c=self._cr(price * n)),
+                     i18n.t("A person Apollo does not find is not charged.")]
+            balance = self._balance()
+            if balance is not None and n * price > balance:
+                lines.append(i18n.t("That is more than you have — it stops when your credits run out."))
+            return self._confirm_pool(i18n.t("Find e-mails"), lines)
+        if self._apollo_via_monid():
+            text = i18n.t("Find the e-mail and full name of {n} people from Apollo, through your Monid wallet "
+                          "— about ₹{p} each, up to about ₹{c}? A person Apollo does not find is not charged.").format(
+                              n=n, p=f"{_REVEAL_RS:g}", c=f"{n * _REVEAL_RS:g}")
+        else:
+            text = i18n.t("Find the e-mail and full name of {n} people from Apollo — about one Apollo credit "
+                          "each? A person Apollo does not find is not charged.").format(n=n)
+        answer = QMessageBox.question(self, i18n.t("Find e-mails"), text,
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.Yes)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _on_revealed(self, counts) -> None:
+        """The revealed rows now carry their full names and e-mails: keep them, and say what was found."""
+        idle = self._job_done()
+        counts = counts if isinstance(counts, dict) else {}
+        found, missing = int(counts.get("found", 0)), int(counts.get("missing", 0))
+        self._save_session()
+        if not self._keep_as_contacts(getattr(self, "_acted", []), "email"):
+            self._rebuild_pool_keep_page()
+        if idle:
+            self._set_running(False)
+        parts = [i18n.t("Found the e-mail and full name of {f} of {a} people.").format(
+            f=found, a=int(counts.get("asked", 0)))]
+        if missing:
+            parts.append(i18n.t("Apollo didn't find {n} — not charged.").format(n=missing))
+        if counts.get("stopped"):
+            parts.append(i18n.t("It stopped before the rest: Apollo was refused part-way."))
+        self._status.setText("   ·   ".join(parts) + self._used_note())
+        rest, self._after_reveal = getattr(self, "_after_reveal", None) or [], []
+        if rest and not counts.get("stopped"):
+            self._find_emails(rest)             # the others ticked with them: found the usual way
+
     def _find_mobiles(self, dossiers):
         """"Find their mobile" — one PERSON's own mobile number from Apollo, through the
         licence server (prospector/mobiles.py). Apollo answers in minutes, so the worker
@@ -3004,6 +3131,9 @@ class LeadsWorkbench(QWidget):
                 self._status.setText(blocked)
                 return
         leads = leads[:mobiles.LIMIT]
+        left = gateway.mobiles_left() if pooled else None
+        if left is not None:
+            leads = leads[:left]            # never more than this month's promise has left
         if not (self._confirm_mobiles(len(leads)) if pooled
                 else self._confirm_mobiles_direct(len(leads))):
             return
@@ -3023,13 +3153,27 @@ class LeadsWorkbench(QWidget):
     def _confirm_mobiles(self, n: int) -> bool:
         """Every lookup asks first, in credits. Priced per number FOUND, so the figure is a
         ceiling. Tests patch this."""
-        price = gateway.rate("phone_mobile", 10)
-        return self._confirm_pool(i18n.t("Find mobiles"), [
-            i18n.t("Look up the mobile number for {n} people — up to {c}.").format(
-                n=n, c=self._cr(n * price)),
-            i18n.t("Prism asks three data sources in turn for each person's own mobile number, "
-                   "cheapest first. It can take a minute or two. A credit is used only for a "
-                   "number found. Nothing is called or checked beyond its format.")])
+        price = gateway.rate("phone_mobile", 4)
+        lines = [i18n.t("Look up the mobile number for {n} people — up to {c}.").format(
+                     n=n, c=self._cr(n * price)),
+                 i18n.t("Prism asks three data sources in turn for each person's own mobile number, "
+                        "cheapest first. It can take a minute or two. A credit is used only for a "
+                        "number found. Nothing is called or checked beyond its format.")]
+        quota = self._mobile_quota_line(n)
+        if quota:
+            lines.insert(1, quota)
+        return self._confirm_pool(i18n.t("Find mobiles"), lines)
+
+    def _mobile_quota_line(self, n: int) -> str:
+        """"This uses up to 8 of your 100 mobile numbers this month (60 left)." — the promise the
+        press draws on, said before it runs. Empty when the server counts no limit."""
+        m = gateway.month()
+        if m is None:
+            return ""
+        limit, used = int(m.get("numbers_limit") or 0), int(m.get("numbers_used") or 0)
+        return i18n.t("This uses up to {n} of your {limit} mobile numbers this month "
+                      "({left} left). Only numbers found count.").format(
+            n=n, limit=limit, left=max(0, limit - used))
 
     def _confirm_mobiles_direct(self, n: int) -> bool:
         """The same question in rupees, for the owner's own Monid wallet: three sources are
@@ -3262,11 +3406,13 @@ class LeadsWorkbench(QWidget):
             w = csv.writer(f)
             w.writerow(["name", "company", "title", "email", "fit", "status",
                         "verdict"])
+            from prospector.exports import safe_cell
             for d in dossiers:
                 lead = d.lead
-                w.writerow([lead.name, lead.company, lead.title, lead.email,
-                            f"{getattr(lead, 'fit_score', 0) or 0:g}",
-                            status_of(d, self._draft_for(d)), d.verdict])
+                w.writerow([safe_cell(v) for v in (
+                    lead.name, lead.company, lead.title, lead.email,
+                    f"{getattr(lead, 'fit_score', 0) or 0:g}",
+                    status_of(d, self._draft_for(d)), d.verdict)])
         return len(dossiers)
 
     def _add_to_sequence(self, dossiers):
@@ -3349,7 +3495,7 @@ class LeadsWorkbench(QWidget):
         revealed = int(stats.get("revealed") or 0)
         if not (found or revealed):
             return ""
-        return i18n.t("Apollo: {n} found · {m} revealed (about {m} credits)").format(
+        return i18n.t("Apollo: {n} found · {m} full names revealed (about {m} credits)").format(
             n=found, m=revealed)
 
     @staticmethod

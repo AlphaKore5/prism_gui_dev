@@ -12,6 +12,13 @@ anyone does with this add-on. Under them, the emails already sent from this
 computer, read back from `~/Prism Email/sent.json`, so "did that go?" is
 answered by looking. Under that, the sending account, and the one way to
 change it. Nothing on this screen is a second copy of the work.
+
+Sends handed to Prism's server (29-Nov-2026, server_send.py) are listed in
+"On Prism's server" with how far each has got, and Pause / Resume / Stop.
+The list is read in the background when the screen shows and every minute
+while it is open; a send that has finished is written into the sent log
+then, so it appears under "Sent" like any other. Nothing is shown for an
+install that has never sent from the server.
 """
 from __future__ import annotations
 
@@ -19,16 +26,18 @@ import os
 
 import datetime
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QScrollArea, QSizePolicy, QStyledItemDelegate, QStyle, QTableWidget,
+    QMessageBox, QScrollArea, QSizePolicy, QStyledItemDelegate, QStyle, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import i18n
-from addons.email import sent_log
+from addons.email import reminders, sent_log, server_send
+from addons.email.reminder_workers import ReminderClock
+from addons.email.workers import ServerSendWorker
 import theme
 from widgets import controls as C, icons
 from widgets.controls import Card, Pill
@@ -38,6 +47,27 @@ NEW_LABEL = "New email"
 ONE_LABEL = "Write to one person"
 LIST_LABEL = "Send to a list"
 SHOW_SENT = 50
+SHOW_SERVER = 8
+SERVER_POLL_MS = 60_000
+STATE_WORDS = {"sending": "Sending", "paused": "Paused", "done": "Done", "stopped": "Stopped"}
+STATE_TONES = {"sending": "st_neutral", "paused": "st_warn", "done": "st_ok", "stopped": "st_neutral"}
+
+
+def server_line(blast: dict) -> str:
+    """"Sent 12 of 40 · 28 waiting · 1 bounced · from harsh@orena.in"."""
+    bits = [i18n.t("Sent {n} of {total}").format(n=blast.get("sent", 0), total=blast.get("total", 0))]
+    if blast.get("waiting") and blast.get("state") in ("sending", "paused"):
+        bits.append(i18n.t("{n} waiting").format(n=blast["waiting"]))
+    if blast.get("in_followups") and blast.get("state") in ("sending", "paused"):
+        bits.append(i18n.t("{n} in follow-ups").format(n=blast["in_followups"]))
+    for key, words in (("followups_sent", "{n} follow-ups sent"), ("replied", "{n} replied"), ("bounced", "{n} bounced"),
+                       ("unsubscribed", "{n} unsubscribed"), ("auto_replied", "{n} out of office"), ("failed", "{n} failed"),
+                       ("cancelled", "{n} not sent")):
+        if blast.get(key):
+            bits.append(i18n.t(words).format(n=blast[key]))
+    if blast.get("sender"):
+        bits.append(i18n.t("from {address}").format(address=blast["sender"]))
+    return " · ".join(bits)
 
 
 def pillify(btn: QWidget) -> QWidget:
@@ -179,6 +209,11 @@ class EmailPanel(QWidget):
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
         self.cfg = cfg or {}
+        # Mails the overdue deadline reminders every few minutes while Prism
+        # is open. It lives here because this screen lives as long as the app.
+        self.reminder_clock = ReminderClock(self)
+        self.reminder_clock.changed.connect(self._reminders_changed)
+        self.reminder_clock.start()
         self._actions = [
             C.button(i18n.t("Change account"), "secondary", icon_name="key",
                      on_click=self.change_account.emit),
@@ -202,6 +237,13 @@ class EmailPanel(QWidget):
         self._col.setSpacing(theme.CARD_GAP)
         self._scroll.setWidget(host)
         root.addWidget(self._scroll, stretch=1)
+        self._server_blasts: list = []
+        self._server_worker = None
+        self._server_error = ""
+        self.server_card = None
+        self._server_timer = QTimer(self)
+        self._server_timer.setInterval(SERVER_POLL_MS)
+        self._server_timer.timeout.connect(self._poll_server)
         self.refresh()
 
     def header_actions(self) -> list:
@@ -226,12 +268,125 @@ class EmailPanel(QWidget):
         top.addWidget(account, 1)
         top.addWidget(start, 1)
         self._col.addLayout(top)
+        self.server_card = self._server_card()
+        self._col.addWidget(self.server_card)
+        self._col.addWidget(self._reminders_card())
         self._col.addWidget(self._sent_card())
         self._col.addStretch(1)
 
     def showEvent(self, event):
         super().showEvent(event)
         self.refresh()          # a send in the window must show here at once
+        self._poll_server()
+        self._server_timer.start()
+
+    def hideEvent(self, event):
+        self._server_timer.stop()
+        super().hideEvent(event)
+
+    # ── sends on Prism's server ───────────────────────────────────────────
+    def _poll_server(self):
+        """Read the sends on the server (and log the finished ones) in the
+        background. One at a time; a failure leaves the card as it was."""
+        if self._server_worker is not None and self._server_worker.isRunning():
+            return
+        if not self._uses_server():
+            return
+        self._server_worker = ServerSendWorker(server_send.sync, self.cfg)
+        self._server_worker.done.connect(self._on_server_read)
+        self._server_worker.failed.connect(self._on_server_failed)
+        self._server_worker.start()
+
+    def _uses_server(self) -> bool:
+        """Only an install that sends from the server (the switch is on, or it has logged a send from there) asks the server anything:
+        everyone else's Email screen stays exactly as it was, with no call made."""
+        import email_config
+        return (email_config.send_from_server(self.cfg) or bool(self._server_blasts)
+                or os.path.exists(os.path.join(sent_log.folder(self.cfg), server_send.SYNCED_FILE)))
+
+    def _on_server_read(self, out: dict):
+        self._server_blasts = list((out or {}).get("blasts") or [])
+        self._server_error = ""
+        self.refresh()          # a finished send is now in the sent log too
+
+    def _on_server_failed(self, message: str, reason: str = ""):
+        # An install that has never sent from the server, or whose licence
+        # has no Email Outreach on it, simply has no card; one that has says why.
+        self._server_error = message if self._server_blasts else ""
+        self.refresh()
+
+    def _server_card(self) -> QWidget:
+        self.server_rows = []
+        if not (self._server_blasts or self._server_error):
+            empty = QWidget()           # nothing on the server: no card at all, not a hidden one
+            empty.hide()
+            return empty
+        card = Card()
+        col = card.body()
+        col.setSpacing(theme.ROW_GAP)
+        col.addWidget(C.kicker(i18n.t("On Prism's server")))
+        if self._server_error:
+            col.addWidget(C.label(self._server_error, level="SUPPORT", wrap=True,
+                                  colour=theme.WARN_INK))
+        self.server_rows = []
+        for blast in self._server_blasts[:SHOW_SERVER]:
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(theme.SPACE_3)
+            words = QVBoxLayout()
+            words.setSpacing(1)
+            words.addWidget(C.label(blast.get("subject", ""), level="BODY", weight=500,
+                                    colour=theme.INK))
+            words.addWidget(C.label(server_line(blast), level="SUPPORT",
+                                    colour=theme.MUTE, wrap=True))
+            if blast.get("state") == "paused" and blast.get("paused_reason"):
+                words.addWidget(C.label(i18n.t("Paused by the server: {why}").format(
+                    why=blast["paused_reason"]), level="SUPPORT", colour=theme.WARN_INK, wrap=True))
+            row.addLayout(words, 1)
+            state = blast.get("state", "")
+            row.addWidget(Pill(i18n.t(STATE_WORDS.get(state, state)),
+                               STATE_TONES.get(state, "st_neutral")), 0, Qt.AlignVCenter)
+            buttons = []
+            if state == "sending":
+                buttons.append(self._pill_button(i18n.t("Pause"), "",
+                                                 lambda _=False, b=blast: self._control(server_send.pause, b)))
+            if state == "paused":
+                buttons.append(self._pill_button(i18n.t("Resume"), "play",
+                                                 lambda _=False, b=blast: self._control(server_send.resume, b)))
+            if state in ("sending", "paused"):
+                buttons.append(self._pill_button(i18n.t("Stop"), "x",
+                                                 lambda _=False, b=blast: self._stop(b)))
+            for b in buttons:
+                row.addWidget(b, 0, Qt.AlignVCenter)
+            col.addLayout(row)
+            self.server_rows.append((blast, buttons))
+        col.addWidget(C.label(i18n.t(
+            "These go out from your account even when Prism is closed. A send "
+            "that has finished is also listed under Sent."), level="SUPPORT",
+            wrap=True, colour=theme.MUTE))
+        return card
+
+    def _control(self, fn, blast: dict):
+        w = ServerSendWorker(fn, blast["id"])
+        w.done.connect(lambda _out: self._poll_server())
+        w.failed.connect(lambda message, _r: self._on_server_failed(message))
+        self._control_workers = [x for x in getattr(self, "_control_workers", []) if x.isRunning()] + [w]
+        w.start()
+
+    def _stop(self, blast: dict) -> bool:
+        if not self._confirm_stop(blast):
+            return False
+        self._control(server_send.stop, blast)
+        return True
+
+    def _confirm_stop(self, blast: dict) -> bool:
+        """The one question on this screen. Tests answer it without a window."""
+        return QMessageBox.question(
+            self, i18n.t("Stop this send"),
+            i18n.t("Stop “{subject}”? The {n} people still waiting are not sent "
+                   "to, and it cannot be resumed.").format(
+                subject=blast.get("subject", ""), n=blast.get("waiting", 0))
+        ) == QMessageBox.StandardButton.Yes
 
     def _address(self) -> str:
         """The address this screen leads with: the one that sends unless
@@ -279,6 +434,66 @@ class EmailPanel(QWidget):
             grid.setColumnStretch(column, 1)
         col.addLayout(grid)
         return card
+
+    def _reminders_card(self) -> QWidget:
+        card = Card()
+        col = card.body()
+        col.setSpacing(theme.SPACE_2)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.addWidget(C.kicker(i18n.t("Deadline reminders")))
+        head.addStretch(1)
+        self.reminders_btn = self._pill_button(
+            i18n.t("Open reminders"), "list", self._open_reminders)
+        head.addWidget(self.reminders_btn)
+        col.addLayout(head)
+        col.addWidget(C.label(i18n.t(
+            "List people with a deadline each. The day after it passes, they "
+            "get your message, while Prism is open."), level="SUPPORT",
+            wrap=True, colour=theme.MUTE))
+        self.reminders_line = C.label(self._reminders_words(), level="SUPPORT",
+                                      wrap=True)
+        col.addWidget(self.reminders_line)
+        return card
+
+    def _reminders_words(self) -> str:
+        try:
+            data = reminders.load(self.cfg)
+        except reminders.StoreError:
+            return i18n.t("The reminder list could not be read. Nothing is sent.")
+        people = data["people"]
+        if not people:
+            return i18n.t("No one is listed yet.")
+        sent = sum(1 for p in people if p.get("state") == reminders.SENT)
+        look = sum(1 for p in people
+                   if p.get("state") in (reminders.FAILED, reminders.CHECK))
+        if data["on"]:
+            words = i18n.t("On. {n} listed, {sent} mailed.").format(
+                n=len(people), sent=sent)
+        else:
+            words = i18n.t("Off. {n} listed, {sent} mailed.").format(
+                n=len(people), sent=sent)
+        if look:
+            words += " " + i18n.t("{n} need a look.").format(n=look)
+        held = sum(1 for p in people if p.get("state") == reminders.SERVER)
+        if held:
+            words += " " + i18n.t("{n} waiting on the server.").format(n=held)
+        if data.get("cancel"):
+            words += " " + i18n.t("{n} still to be cancelled there.").format(
+                n=len(data["cancel"]))
+        if data["on"] and data.get("last_check"):
+            words += " " + i18n.t("Last check {when}.").format(when=data["last_check"])
+        return words
+
+    def _open_reminders(self):
+        from addons.email.reminder_dialog import ReminderDialog
+        ReminderDialog(self.cfg, self.reminder_clock, self).exec()
+        self.refresh()
+
+    def _reminders_changed(self):
+        # Only a screen being looked at is redrawn; showEvent redraws the rest.
+        if self.isVisible():
+            self.refresh()
 
     def _sent_card(self) -> QWidget:
         card = Card()
@@ -391,9 +606,9 @@ class EmailPanel(QWidget):
                     "{who}", others), level="SUPPORT", wrap=True))
         col.addWidget(C.label(i18n.t(
             "Every email goes out from this address, through your own mail "
-            "provider. Prism has no mail server of its own, and your password "
-            "stays on this computer."), level="SUPPORT", wrap=True,
-            colour=theme.MUTE))
+            "provider. Your password stays on this computer, unless you send "
+            "from Prism's server: then the server keeps it too, encrypted."),
+            level="SUPPORT", wrap=True, colour=theme.MUTE))
         col.addStretch(1)
         return card
 
