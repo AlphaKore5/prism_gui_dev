@@ -29,6 +29,7 @@ from pathlib import Path
 
 import core_bridge as CB
 import i18n
+from addons.inquiry import profile as P
 
 
 def _money(value) -> str:
@@ -39,9 +40,12 @@ def quotation_html(quote, settings: dict) -> str:
     """The quotation as one HTML page, every customer-supplied word escaped.
 
     Kept to the subset QTextDocument draws faithfully: tables with cell
-    padding, inline colours, no CSS layout."""
-    e = html.escape
+    padding, inline colours, no CSS layout. With quotation details set
+    (profile.py) it is the full Indian layout; without them, the plain one."""
     settings = settings or {}
+    if P.is_set(P.of(settings)):
+        return full_quotation_html(quote, settings)
+    e = html.escape
     company = (settings.get("company") or "").strip()
     signature = (settings.get("signature") or "").strip()
     when = quote.date or date.today()
@@ -108,6 +112,142 @@ def quotation_html(quote, settings: dict) -> str:
         + "".join(lines)
         + (f'<p style="margin-top:18px;">{sign}</p>' if sign else "")
         + "</body></html>")
+
+
+def _words(value) -> str:
+    try:
+        return CB.get_boq_price().amount_in_words(value)
+    except Exception:                                   # noqa: BLE001 — the words are a courtesy; the figure is printed anyway
+        return ""
+
+
+def full_quotation_html(quote, settings: dict) -> str:
+    """The layout a professional Indian quotation carries (docs/INQUIRY_SPEC_PACKS.md, part 1): the company block with GSTIN and state,
+    the number in the business's own format, enquiry reference, validity, payment and delivery, the buyer, a subject, the items with HSN,
+    CGST + SGST or IGST by the buyer's state, the total in words, PAN, bank and UPI with the advance, numbered terms, prepared by, the
+    signatory and the jurisdiction."""
+    e = html.escape
+    quoting = CB.get_quoting()
+    prof = P.of(settings)
+    company = (settings.get("company") or "").strip()
+    signature = (settings.get("signature") or "").strip()
+    terms = quote.terms
+    when = quote.date or date.today()
+    seller_state = (prof.get("state") or "").strip()
+    buyer_state = (getattr(quote, "buyer_state", "") or seller_state).strip()
+    taxes = P.tax_lines(quote.taxable, terms.gst_percent, seller_state, buyer_state, quoting.rupees)
+    number = P.printed_number(quote.number, prof.get("number_format", ""))
+    cell = 'style="border:1px solid #9ca3af; padding:4px; vertical-align:top;"'
+
+    def kv(label, value):
+        return (f'<td {cell}><span style="color:#555; font-size:8pt;">{e(label)}</span><br/><b>{e(value)}</b></td>'
+                if value else f"<td {cell}></td>")
+
+    seller = [f'<b style="font-size:13pt;">{e(company)}</b>'] if company else []
+    seller += [e(x) for x in (prof.get("address") or "").splitlines() if x.strip()]
+    if prof.get("gstin"):
+        seller.append(f"GSTIN/UIN: {e(prof['gstin'].upper())}")
+    if seller_state:
+        seller.append(f"{e(i18n.t('State Name'))}: {e(seller_state)}, {e(i18n.t('Code'))}: {e(P.state_code(seller_state))}")
+    contact = " · ".join(x for x in (prof.get("phone", ""), prof.get("email", "")) if x)
+    if contact:
+        seller.append(e(contact))
+    logo = (prof.get("logo") or "").strip()
+    logo_html = (f'<img src="file:///{e(logo.replace(chr(92), "/"))}" height="56"/>' if logo and Path(logo).is_file() else "")
+
+    buyer = [f"<b>{e(quote.customer)}</b>"] if quote.customer else []
+    if buyer_state:
+        buyer.append(f"{e(i18n.t('State Name'))}: {e(buyer_state)}, {e(i18n.t('Code'))}: {e(P.state_code(buyer_state))}")
+    if quote.contact:
+        buyer.append(f"{e(i18n.t('Kind Attn'))}: {e(quote.contact)}")
+    if quote.email:
+        buyer.append(e(quote.email))
+
+    head = (f'<div style="text-align:center; font-size:13pt; font-weight:bold;">{e(i18n.t("QUOTATION"))}</div>'
+            f'<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">'
+            f'<tr><td rowspan="4" width="55%" {cell}>{logo_html}{"<br/>".join(seller)}'
+            f'<br/><br/><span style="color:#555; font-size:8pt;">{e(i18n.t("Buyer"))}</span><br/>{"<br/>".join(buyer)}</td>'
+            + kv(i18n.t("Quotation No."), number) + kv(i18n.t("Dated"), when.strftime("%d-%b-%Y")) + "</tr>"
+            + "<tr>" + kv(i18n.t("Buyer's Enquiry Ref."), quote.inquiry_no) + kv(i18n.t("Valid Till"),
+                                                                              quote.valid_until.strftime("%d-%b-%Y")) + "</tr>"
+            + "<tr>" + kv(i18n.t("Mode/Terms of Payment"), terms.payment) + kv(i18n.t("Dispatched through"), prof.get("dispatch", ""))
+            + "</tr>"
+            + f'<tr><td colspan="2" {cell}><span style="color:#555; font-size:8pt;">{e(i18n.t("Terms of Delivery"))}</span><br/>'
+              f"<b>{e(terms.delivery)}</b></td></tr></table>")
+    first = next((l.description.partition("\n")[0] for l in quote.lines if not l.description.startswith("Packing")), "")
+    subject = (f'<p style="margin:6px 0;"><b>{e(i18n.t("Subject"))}:</b> {e(i18n.t("Quotation for"))} {e(first)}'
+               f'{e(" " + i18n.t("and more")) if len(quote.lines) > 1 else ""}</p>') if first else ""
+
+    rows = []
+    for index, line in enumerate(quote.lines, 1):
+        main, _, detail = line.description.partition("\n")
+        rows.append(
+            f'<tr><td {cell} align="right">{index}</td>'
+            f"<td {cell}><b>{e(main)}</b>" + (f'<br/><i style="font-size:8.5pt;">{e(detail)}</i>' if detail else "") + "</td>"
+            f"<td {cell}>{e(line.hsn or '')}</td>"
+            f'<td {cell} align="right">{e(str(line.quantity))} {e(line.unit or "")}</td>'
+            f'<td {cell} align="right">{e(quoting.indian_currency(line.rate))}</td>'
+            f'<td {cell} align="right">{e(quoting.indian_currency(line.amount))}</td></tr>')
+    sums = []
+    if terms.discount_percent:
+        sums.append((f"{i18n.t('Discount')} {terms.discount_percent}%", "- " + quoting.indian_currency(quote.discount)))
+    if terms.freight:
+        sums.append((i18n.t("Freight"), quoting.indian_currency(terms.freight)))
+    sums.append((i18n.t("Taxable value"), quoting.indian_currency(quote.taxable)))
+    for label, rate, amount in taxes:
+        sums.append((f"{label} @ {rate:g}%", quoting.indian_currency(amount)))
+    for label, value in sums:
+        rows.append(f'<tr><td {cell}></td><td {cell} colspan="4" align="right"><i>{e(label)}</i></td>'
+                    f'<td {cell} align="right">{e(value)}</td></tr>')
+    rows.append(f'<tr><td {cell}></td><td {cell} colspan="4" align="right"><b>{e(i18n.t("Total"))}</b></td>'
+                f'<td {cell} align="right"><b>{e(quoting.indian_currency(quote.total))}</b></td></tr>')
+    table = ('<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px;">'
+             '<tr style="background-color:#eef0f3;">' + "".join(
+                 f'<th width="{w}" {cell}>{e(i18n.t(h))}</th>' for h, w in (
+                     ("Sl No.", "6%"), ("Description of Goods", "46%"), ("HSN/SAC", "10%"), ("Quantity", "12%"), ("Rate", "11%"),
+                     ("Amount", "15%"))) + "</tr>" + "".join(rows) + "</table>")
+    words = _words(quote.total)
+    tax_total = sum((a for _l, _r, a in taxes), quoting.rupees(0))
+    tax_words = _words(tax_total)
+    money = [f'<p style="margin:6px 0 2px 0;"><span style="color:#555;">{e(i18n.t("Amount Chargeable (in words)"))}</span><br/>'
+             f"<b>{e(words)}</b></p>" if words else "",
+             f'<p style="margin:2px 0;">{e(i18n.t("Tax Amount (in words)"))}: <b>{e(tax_words)}</b></p>' if tax_words else ""]
+
+    left = []
+    if prof.get("pan"):
+        pan_label = i18n.t("Company's PAN")
+        left.append(f"{e(pan_label)}: <b>{e(prof['pan'].upper())}</b>")
+    bank = [(i18n.t("Bank Name"), prof.get("bank_name")), (i18n.t("A/c No."), prof.get("account_no")),
+            (i18n.t("Branch & IFS Code"), " & ".join(x for x in (prof.get("branch", ""), prof.get("ifsc", "")) if x))]
+    if any(v for _k, v in bank):
+        bank_label = i18n.t("Company's Bank Details")
+        left.append(f'<span style="color:#555;">{e(bank_label)}</span><br/>' + "<br/>".join(
+            f"{e(k)}: <b>{e(v)}</b>" for k, v in bank if v))
+    advance = quoting.to_decimal(prof.get("advance_percent") or 0)
+    if prof.get("upi_id") and advance > 0:
+        left.append(f"{e(i18n.t('Advance with order'))} ({advance:g}%): <b>Rs. {e(quoting.indian_currency(quoting.rupees(quote.total * advance / 100)))}</b>"
+                    f"<br/>UPI: <b>{e(prof['upi_id'])}</b> · {e(i18n.t('Reference'))}: {e(number)}")
+    terms_list = P.terms_list(prof)
+    if terms_list:
+        left.append(f'<span style="color:#555;">{e(i18n.t("Terms & Conditions"))}</span><ol style="margin:2px 0 0 -20px;">'
+                    + "".join(f"<li>{e(t)}</li>" for t in terms_list) + "</ol>")
+    right = [f'<span style="color:#555;">{e(i18n.t("Declaration"))}</span><br/>'
+             f'{e(i18n.t("We declare that this quotation shows the actual price of the goods described and that all particulars are true and correct."))}']
+    if prof.get("prepared_by"):
+        right.append(f"{e(i18n.t('Quotation prepared by'))}: {e(prof['prepared_by'])}"
+                     + (f" · {e(prof['prepared_phone'])}" if prof.get("prepared_phone") else ""))
+    sign = f"<b>{e(i18n.t('for'))} {e(company)}</b>" if company else ""
+    if signature:
+        sign += "<br/><br/><br/>" + "<br/>".join(e(x) for x in signature.splitlines())
+    right.append(f'<div style="text-align:right; margin-top:10px;">{sign}<br/>{e(i18n.t("Authorised Signatory"))}</div>')
+    foot = (f'<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px;"><tr>'
+            f'<td width="55%" {cell}>{"<br/><br/>".join(left)}</td><td {cell}>{"<br/><br/>".join(right)}</td></tr></table>')
+    jurisdiction = (prof.get("jurisdiction") or "").strip()
+    end = (f'<p style="text-align:center; font-size:8pt; margin-top:6px;">'
+           + (f"{e(i18n.t('SUBJECT TO {city} JURISDICTION').replace('{city}', jurisdiction.upper()))}<br/>" if jurisdiction else "")
+           + f"{e(i18n.t('This is a Computer Generated Document'))}</p>")
+    return ('<html><body style="font-family: sans-serif; font-size: 9pt;">' + head + subject + table + "".join(money) + foot + end
+            + "</body></html>")
 
 
 def plain_summary(quote) -> str:
