@@ -779,6 +779,23 @@ if IS_MAC:
         print(f"[prism] {_pw_moved} playwright browser binaries moved to "
               f"datas so PyInstaller's ad-hoc signer skips them")
 
+    # The DWG converter, for the same reason: copy it untouched. It is given to
+    # Analysis as data, but PyInstaller sees two Mac binaries and takes them over:
+    #  · it adds the library dwg2dxf needs a second time, at the top of the
+    #    bundle (Contents/Frameworks/libredwg.0.dylib, 22 MB);
+    #  · it rewrites dwg2dxf's "@loader_path/libredwg.0.dylib" into an @rpath
+    #    that only exists inside the bundle, but core/boq.py copies the pair to
+    #    ~/.prism/tools and runs it there, where that path leads nowhere.
+    # They are already signed as a pair (core/vendor/dwg2dxf/README.md).
+    _dwg_dir = os.path.join("core", "vendor", "dwg2dxf") + os.sep
+    _kept_binaries = []
+    for t in a.binaries:
+        if t[0].startswith(_dwg_dir):
+            a.datas.append((t[0], t[1], "DATA"))
+        elif t[0] != "libredwg.0.dylib":
+            _kept_binaries.append(t)
+    a.binaries = _kept_binaries
+
 # ── keep the file count under GitHub's 1000-assets-per-release cap ────────
 # Every non-empty regular file in the bundle becomes one release asset for
 # the in-app updater (packaging/manifest.py refuses a build over 1000).

@@ -729,6 +729,17 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}   # both answers in one run
         run: python packaging/check_macos_minos.py dist/Prism.app "$MACOSX_DEPLOYMENT_TARGET"
 
+      # Information, not a gate: those two files are known exceptions above. Run
+      # from a copy outside the app, the way core/boq.py does.
+      - name: Does the DWG converter start on this macOS?
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          cp -RL dist/Prism.app/Contents/Frameworks/core/vendor/dwg2dxf/macos-arm64 "$RUNNER_TEMP/dwg"
+          otool -L "$RUNNER_TEMP/dwg/dwg2dxf"
+          if OUT=$("$RUNNER_TEMP/dwg/dwg2dxf" --version 2>&1); then SAID="starts ($OUT)"; else SAID="does NOT start: $OUT"; fi
+          echo "DWG converter on macOS $(sw_vers -productVersion): $SAID" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Say what this build is
         run: |
           {

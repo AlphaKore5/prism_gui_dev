@@ -749,6 +749,12 @@ something you did not run.
 - 2026-11-30: the first check of a whole app also found PyInstaller's copy of the same library at
   `Contents/Frameworks/libredwg.0.dylib`; it is listed too (same file, same expected effect). The same run showed PySide6
   6.12.0's Mac bindings need macOS 26, so `constraints/macos-arm64.txt` holds the Mac at 6.9.3 (macOS 12, read from the wheels).
+- `dwg2dxf` was also given to PyInstaller as data and taken over as a program: a second 22 MB `libredwg.0.dylib` at the top of the
+  app, and its library path rewritten to one that exists only inside the app, while core/boq.py runs a copy in `~/.prism/tools`
+  (so LIKELY it never started from a packaged Mac build). `prism.spec` now copies the pair untouched (2026-11-30). Check:
+  `tests/test_spec_slim.py`; the Mac build's step "Does the DWG converter start on this macOS?" reports it and fails nothing.
+- Observation only: run 45612251946 passed the packaged-app self-test on macOS 15 with files marked 26.0 in the app, so the
+  mark is not always enforced. The check is not relaxed for that.
 - To fix: rebuild both with `MACOSX_DEPLOYMENT_TARGET=14.0` in the engine, then empty `KNOWN`.
 - Also found: the app declared macOS 11 while PySide6 6.12.0, onnxruntime 1.32.0 and av 19.0.2 need 14. It now declares 14.
 - The hosted `macos-14` image was retired on 2026-11-02, so it is LIKELY why GitHub refused it on 2026-11-17 (ISS-023).
