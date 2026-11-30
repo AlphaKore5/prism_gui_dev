@@ -140,9 +140,10 @@ class Planning(unittest.TestCase):
     def test_the_estimate_says_what_a_hunt_will_ask_for(self):
         full = B.estimate(self.offer, self.types, (B.TENDER, B.HIRING, B.NEWS))
         quick = B.estimate(self.offer, self.types, (B.TENDER, B.HIRING, B.NEWS), preview=True)
-        self.assertEqual(full, {"searches": 6, "model_calls": 5})           # 4 reads and the intent check
-        self.assertEqual(quick, {"searches": 4, "model_calls": 3})
-        self.assertEqual(B.estimate(self.offer, self.types, ()), {"searches": 0, "model_calls": 0})
+        # "free": Freelancer.com searches, which cost nothing (28-Nov-2026, Buyer Radar); none in these channels
+        self.assertEqual(full, {"searches": 6, "model_calls": 5, "free": 0})           # 4 reads and the intent check
+        self.assertEqual(quick, {"searches": 4, "model_calls": 3, "free": 0})
+        self.assertEqual(B.estimate(self.offer, self.types, ()), {"searches": 0, "model_calls": 0, "free": 0})
 
 
 class ReadingTheOffer(unittest.TestCase):

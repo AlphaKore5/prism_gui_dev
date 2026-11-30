@@ -7,8 +7,8 @@ import platform
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from widgets import file_pick
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel,
-                               QProgressBar)
+from widgets.smooth_bar import SmoothBar
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel
 
 import i18n
 from addons.boq import converter_setup as CS
@@ -64,7 +64,7 @@ class ConverterDialog(PrismDialog):
             self.body.addLayout(row)
             self.accept_terms.toggled.connect(self._refresh)
 
-        self.bar = QProgressBar()
+        self.bar = SmoothBar()
         self.bar.setFixedHeight(8)
         self.bar.setTextVisible(False)
         self.bar.hide()

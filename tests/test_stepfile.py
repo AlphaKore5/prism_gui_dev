@@ -1215,8 +1215,9 @@ class TheSheetIsDrawnByPrismNotAnAI(unittest.TestCase):
         self.assertIn("millimetres (mm)", self.svg)
 
     def test_the_hole_table_notes_and_title_block_are_there(self):
-        self.assertIn("HOLES (", self.svg)
-        self.assertIn("H1  Ø5", self.svg)
+        self.assertIn("HOLE TABLE (", self.svg)
+        self.assertIn(">H1<", self.svg)
+        self.assertIn(">5.00<", self.svg)     # its row: one cell per column
         self.assertIn("NOTES:", self.svg)
         self.assertIn("JOB NAME:", self.svg)
         self.assertIn("Bracket A.step", self.svg)
