@@ -25,7 +25,7 @@ from datetime import date, datetime
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup
-from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 import i18n
@@ -36,8 +36,9 @@ from widgets import controls as C
 
 DOCK_MIN = 1100      # the body is at least this wide: the panel sits beside the list
 PANEL_W = 700         # the docked panel's width
+FULL_ROWS_MIN = 820   # the list beside the panel keeps its full rows (pills, Accept) while it is at least this wide
 CHANNEL_LABEL = {B.LIST: "Companies like your customer", B.TENDER: "Public tender", B.HIRING: "Hiring", B.NEWS: "Company news", B.FUNDING: "Funding",
-                 B.ASKING: "Asked online"}
+                 B.ASKING: "Asked online", B.PROJECTS: "Posted a project", B.SWITCHERS: "Unhappy with a competitor"}
 CHANNEL_HELP = {
     B.LIST: "Companies that fit the size and place of your customer, then checked for a recent sign they are growing. "
             "Needs your own Exa key.",
@@ -45,7 +46,10 @@ CHANNEL_HELP = {
     B.HIRING: "Companies hiring for the job that uses what you sell.",
     B.NEWS: "New plants and expansions: a reason to call, not a request.",
     B.FUNDING: "Companies that just raised money, so they are buying.",
-    B.ASKING: "People who posted that they need it. Rare for niche B2B, so it is off unless you turn it on."}
+    B.ASKING: "People who posted that they need it. Rare for niche B2B, so it is off unless you turn it on.",
+    B.PROJECTS: "Projects posted this week on Freelancer.com, with their budget and how many have bid. Free, no key.",
+    B.SWITCHERS: "People who left a 1- or 2-star review of a competitor's app in the last 30 days. Needs the "
+                 "competitors' Google Play links and your Monid key."}
 _KIND_PILL = {B.DECLARED: ("They asked", "ok"), B.INFERRED: ("Likely fit", "info")}
 
 
@@ -115,6 +119,9 @@ class BuyersPage(QWidget):
     acceptRequested = Signal(list)                  # [buyers.Hit]
     decisionRequested = Signal(list, str, str)      # card ids, decision, reason
     openRequested = Signal(str)                     # a card's source address
+    replyRequested = Signal(object)                 # buyers.Hit: write the reply the owner will send
+    emailRequested = Signal(object)                 # buyers.Hit: write an e-mail to its own address
+    againToggled = Signal(bool)                     # "Look again every 3 days" was ticked or unticked
     huntPicked = Signal(str)                        # the id of an earlier hunt, from the Hunts menu
 
     def __init__(self, parent=None):
@@ -172,6 +179,8 @@ class BuyersPage(QWidget):
         self.panel.acceptRequested.connect(lambda c: self.acceptRequested.emit([c]))
         self.panel.notFitRequested.connect(lambda c, why: self.decisionRequested.emit([c.id], B.NOT_A_FIT, why))
         self.panel.openRequested.connect(self.openRequested)
+        self.panel.replyRequested.connect(self.replyRequested)
+        self.panel.emailRequested.connect(self.emailRequested)
         self.panel.expandToggled.connect(lambda _on: self._place_panel())
         self.set_monid(False)                       # says how to turn Monid on, and syncs the buttons
 
@@ -347,16 +356,25 @@ class BuyersPage(QWidget):
         self._types_col.setSpacing(4)
         v.addLayout(self._types_col)
         v.addWidget(C.label(i18n.t("Where to look"), level="SUPPORT", colour=theme.NEUTRAL[600]))
-        srow = QHBoxLayout()
-        srow.setSpacing(theme.SPACE_4)
-        for ch in B.CHANNELS:
+        # Two rows of four: eight places in one row were cut off at a normal window width (28-Nov-2026).
+        srow = QGridLayout()
+        srow.setHorizontalSpacing(theme.SPACE_4)
+        srow.setVerticalSpacing(theme.SPACE_2)
+        for n, ch in enumerate(B.CHANNELS):
             box = QCheckBox(i18n.t(CHANNEL_LABEL[ch]))
             box.setChecked(ch in B.DEFAULT_CHANNELS)
             box.toggled.connect(self._sync)
             self.channel_boxes[ch] = box
-            srow.addWidget(box)
-        srow.addStretch(1)
+            srow.addWidget(box, n // 4, n % 4)
+        srow.setColumnStretch(4, 1)
         v.addLayout(srow)
+        self.rivals_edit = QLineEdit()
+        self.rivals_edit.setPlaceholderText(i18n.t("Competitors' Google Play links, separated by commas"))
+        self.rivals_edit.textChanged.connect(self._sync)
+        v.addWidget(self.rivals_edit)
+        self.again_box = QCheckBox(i18n.t("Look again every 3 days, when you open Find buyers"))
+        self.again_box.toggled.connect(self.againToggled)
+        v.addWidget(self.again_box)
         v.addWidget(C.label(" ".join(i18n.t(CHANNEL_HELP[c]) for c in B.CHANNELS), level="SUPPORT",
                             colour=theme.NEUTRAL[600], wrap=True))
         self.monid_note = C.label("", level="SUPPORT", colour=theme.NEUTRAL[600], wrap=True)
@@ -398,7 +416,8 @@ class BuyersPage(QWidget):
     def offer(self) -> B.Offer:
         return B.Offer(text=self.offer_edit.toPlainText().strip(), website=self.site_edit.text().strip(),
                        regions=self.region_edit.text().strip(), competitors=self._competitors,
-                       ideal=self._ideal, company_kinds=self._company_kinds, max_staff=self._max_staff)
+                       ideal=self._ideal, company_kinds=self._company_kinds, max_staff=self._max_staff,
+                       rivals=tuple(r.strip() for r in self.rivals_edit.text().split(",") if r.strip())[:8])
 
     def types(self) -> list:
         """The buyer types, each carrying whether its box is ticked."""
@@ -426,6 +445,7 @@ class BuyersPage(QWidget):
         self.offer_edit.setPlainText(offer.text)
         self.site_edit.setText(offer.website)
         self.region_edit.setText(offer.regions)
+        self.rivals_edit.setText(", ".join(offer.rivals or ()))
 
     def set_monid(self, on: bool) -> None:
         """Say whether Monid's sources are on, and what the owner gets or has to do for them."""
@@ -564,7 +584,7 @@ class BuyersPage(QWidget):
                 "accepted": sum(1 for h in hits if h.decision == B.ACCEPTED),
                 "away": sum(1 for h in hits if h.decision in (B.SKIPPED, B.NOT_A_FIT))}
 
-    def _draw(self) -> None:
+    def _draw(self, refresh_panel: bool = True) -> None:
         hunt = self._hunt
         self.list.clear()
         self._results.setVisible(hunt is not None)
@@ -608,7 +628,8 @@ class BuyersPage(QWidget):
             empty = i18n.t("No buyers with proof turned up. That is a real answer: this niche may not "
                            "announce its needs in public. Try other kinds of buyer or another place to look.")
         self.empty.setText(empty)
-        self._refresh_panel()
+        if refresh_panel:
+            self._refresh_panel()
 
     def _row(self, idx: int, h: B.Hit, compact: bool = False) -> QWidget:
         # "They asked" is a claim about the buyer: only when the model read the page and agrees.
@@ -640,6 +661,23 @@ class BuyersPage(QWidget):
         else:
             pills.append((i18n.t("Score {n}").format(n=h.score),
                           "ok" if h.score >= 70 else "info" if h.score >= 50 else "quiet"))
+        # One pill for an ask: its budget and how many already answered ("Rs 1,500–12,500 · 3 bids"). The pill font
+        # has no rupee sign, so it says Rs, as the WhatsApp plans do.
+        said = []
+        if h.budget:
+            said.append(h.budget.replace("₹", "Rs "))
+        if h.replies >= 0 and h.kind == B.DECLARED and h.channel != B.TENDER:
+            if h.channel == B.PROJECTS:
+                word = "{n} bid" if h.replies == 1 else "{n} bids"
+            else:
+                word = "{n} reply" if h.replies == 1 else "{n} replies"
+            said.append(i18n.t(word).format(n=h.replies))
+        if said:
+            pills.insert(0, (" · ".join(said), "ok" if 0 <= h.replies <= 5 else "info"))
+        if not compact and not self.panel.isHidden() and self._body_lay.indexOf(self.panel) != -1 and len(pills) > 2:
+            # Beside an open card the row keeps its buttons and two pills (what it offers, and its score), so the name
+            # still reads (28-Nov-2026: four pills cut "Client on Freelancer.com" to "Client on Free…").
+            pills = [pills[0], pills[-1]]
         if compact:
             # Beside the panel the list is narrow: a name, a reason and ONE pill (where it stands, or its score).
             pills = pills[-1:]
@@ -664,6 +702,7 @@ class BuyersPage(QWidget):
         self._place_panel()
         self.panel.show()
         self.panel.raise_()
+        self._draw(refresh_panel=False)             # the rows beside an open card: two pills; the card is fresh
 
     def close_panel(self) -> None:
         self.panel.hide()
@@ -671,6 +710,7 @@ class BuyersPage(QWidget):
         if self._body_lay.indexOf(self.panel) != -1:
             self._body_lay.removeWidget(self.panel)
         self._set_compact(False)
+        self._draw()                                # every pill again
 
     def _refresh_panel(self) -> None:
         """A decision was made, or the list was redrawn: the open panel shows the card as it now stands."""
@@ -683,7 +723,9 @@ class BuyersPage(QWidget):
         not, or when the owner expands the panel. Never over the header: the toolbar stays reachable."""
         expanded = getattr(self.panel, "_expanded", False)
         dock = self._body.width() >= DOCK_MIN and not expanded
-        self._set_compact(dock)
+        # Short rows only when the list beside the panel is really narrow: at a 1920 window it kept ~1000px and still
+        # dropped its pills and buttons, so the list felt dead while a card was open (28-Nov-2026).
+        self._set_compact(dock and self._body.width() - PANEL_W < FULL_ROWS_MIN)
         docked_now = self._body_lay.indexOf(self.panel) != -1
         if dock:
             if not docked_now:
