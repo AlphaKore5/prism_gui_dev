@@ -2393,6 +2393,11 @@ class FileItem(QFrame):
         self.name = QLabel(name)
         self.name.setStyleSheet(theme.type_css("SUPPORT", theme.TEXT))
         self.name.setToolTip(name)
+        # resizeEvent rewrites this label's text. If its width followed its
+        # text, a long name inside a scroll area would resize forever and
+        # crash the app (27 Nov 2026).
+        self.name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.name.setMinimumWidth(60)
         col.addWidget(self.name)
         self.detail = QLabel(detail, self)
         self.detail.setObjectName("meta")
