@@ -4277,6 +4277,7 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         "revised": "Revised quotation sent",
         "reminder": "Reminder sent",
         "winback": "Win-back mail sent",
+        "payment": "Payment reminder sent",
     }
 
     def _log_sent(self, kind: str, row: dict, subject: str, body: str = ""):

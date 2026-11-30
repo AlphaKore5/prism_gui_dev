@@ -136,7 +136,14 @@ def plain_summary(quote) -> str:
 def quotation_pdf(quote, settings: dict, path) -> str:
     """Write the quotation as an A4 PDF at `path`. Returns the path written,
     or "" when it could not be written (the caller then sends the CSV, as
-    before, rather than nothing — see pdf_fallback_note()).
+    before, rather than nothing — see pdf_fallback_note())."""
+    return html_pdf(quotation_html(quote, settings),
+                    f"{i18n.t('Quotation')} {quote.number}", path)
+
+
+def html_pdf(html: str, title: str, path) -> str:
+    """Write `html` as an A4 PDF at `path`. Returns the path written, or ""
+    when it could not be written.
 
     Drawn into a temporary file beside the target and moved over it only
     once it is complete. QPdfWriter does not raise when it cannot open its
@@ -157,10 +164,10 @@ def quotation_pdf(quote, settings: dict, path) -> str:
         writer.setPageSize(QPageSize(QPageSize.A4))
         writer.setPageMargins(QMarginsF(15, 15, 15, 15), QPageLayout.Millimeter)
         writer.setResolution(96)
-        writer.setTitle(f"{i18n.t('Quotation')} {quote.number}")
+        writer.setTitle(title)
         writer.setCreator("Prism")
         document = QTextDocument()
-        document.setHtml(quotation_html(quote, settings))
+        document.setHtml(html)
         area = writer.pageLayout().paintRectPixels(writer.resolution())
         document.setPageSize(QSizeF(area.width(), area.height()))
         document.print_(writer)
@@ -172,7 +179,7 @@ def quotation_pdf(quote, settings: dict, path) -> str:
     except Exception:                                   # noqa: BLE001
         # PermissionError here is the PDF open in another program (Windows
         # locks it); anything else is a disk or Qt failure. Either way the
-        # file at `target`, if any, is not this quotation.
+        # file at `target`, if any, is not this document.
         _remove(part)
         return ""
     return str(target)
