@@ -344,8 +344,9 @@ class Sites:
         from core import voice
         ai.error = (403, "AI_NOT_AVAILABLE", "AI isn't switched on.", {"reason": "not_enabled"})
         with mock.patch.object(voice, "local_ready", return_value=True), \
-                mock.patch.object(voice, "_local_transcribe", return_value=("hello", "en")):
+                mock.patch.object(voice, "_local_transcribe", return_value=("hello", "en")) as local:
             assert voice.transcribe(b"RIFF", _cfg()) == ("hello", "en")
+        local.assert_called_once_with(b"RIFF", english=True)   # any language comes out as English
         with mock.patch.object(voice, "local_ready", return_value=False):
             with pytest.raises(ai_client.AiError):
                 voice.transcribe(b"RIFF", _cfg())
