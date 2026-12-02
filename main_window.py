@@ -2478,14 +2478,13 @@ class MainWindow(QMainWindow):
     # ── voice: record → interpret → resolve mentions ─────────────────────────
     def _toggle_mic(self):
         if self._record_worker is None:
-            # AI through Prism's server (or no key): Whisper runs on this
-            # computer (owner, 19 Nov 2026). The first Speak without the model
-            # offers the one download instead of refusing.
-            if (CB.ai_client.is_server_key(self.cfg.get("api_key"))
-                    or not self.cfg.get("api_key")):
-                if not CB.voice.local_ready() and not self._offer_components("voice"):
-                    self.input_panel.set_recording(False)
-                    return
+            # Speak goes to Whisper large-v3 on Prism's server (owner, 3 Dec
+            # 2026). Only without the server is the model on this computer
+            # needed; then the first Speak offers that download instead of
+            # refusing.
+            if not CB.voice.speech_ready(self.cfg) and not self._offer_components("voice"):
+                self.input_panel.set_recording(False)
+                return
             problem = deps.voice_problem(self.cfg)
             if problem:
                 QMessageBox.warning(self, "Voice", problem)

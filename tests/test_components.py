@@ -404,12 +404,17 @@ def SP_LABEL():
 
 class TestVoice(unittest.TestCase):
     def test_server_mode_without_the_speech_model_points_to_components(self):
-        """19 Nov 2026: Speak runs Whisper on this computer in server mode
-        (was "not part of your plan"). Without the model it says where to
-        get it, never a command."""
+        """No server reachable (ai_client not active) and no local model:
+        it says where to get the model, never a command. With the server,
+        Speak needs no download (3 Dec 2026, Whisper large-v3 there)."""
         import core_bridge as CB
         with mock.patch.object(deps, "detect", lambda k: deps.Status(deps.READY, "")), \
-                mock.patch.object(CB.voice, "local_ready", return_value=False):
+                mock.patch.object(CB.voice, "local_ready", return_value=False), \
+                mock.patch.object(CB.ai_client, "active", return_value=True):
+            self.assertEqual(deps.voice_problem({"api_key": CB.ai_client.AI_KEY}), "")
+        with mock.patch.object(deps, "detect", lambda k: deps.Status(deps.READY, "")), \
+                mock.patch.object(CB.voice, "local_ready", return_value=False), \
+                mock.patch.object(CB.ai_client, "active", return_value=False):
             said = deps.voice_problem({"api_key": CB.ai_client.AI_KEY})
         self.assertIn("Components", said)
         for bad in ("pip", "apt", "sudo", "brew"):

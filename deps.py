@@ -85,9 +85,9 @@ COMPONENTS = (
         ("voice",), 0, "", "PyAudio / PortAudio, MIT.", ("pyaudio",)),
     Component(
         "speech", "Speech to text (Whisper)",
-        "Turns what you say into text on this computer, so Speak works "
-        "without sending your voice anywhere. English, Hindi, Gujarati and "
-        "more. Downloaded once, after Prism is installed.",
+        "A back-up for Speak. Speak normally uses Prism's online speech "
+        "service; this copy turns your voice into text on this computer "
+        "when that service can't be reached. Downloaded once, if you want it.",
         ("voice",), 145, "whisper",
         "OpenAI Whisper model (MIT), run by faster-whisper (MIT), from "
         "Hugging Face.", ("faster_whisper", "ctranslate2")),
@@ -384,8 +384,7 @@ def voice_problem(cfg: dict | None = None) -> str:
                 "what is missing.")
     try:
         import core_bridge as CB
-        local = CB.ai_client.is_server_key(cfg.get("api_key")) or not cfg.get("api_key")
-        if local and not CB.voice.local_ready():
+        if not CB.voice.speech_ready(cfg):
             return CB.voice.LOCAL_NOT_INSTALLED
     except Exception:                                   # noqa: BLE001
         pass
