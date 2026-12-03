@@ -25,8 +25,14 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 real="$HOME"
 sandbox="$HOME/prism-flavour-sandbox/$f"
 mkdir -p "$sandbox"
-PY="${PRISM_PYTHON:-/home/parth-soni/alphakore/prism+gui/prism_gui/.venv/bin/python}"
-[ -x "$PY" ] || PY=python3
+# This checkout's own .venv first: a bare python3 lacks Prism's packages
+# (2 Dec 2026, Mac: no faster_whisper, so Speak could never use Whisper).
+PY="${PRISM_PYTHON:-}"
+for cand in "$PY" "$root/.venv/bin/python" "$root/.venv/Scripts/python.exe" \
+            /home/parth-soni/alphakore/prism+gui/prism_gui/.venv/bin/python; do
+  [ -n "$cand" ] && [ -x "$cand" ] && { PY="$cand"; break; }
+done
+[ -n "$PY" ] && [ -x "$PY" ] || PY=python3
 cd "$root"
 unset GTK_PATH GIO_MODULE_DIR GTK_EXE_PREFIX GTK_IM_MODULE_FILE GSETTINGS_SCHEMA_DIR GTK_MODULES LOCPATH
 

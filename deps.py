@@ -85,9 +85,9 @@ COMPONENTS = (
         ("voice",), 0, "", "PyAudio / PortAudio, MIT.", ("pyaudio",)),
     Component(
         "speech", "Speech to text (Whisper)",
-        "Turns what you say into text on this computer, so Speak works "
-        "without sending your voice anywhere. English, Hindi, Gujarati and "
-        "more. Downloaded once, after Prism is installed.",
+        "A back-up for Speak. Speak normally uses Prism's online speech "
+        "service; this copy turns your voice into text on this computer "
+        "when that service can't be reached. Downloaded once, if you want it.",
         ("voice",), 145, "whisper",
         "OpenAI Whisper model (MIT), run by faster-whisper (MIT), from "
         "Hugging Face.", ("faster_whisper", "ctranslate2")),
@@ -384,25 +384,74 @@ def voice_problem(cfg: dict | None = None) -> str:
                 "what is missing.")
     try:
         import core_bridge as CB
-        local = CB.ai_client.is_server_key(cfg.get("api_key")) or not cfg.get("api_key")
-        if local and not CB.voice.local_ready():
+        if not CB.voice.speech_ready(cfg):
             return CB.voice.LOCAL_NOT_INSTALLED
     except Exception:                                   # noqa: BLE001
         pass
     return ""
 
 
+def _mic_allow() -> str:
+    if sys.platform.startswith("win"):
+        return ("Open Windows Settings > Privacy & security > Microphone and "
+                "turn on \"Let desktop apps access your microphone\".")
+    if sys.platform == "darwin":
+        return ("Open System Settings > Privacy & Security > Microphone and "
+                "switch Prism on.")
+    return "Check your system sound settings and allow Prism to record."
+
+
+def silent_recording(wav: bytes) -> bool:
+    """True when a take is pure digital silence. A real microphone always
+    picks up some room noise; all-zero samples mean the system blocked the
+    mic or the chosen input sends nothing (found 2 Dec 2026: AirPods as the
+    Mac's input gave a 0 level, and Speak only said "Didn't catch anything")."""
+    import array
+    import io
+    import wave
+    try:
+        with wave.open(io.BytesIO(wav), "rb") as wf:
+            if wf.getsampwidth() != 2:
+                return False
+            raw = wf.readframes(wf.getnframes())
+    except (wave.Error, EOFError):
+        return False
+    samples = array.array("h")
+    samples.frombytes(raw[: len(raw) - len(raw) % 2])
+    return all(-1 <= s <= 1 for s in samples)
+
+
+def input_device_name() -> str:
+    """The system's default microphone, or "" when it can't be asked."""
+    try:
+        import pyaudio
+        pa = pyaudio.PyAudio()
+        try:
+            return str(pa.get_default_input_device_info().get("name") or "")
+        finally:
+            pa.terminate()
+    except Exception:                                   # noqa: BLE001
+        return ""
+
+
+def silent_mic_message(device: str = "") -> str:
+    """What to do when the microphone gave only silence."""
+    if sys.platform == "darwin":
+        other = "System Settings > Sound > Input"
+    elif sys.platform.startswith("win"):
+        other = "Windows Settings > System > Sound > Input"
+    else:
+        other = "your sound settings"
+    mic = f"the microphone ({device})" if device else "the microphone"
+    return (f"Prism heard only silence from {mic}. {_mic_allow()} "
+            f"If it is already on, choose another microphone in {other} "
+            "(wireless earbuds often send nothing) and press Speak again.")
+
+
 def voice_error(raw: str) -> str:
     """A recording or transcription failure, in words a customer can act on."""
     low = (raw or "").lower()
-    if sys.platform.startswith("win"):
-        allow = ("Open Windows Settings > Privacy & security > Microphone and "
-                 "turn on \"Let desktop apps access your microphone\".")
-    elif sys.platform == "darwin":
-        allow = ("Open System Settings > Privacy & Security > Microphone and "
-                 "switch Prism on.")
-    else:
-        allow = "Check your system sound settings and allow Prism to record."
+    allow = _mic_allow()
     if any(s in low for s in ("permission", "denied", "not allowed", "-9985",
                               "access")):
         return ("Prism needs permission to use the microphone. " + allow)

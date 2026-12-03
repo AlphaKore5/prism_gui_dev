@@ -205,7 +205,8 @@ class WakeWordListener(_Worker):
                     wf.setframerate(CB.voice.SAMPLE_RATE)
                     wf.writeframes(b"".join(frames))
                 try:
-                    text, _lang = CB.voice.transcribe(buf.getvalue(), self.cfg)
+                    text, _lang = CB.voice.transcribe(buf.getvalue(), self.cfg,
+                                                      prefer_local=True)
                 except Exception:
                     continue   # a failed poll shouldn't kill the whole listener
                 if "prism" in text.lower():

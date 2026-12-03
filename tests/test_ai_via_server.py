@@ -48,6 +48,7 @@ class FakeAi:
         self.text = '{"title": "Test job"}'
         self.responder = None           # optional: body -> reply text, per request
         self.image = PNG                # base64 returned by /v1/ai/image
+        self.transcript = "મને BOQ Excel માં બનાવી આપો"   # /v1/ai/transcribe
         self.error = None               # (http status, code, message, detail)
         self.meta = None                # optional fn(n_calls_so_far) -> quality meta merged into chat/image answers
         self.run_costs: dict = {}       # run_id -> {"mc": n, ...} for /v1/ai/run-cost
@@ -77,6 +78,8 @@ class FakeAi:
                 if self.path == "/v1/ai/run-cost":
                     return self._json(200, {"runs": {r: outer.run_costs[r] for r in body.get("run_ids", [])
                                                      if r in outer.run_costs}, "mc_per_credit": 1000})
+                if self.path == "/v1/ai/transcribe":
+                    return self._json(200, {"text": outer.transcript, "language": "gujarati"})
                 extra = outer.meta(len(outer.calls)) if outer.meta else {}
                 if self.path == "/v1/ai/image":
                     return self._json(200, {"images": [outer.image], "images_count": 1, "charged_mc": 40,
@@ -318,21 +321,35 @@ class Sites:
         assert out["ok"] is True
         self._only(ai, "classify", "core", "dictation")
 
-    def test_dictation_audio_is_not_sent_anywhere(self, ai):
-        """Server mode: Whisper on this computer. Without the model it says
-        where to get it; with it, the audio is transcribed here and nothing
-        (no AI call, no HTTP post) carries it away."""
+    def test_dictation_goes_to_whisper_large_on_the_server(self, ai):
+        """Owner, 3 Dec 2026 (replaces the 19 Nov rule that audio stays on
+        this computer): the small local model could not follow Gujarati or
+        Hindi mixed with English, so Speak goes back to Whisper large-v3,
+        now through Prism's server. The recording is sent with the lease;
+        the local model is not touched and no chat call is made."""
         from core import voice
-        with mock.patch.object(voice, "local_ready", return_value=False):
-            with pytest.raises(RuntimeError) as e:
-                voice.transcribe(b"RIFF", _cfg())
-        assert "Components" in str(e.value)
+        wav = b"RIFF" + b"\x01" * 64
+        with mock.patch.object(voice, "local_ready", return_value=False), \
+                mock.patch.object(voice, "_local_transcribe") as local:
+            assert voice.transcribe(wav, _cfg()) == ("મને BOQ Excel માં બનાવી આપો", "gujarati")
+        local.assert_not_called()
+        sent = [c for c in ai.calls if c["path"] == "/v1/ai/transcribe"]
+        assert len(sent) == 1 and not ai.chats()
+        assert base64.b64decode(sent[0]["body"]["audio"]) == wav
+        assert sent[0]["body"]["format"] == "wav"
+        assert sent[0]["headers"]["authorization"] == "Bearer PRSMLv1.test-lease"
+        assert voice.speech_ready(_cfg())         # no download needed first
+
+    def test_dictation_falls_back_to_this_computer_when_the_server_refuses(self, ai):
+        from core import voice
+        ai.error = (403, "AI_NOT_AVAILABLE", "AI isn't switched on.", {"reason": "not_enabled"})
         with mock.patch.object(voice, "local_ready", return_value=True), \
-                mock.patch.object(voice, "_local_transcribe", return_value=("hello", "en")), \
-                mock.patch.object(voice.requests, "post") as post:
+                mock.patch.object(voice, "_local_transcribe", return_value=("hello", "en")) as local:
             assert voice.transcribe(b"RIFF", _cfg()) == ("hello", "en")
-        post.assert_not_called()
-        assert not ai.calls
+        local.assert_called_once_with(b"RIFF", english=True)   # any language comes out as English
+        with mock.patch.object(voice, "local_ready", return_value=False):
+            with pytest.raises(ai_client.AiError):
+                voice.transcribe(b"RIFF", _cfg())
 
     def test_boq_prism_agents_use_their_own_roles(self, ai):
         from addons.boq import openrouter_writer as w

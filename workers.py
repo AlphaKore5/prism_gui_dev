@@ -478,6 +478,10 @@ class RecordWorker(_Worker):
     def run(self):
         try:
             wav = CB.voice.record_until(self._stop.is_set)
+            import deps
+            if deps.silent_recording(wav):
+                self.failed.emit(deps.silent_mic_message(deps.input_device_name()))
+                return
             text, lang = CB.voice.transcribe(wav, self.cfg)
             self.done.emit(text, lang)
         except Exception as e:
