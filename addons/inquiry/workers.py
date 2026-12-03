@@ -1,7 +1,9 @@
 """item 56 (4 Nov 2026) -- the inquiry add-on's own background threads.
 Every add-on keeps its own (CONTRIBUTING.md rule 4: every background
-thread subclasses workers._Worker) -- AIMatchWorker, and PaymentSyncWorker
-(30 Nov 2026: payment reminders handed to Prism's server).
+thread subclasses workers._Worker) -- AIMatchWorker, PaymentSyncWorker
+(30 Nov 2026: payment reminders handed to Prism's server), and
+PaymentWhatsAppWorker (1 Dec 2026: is WhatsApp ready; send the reminder
+message to Meta).
 """
 from __future__ import annotations
 
@@ -34,6 +36,28 @@ class AIMatchWorker(_Worker):
             self.done.emit(requests, unmatched)
         except Exception as e:                           # noqa: BLE001
             self.failed.emit(str(e))
+
+
+class PaymentWhatsAppWorker(_Worker):
+    """Ask Prism's server whether payment reminders can go on WhatsApp (email/payments/whatsapp), or send the reminder message to Meta
+    for approval (email/payments/whatsapp_setup). Off the GUI thread: submitting uploads a sample QR to Meta first."""
+
+    done = Signal(dict)            # ladder_wa.status(): {"numbers", "template", "public_url", "ready", "note"}
+    failed = Signal(str, str)      # (message, reason)
+
+    def __init__(self, route: str):
+        super().__init__()
+        self.route = route
+
+    def run(self):
+        import hosted_mail
+        from addons.inquiry import payment_server as PS
+        try:
+            self.done.emit(dict(hosted_mail.call(PS.DOOR, self.route).get("whatsapp") or {}))
+        except hosted_mail.HostedMailError as e:
+            self.failed.emit(str(e), e.reason)
+        except Exception as e:                           # noqa: BLE001
+            self.failed.emit(str(e), "error")
 
 
 class PaymentSyncWorker(_Worker):

@@ -13,6 +13,9 @@ Modal questions go through small `_ask_*` / `_run` methods so tests replace them
 Phase 2 (payment_server.py): with "Send reminders from Prism's server" on in Reminder settings, every change here (and every time the
 view opens) hands the changed ladders to the server and reads back what it sent and any reply, on a PaymentSyncWorker
 (`_start_worker` is the seam tests replace).
+
+Phase 3: an invoice also has the customer's WhatsApp number (from the register's Phone, or asked once and remembered) and, once the
+server made it, a pay page with the UPI QR -- "Copy pay link" copies it (or, before that, the plain upi:// link).
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ import os
 from datetime import date, timedelta
 
 from PySide6.QtCore import QDate, Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QMessageBox, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -263,9 +267,16 @@ class PaymentsPage(QWidget):
         email_row.addWidget(self.p_email, 1)
         self.p_email_btn = C.button(i18n.t("Change…"), "tertiary", small=True, on_click=self.change_email)
         email_row.addWidget(self.p_email_btn)
+        phone_row = QHBoxLayout()
+        phone_row.setSpacing(theme.SPACE_2)
+        self.p_phone = C.label("", role="meta", wrap=True)
+        phone_row.addWidget(self.p_phone, 1)
+        self.p_phone_btn = C.button(i18n.t("Change…"), "tertiary", small=True, on_click=self.change_phone)
+        phone_row.addWidget(self.p_phone_btn)
         for w in (self.p_title, self.p_meta, self.p_money, self.p_status):
             col.addWidget(w)
         col.addLayout(email_row)
+        col.addLayout(phone_row)
 
         grid = QGridLayout()
         grid.setSpacing(theme.SPACE_2)
@@ -277,8 +288,9 @@ class PaymentsPage(QWidget):
             "pause": C.button(i18n.t("Pause reminders"), "secondary", icon_name="bell", on_click=self.toggle_pause),
             "statement": C.button(i18n.t("Statement of account"), "secondary", icon_name="file-text",
                                   on_click=self.save_statement),
+            "link": C.button(i18n.t("Copy pay link"), "secondary", icon_name="copy", on_click=self.copy_pay_link),
         }
-        for n, key in enumerate(("remind", "pay", "promise", "call", "pause", "statement")):
+        for n, key in enumerate(("remind", "pay", "promise", "call", "pause", "statement", "link")):
             grid.addWidget(self.btn[key], n // 2, n % 2)
         col.addLayout(grid)
         self.remove_btn = C.button(i18n.t("Remove this invoice"), "tertiary", small=True, on_click=self.remove)
@@ -339,6 +351,8 @@ class PaymentsPage(QWidget):
             text = (i18n.t("Reminders go from Prism's server, from {address}, at about {hour}:00 on their dates — even with Prism "
                            "closed. A reply stops them.")
                     .replace("{address}", self._sender(ps).get("address", "") or "—").replace("{hour}", str(ps["hour"])))
+            if PS.upi_on(ps):
+                text += " " + i18n.t("The ticked ones go to WhatsApp too, with a UPI QR.")
         self.server_line.setText(text)
 
     def _start_worker(self, worker) -> None:
@@ -548,10 +562,10 @@ class PaymentsPage(QWidget):
         inv = self.current()
         self._current_id = inv.id if inv else self._current_id
         on = inv is not None
-        for w in list(self.btn.values()) + [self.remove_btn, self.p_email_btn]:
+        for w in list(self.btn.values()) + [self.remove_btn, self.p_email_btn, self.p_phone_btn]:
             w.setEnabled(on)
         if not on:
-            for w in (self.p_title, self.p_meta, self.p_money, self.p_status, self.p_email):
+            for w in (self.p_title, self.p_meta, self.p_money, self.p_status, self.p_email, self.p_phone):
                 w.setText("")
             self.p_title.setText(i18n.t("Pick an invoice"))
             self.timeline.clear()
@@ -584,10 +598,19 @@ class PaymentsPage(QWidget):
             status += "\n" + i18n.t("They replied: {text}").replace("{text}", inv.replied[:200])
         if inv.server_note:
             status += "\n" + i18n.t(inv.server_note)
+        ps = self._ps()
+        if inv.wa_note and inv.is_open and PS.upi_on(ps):
+            status += "\n" + i18n.t("WhatsApp: {why}").replace("{why}", i18n.t(inv.wa_note))
         self.p_status.setText(status)
         address = inv.email or R.email_for(self.book, inv.party, self._register_rows())
         self.p_email.setText(i18n.t("E-mail: {address}").replace("{address}", address) if address
                              else i18n.t("No e-mail yet — Prism asks when you remind them."))
+        number = inv.phone or R.phone_for(self.book, inv.party, self._register_rows())
+        self.p_phone.setText(i18n.t("WhatsApp: {number}").replace("{number}", R.shown_phone(number)) if number
+                             else i18n.t("No WhatsApp number yet."))
+        self.btn["link"].setEnabled(inv.is_open and bool(inv.pay_url or PS.upi_ok(ps["upi_vpa"])))
+        self.btn["link"].setToolTip(i18n.t("Copies the invoice's pay page (the UPI QR) to paste in a chat or a mail.")
+                                    if inv.pay_url else i18n.t("Copies a UPI link for the amount pending."))
         blocked = R.can_remind(inv, self.today)
         self.btn["remind"].setEnabled(not blocked)
         self.btn["remind"].setToolTip(i18n.t(blocked) if blocked else "")
@@ -691,6 +714,8 @@ class PaymentsPage(QWidget):
             except ValueError as e:
                 self._tell(i18n.t(str(e)))
                 continue
+            if not inv.phone:
+                inv.phone = R.phone_for(self.book, inv.party, self._register_rows())
             if self._save():
                 self._fill()
                 self.select(inv.id)
@@ -766,6 +791,38 @@ class PaymentsPage(QWidget):
         address = self._ask_email(inv.party, inv.email or R.email_for(self.book, inv.party, self._register_rows()))
         if address:
             self._with_current(lambda i: R.remember_email(self.book, i.party, address))
+
+    def change_phone(self) -> None:
+        inv = self.current()
+        if inv is None:
+            return
+        current = inv.phone or R.phone_for(self.book, inv.party, self._register_rows())
+        dialog = NoteDialog(i18n.t("WhatsApp for {party}").replace("{party}", inv.party), i18n.t(
+            "The number payment reminders go to on WhatsApp, with the country code for a number outside India. Prism remembers it "
+            "for all their invoices."), i18n.t("WhatsApp:"), R.shown_phone(current), i18n.t("Save"), self)
+        if not self._run(dialog):
+            return
+        number = R.clean_phone(dialog.value.text())
+        if not number:
+            self._tell(i18n.t("That does not look like a WhatsApp number."))
+            return
+        self._with_current(lambda i: R.remember_phone(self.book, i.party, number))
+
+    def copy_pay_link(self) -> None:
+        inv = self.current()
+        if inv is None:
+            return
+        ps = self._ps()
+        link = inv.pay_url or (R.upi_link(ps["upi_vpa"], ps["upi_name"], inv.pending, inv.ref_no) if PS.upi_ok(ps["upi_vpa"]) else "")
+        if not link:
+            self._tell(i18n.t("Add your UPI ID in Reminder settings first."))
+            return
+        self._copy(link)
+        self.host.status.setText(i18n.t("Pay link copied: {link}").replace("{link}", link))
+
+    def _copy(self, text: str) -> None:
+        """Tests replace this."""
+        QGuiApplication.clipboard().setText(text)
 
     def _ask_email(self, party: str, current: str = "") -> str:
         dialog = NoteDialog(i18n.t("E-mail for {party}").replace("{party}", party), i18n.t(

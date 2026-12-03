@@ -156,6 +156,7 @@ class Invoice:
     date: date | None = None
     due: date | None = None
     email: str = ""
+    phone: str = ""                       # the customer's WhatsApp number, with the country code (phase 3)
     source: str = "hand"                  # "hand" or "tally"
     inquiry_no: str = ""
     promise: date | None = None           # they said they'd pay by this date: no reminders until then
@@ -172,6 +173,8 @@ class Invoice:
     server_note: str = ""                    # a problem the server reported (a bounce)
     synced: str = ""                         # the hash of what the server holds
     resume: bool = False                     # the owner restarted reminders after a reply: tell the server once
+    pay_url: str = ""                        # the invoice's pay page on Prism's server (a UPI QR), once the server made it
+    wa_note: str = ""                        # why a WhatsApp reminder could not go (no number connected, message not approved...)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     payments: list = field(default_factory=list)   # {"on", "amount", "note", "source"}
     history: list = field(default_factory=list)    # {"on", "what", "detail"}
@@ -194,25 +197,27 @@ class Invoice:
     # ── storage ──
     def to_dict(self) -> dict:
         return {"id": self.id, "party": self.party, "ref_no": self.ref_no, "amount": str(self.amount),
-                "pending": str(self.pending), "date": iso(self.date), "due": iso(self.due), "email": self.email,
+                "pending": str(self.pending), "date": iso(self.date), "due": iso(self.due), "email": self.email, "phone": self.phone,
                 "source": self.source, "inquiry_no": self.inquiry_no, "promise": iso(self.promise),
                 "paused": self.paused, "last_call": iso(self.last_call), "reminders": self.reminders,
                 "last_reminded": iso(self.last_reminded), "paid_on": iso(self.paid_on),
                 "replied": self.replied, "replied_on": iso(self.replied_on), "next_reminder": self.next_reminder,
                 "server_sent": self.server_sent, "server_note": self.server_note, "synced": self.synced, "resume": self.resume,
-                "payments": self.payments, "history": self.history}
+                "pay_url": self.pay_url, "wa_note": self.wa_note, "payments": self.payments, "history": self.history}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Invoice":
         return cls(party=d.get("party", ""), ref_no=d.get("ref_no", ""), amount=money(d.get("amount")),
                    pending=money(d.get("pending")), date=parse_date(d.get("date")), due=parse_date(d.get("due")),
-                   email=d.get("email", ""), source=d.get("source", "hand"), inquiry_no=d.get("inquiry_no", ""),
+                   email=d.get("email", ""), phone=d.get("phone", ""), source=d.get("source", "hand"),
+                   inquiry_no=d.get("inquiry_no", ""),
                    promise=parse_date(d.get("promise")), paused=bool(d.get("paused")),
                    last_call=parse_date(d.get("last_call")), reminders=int(d.get("reminders") or 0),
                    last_reminded=parse_date(d.get("last_reminded")), paid_on=parse_date(d.get("paid_on")),
                    replied=d.get("replied", ""), replied_on=parse_date(d.get("replied_on")),
                    next_reminder=d.get("next_reminder", ""), server_sent=list(d.get("server_sent") or []),
                    server_note=d.get("server_note", ""), synced=d.get("synced", ""), resume=bool(d.get("resume")),
+                   pay_url=d.get("pay_url", ""), wa_note=d.get("wa_note", ""),
                    id=d.get("id") or uuid.uuid4().hex[:12], payments=list(d.get("payments") or []),
                    history=list(d.get("history") or []))
 
@@ -221,6 +226,7 @@ class Invoice:
 class Book:
     invoices: list = field(default_factory=list)
     emails: dict = field(default_factory=dict)        # party_key → address, asked once and remembered
+    phones: dict = field(default_factory=dict)        # party_key → WhatsApp number (digits with the country code)
     credit_days: dict = field(default_factory=dict)   # party_key → days
     removed: list = field(default_factory=list)       # ids of invoices removed by hand whose server ladder must still be stopped
 
@@ -258,14 +264,15 @@ def load(folder: str) -> Book:
     except (OSError, ValueError) as e:
         raise ReadError(f"{FILENAME} could not be read ({e}). Nothing was changed; fix or move the file.") from e
     return Book(invoices=[Invoice.from_dict(d) for d in data.get("invoices", [])],
-                emails=dict(data.get("emails") or {}), credit_days=dict(data.get("credit_days") or {}),
+                emails=dict(data.get("emails") or {}), phones=dict(data.get("phones") or {}),
+                credit_days=dict(data.get("credit_days") or {}),
                 removed=list(data.get("removed") or []))
 
 
 def save(folder: str, book: Book) -> None:
     """Write the whole book atomically (temp file + replace, retried while another program holds it)."""
     os.makedirs(folder, exist_ok=True)
-    data = {"version": 1, "invoices": [i.to_dict() for i in book.invoices], "emails": book.emails,
+    data = {"version": 1, "invoices": [i.to_dict() for i in book.invoices], "emails": book.emails, "phones": book.phones,
             "credit_days": book.credit_days, "removed": book.removed}
     fd, tmp = tempfile.mkstemp(prefix=".receivables-", suffix=".tmp", dir=folder)
     try:
@@ -530,6 +537,63 @@ def email_for(book: Book, party: str, register_rows: list) -> str:
     return best
 
 
+def clean_phone(text: str) -> str:
+    """A WhatsApp number as digits with the country code ("919812345678"), or "" when it cannot be one. A 10-digit number is Indian."""
+    raw = (text or "").strip()
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if raw.startswith("00"):
+        digits = digits[2:]
+    elif not raw.startswith("+"):
+        digits = digits.lstrip("0") if len(digits) > 10 else digits
+        if len(digits) == 10:
+            digits = "91" + digits
+    if not 8 <= len(digits) <= 15 or (digits.startswith("91") and len(digits) == 12 and digits[2] not in "6789"):
+        return ""
+    return digits
+
+
+def shown_phone(digits: str) -> str:
+    """'+91 98123 45678' for an Indian mobile, '+<digits>' otherwise."""
+    if len(digits) == 12 and digits.startswith("91"):
+        return f"+91 {digits[2:7]} {digits[7:]}"
+    return "+" + digits if digits else ""
+
+
+def phone_for(book: Book, party: str, register_rows: list) -> str:
+    """The customer's WhatsApp number: the one the owner gave, else the latest enquiry's phone in the register. "" when neither."""
+    key = party_key(party)
+    if book.phones.get(key):
+        return book.phones[key]
+    best, best_day = "", None
+    for row in register_rows or []:
+        number = clean_phone(row.get("Phone") or "")
+        name = party_key(row.get("Customer") or "")
+        if not number or not name:
+            continue
+        if name == key or (min(len(name), len(key)) >= 6 and (name in key or key in name)):
+            day = parse_date(row.get("Date received")) or date.min
+            if best_day is None or day >= best_day:
+                best, best_day = number, day
+    return best
+
+
+def remember_phone(book: Book, party: str, number: str) -> None:
+    key = party_key(party)
+    book.phones[key] = number
+    for inv in book.invoices:
+        if party_key(inv.party) == key:
+            inv.phone = number
+
+
+def upi_link(vpa: str, name: str, amount: Decimal, note: str = "") -> str:
+    """The UPI deep link (NPCI upi://pay) every UPI app reads; the same one the server's QR holds."""
+    from urllib.parse import quote
+    parts = [("pa", vpa.strip()), ("pn", (name or vpa).strip()), ("am", f"{amount:.2f}"), ("cu", "INR")]
+    if note:
+        parts.append(("tn", note.strip()))
+    return "upi://pay?" + "&".join(f"{k}={quote(str(v), safe='@.-_')}" for k, v in parts)
+
+
 def remember_email(book: Book, party: str, address: str) -> None:
     key = party_key(party)
     book.emails[key] = address.strip()
@@ -722,7 +786,8 @@ def apply_tally(book: Book, plan: ImportPlan, *, mark_gone_paid: bool, register_
     for bill in plan.new:
         inv = Invoice(party=bill.party, ref_no=bill.ref_no, amount=bill.amount or bill.pending, pending=bill.pending,
                       date=bill.date, due=bill.due, source="tally",
-                      email=email_for(book, bill.party, register_rows or []))
+                      email=email_for(book, bill.party, register_rows or []),
+                      phone=phone_for(book, bill.party, register_rows or []))
         if inv.amount > inv.pending:
             inv.payments.append({"on": "", "amount": str(inv.amount - inv.pending), "note": "Paid before import",
                                  "source": "tally"})

@@ -160,6 +160,36 @@ Does it answer the asks?
   (on/off, account, hour, usual credit, five rungs: on, days, statement, wording) instead of a 5th setup tab (the spring branch owns
   tab 5). Desktop ladder checked end-to-end through the real engine: 5 reminders on their dates.
 
+### Phase 3 as built (1-Dec-2026, branch `feat/payments-whatsapp-upi` in all three repos)
+
+- **What the customer gets:** on each reminder the owner ticks for WhatsApp, one Meta-approved *utility* message
+  `prism_payment_due` from the owner's WhatsApp number. Its header is a picture of a UPI QR for the amount pending, and it has a
+  "Pay by UPI" button (the invoice's pay page) plus "Already paid" and "Call me". Every e-mail reminder also says "Pay by UPI: <link>".
+- **Plain UPI** (`upi://pay?pa=…&am=…`): no gateway and no fee, so nothing tells Prism when the money arrives. "Already paid",
+  "Call me" or any WhatsApp message after a reminder stops that invoice's reminders on both channels and puts it on Call today. Only
+  the owner marks it paid, as with an e-mail reply.
+- **prism-wa:** `ladder_wa.py`, plus migration 0033: `to_phone`, `wa_step`, `wa_due_at`, `wa_note`, `upi`, `pay_token` on
+  `email_enrolments`, and the new table `email_wa_sends`.
+  - Each rung can go by e-mail (`"email"`), by WhatsApp (`"wa"`) or both, and the two channels keep separate places in the schedule.
+  - Only the latest overdue WhatsApp rung goes. Each one is written down unique per invoice and rung, and the outbox's own key
+    (`payladder:<id>:<rung>`) is a second guard against sending twice.
+  - `/pay/<token>` and `/pay/<token>.png` are the public pay page and QR. The QR is drawn with segno 1.6.1, pure Python.
+  - New routes `email/payments/whatsapp` (status) and `email/payments/whatsapp_setup` (submits the template, uploading a sample QR
+    as its header).
+  - The server's address is written down at sync, because the separate worker (render.yaml) has no `RENDER_EXTERNAL_URL`.
+  - 28 tests.
+- **Licence server:** the two routes on `/v1/payments`. Submitting the template is limited per seat, like a mailbox login. 30 route
+  tests.
+- **App:**
+  - Reminder settings has a WhatsApp section: the on switch, the UPI ID (defaults to Quotation details), the name on the QR, a
+    "WhatsApp too" column per reminder, and Check / "Send the message to Meta".
+  - The invoice panel shows the customer's WhatsApp number (from the register's Phone, or asked once and remembered per customer),
+    "Copy pay link" (the pay page, or a plain upi:// link before the server has made one), and any WhatsApp problem.
+  - A customer with only a WhatsApp number still gets reminders.
+  - 24 tests.
+- **Not done:** UPI QR on the statement and proforma PDFs; WhatsApp "Remind now" from the desktop; a Meta payment gateway (Razorpay or
+  WhatsApp Pay order_details), which would confirm payment automatically.
+
 ### Setup ("Payments", in Inquiry setup)
 
 Default credit days (and per customer), the ladder (days and the five messages, each editable, firmer as it goes), office hours, which
