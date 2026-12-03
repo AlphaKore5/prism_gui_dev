@@ -1005,6 +1005,7 @@ class LeadsCockpit(QWidget):
     emailsRequested = Signal(list)          # Find e-mails — an Apollo preview row is revealed, anyone else found
     phonesRequested = Signal(list)          # Find phones: each company's published number
     mobilesRequested = Signal(list)         # Get mobile numbers: each person's own, only when asked
+    movedRequested = Signal(list)           # Check who's moved: where each person works now
     exportRequested = Signal(list)
     saveListRequested = Signal(list)
     sequenceRequested = Signal(list)
@@ -1015,7 +1016,7 @@ class LeadsCockpit(QWidget):
     # 23-Sep-2026. removedRequested: the rail's "N removed", to restore.
     removeRequested = Signal(list)
     removedRequested = Signal()
-    importRequested = Signal(str)           # "contacts" | "accounts"
+    importRequested = Signal(str)           # "contacts" | "accounts" | "check" (Check a list)
     tabChanged = Signal(str)                # "total" | "net_new" | "saved"
     pageRequested = Signal(int)             # 0-based
     sortChanged = Signal(str)               # a _SORTS key
@@ -1289,6 +1290,10 @@ class LeadsCockpit(QWidget):
         a.triggered.connect(lambda: self.importRequested.emit("contacts"))
         a = menu.addAction(i18n.t("Accounts — companies from a CSV or Excel file…"))
         a.triggered.connect(lambda: self.importRequested.emit("accounts"))
+        menu.addSeparator()
+        # A customer's own list, checked rather than imported (prospector/list_check.py).
+        a = menu.addAction(i18n.t("Check a list — who has moved, and are the numbers right…"))
+        a.triggered.connect(lambda: self.importRequested.emit("check"))
         lay.addWidget(self._import_btn, 0, Qt.AlignVCenter)
         return bar
 
@@ -1870,6 +1875,13 @@ class LeadsCockpit(QWidget):
         self._b_mobiles = QPushButton("Get mobile numbers")
         self._mobile_left = None            # numbers left this month (None: no limit known)
         self._mobile_why_not = ""           # plain words when the month's promise is used up
+        # Where each ticked person works now (prospector/moved.py): an occasional action, so it
+        # folds into More early on a narrow window.
+        self._b_moved = QPushButton("Check who's moved")
+        self._b_moved.setToolTip(
+            "Check whether each ticked person still works at the company you have for them, and "
+            "where they work now. Someone checked in the last 30 days is not checked again."
+            + (" A credit is used only for a person whose profile is found." if gateway.pooled() else ""))
         self._b_save = QPushButton("Add to list")
         self._b_export = QPushButton("Export")
         # Apollo's Edit > Set stage: where the selected contacts stand with
@@ -1900,6 +1912,7 @@ class LeadsCockpit(QWidget):
         self._b_emails.clicked.connect(lambda: self.emailsRequested.emit(self.selected()))
         self._b_phones.clicked.connect(lambda: self.phonesRequested.emit(self.selected()))
         self._b_mobiles.clicked.connect(lambda: self.mobilesRequested.emit(self.selected()))
+        self._b_moved.clicked.connect(lambda: self.movedRequested.emit(self.selected()))
         self._b_save.clicked.connect(lambda: self.saveListRequested.emit(self.selected()))
         self._b_export.clicked.connect(lambda: self.exportRequested.emit(self.selected()))
         self._b_qualify.clicked.connect(lambda: self.qualifyRequested.emit(self.selected()))
@@ -1915,8 +1928,8 @@ class LeadsCockpit(QWidget):
         self._sel_all_wanted = False        # only some of the visible rows are ticked
         self._bulk_folded: list = []
         for b in (self._b_contact, self._b_remove, self._b_verify, self._b_emails,
-                  self._b_phones, self._b_mobiles, self._b_save, self._b_export, self._b_stage,
-                  self._b_qualify, self._b_more, self._b_seq):
+                  self._b_phones, self._b_mobiles, self._b_moved, self._b_save, self._b_export,
+                  self._b_stage, self._b_qualify, self._b_more, self._b_seq):
             b.setCursor(Qt.PointingHandCursor)
             lay.addWidget(b)
         self._bulk_bar_w = bar
@@ -2002,11 +2015,11 @@ class LeadsCockpit(QWidget):
 
     def _bulk_actions(self) -> tuple:
         """In _HELP_BULK's order: Save, Remove, Verify, Find e-mails, Find phones,
-        Add to list, Export, Set stage, Qualify & draft, Add to sequence — then Get mobile numbers,
-        which the tour does not name."""
+        Add to list, Export, Set stage, Qualify & draft, Add to sequence — then Get mobile numbers
+        and Check who's moved, which the tour does not name."""
         return (self._b_contact, self._b_remove, self._b_verify, self._b_emails,
                 self._b_phones, self._b_save, self._b_export, self._b_stage,
-                self._b_qualify, self._b_seq, self._b_mobiles)
+                self._b_qualify, self._b_seq, self._b_mobiles, self._b_moved)
 
     def _wanted(self, button: QPushButton) -> bool:
         """An action the run can still use. Qualify, Find e-mails and Find phones
@@ -2034,13 +2047,14 @@ class LeadsCockpit(QWidget):
         stubs ("emov", "i seq"). Folded, Remove is still in More, by name. From
         6 "Clear selection" goes too (_fit_bulk): the header tick clears as well."""
         (_contact, remove, verify, emails, phones, add_list, export, stage, qualify,
-         _seq, mobiles) = actions
+         _seq, mobiles, moved) = actions
         every_extra = (verify, phones, mobiles, add_list, stage, export, qualify, emails)
-        return {2: (verify, phones, mobiles, add_list, stage),
-                3: (verify, phones, mobiles, add_list, stage, export, qualify),
-                4: every_extra,
-                5: every_extra + (remove,),
-                6: every_extra + (remove,)}.get(level, ())
+        # Check who's moved is occasional: it folds first, with Find phones and Get mobile numbers.
+        return {2: (verify, phones, mobiles, moved, add_list, stage),
+                3: (verify, phones, mobiles, moved, add_list, stage, export, qualify),
+                4: every_extra + (moved,),
+                5: every_extra + (remove, moved),
+                6: every_extra + (remove, moved)}.get(level, ())
 
     def _bulk_need(self, level: int) -> int:
         """The width the bulk bar needs at a compaction level: 0 is all of it;
@@ -2803,6 +2817,8 @@ class LeadsCockpit(QWidget):
         self._phones_wanted = any(needs_phone(d) for d in self._dossiers + picked)
         self._b_phones.setEnabled(any(needs_phone(d) for d in picked))
         self._refresh_mobiles_button(picked)
+        from prospector import moved as _moved
+        self._b_moved.setEnabled(any(_moved.can_check(getattr(d, "lead", None)) for d in picked))
 
         # The header's box speaks for THIS page, as Apollo's does.
         ticked = len([i for i in self._checked if i not in self._hidden])
@@ -2841,7 +2857,7 @@ class LeadsCockpit(QWidget):
         """Get mobile numbers: armed when someone ticked can be looked up and the month has numbers
         left. Disabled, the tooltip says WHY — never a silent grey button."""
         from prospector import mobiles
-        can = [d for d in picked if mobiles.needs_mobile(getattr(d, "lead", None))]
+        can = [d for d in picked if mobiles.can_ask(getattr(d, "lead", None))]
         if not picked:
             why = i18n.t("Tick the people you want a mobile number for.")
         elif not can:
@@ -3932,6 +3948,7 @@ class LeadsWorkspace(QWidget):
     emailsRequested = Signal(list)
     phonesRequested = Signal(list)
     mobilesRequested = Signal(list)
+    movedRequested = Signal(list)
     exportRequested = Signal(list)
     saveListRequested = Signal(list)
     sequenceRequested = Signal(list)
@@ -3964,7 +3981,7 @@ class LeadsWorkspace(QWidget):
         import paths
         self._folder = leads_folder or paths.user_folder("Documents", "Prism Leads")
         self.leads = LeadsCockpit()
-        for name in ("verifyRequested", "emailsRequested", "phonesRequested", "mobilesRequested",
+        for name in ("verifyRequested", "emailsRequested", "phonesRequested", "mobilesRequested", "movedRequested",
                      "exportRequested", "saveListRequested", "sequenceRequested",
                      "qualifyRequested",
                      "saveContactsRequested", "stageRequested", "removeRequested",

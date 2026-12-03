@@ -55,7 +55,7 @@ from addons.leads.filter_panel import (
 )
 from addons.leads.credits_page import CreditPopover, CreditUsageDialog, UpgradeDialog
 from addons.leads.workers import (CreditsCallWorker, CreditsWorker, LeadsEmailWorker,
-                                  LeadsExportWorker, LeadsMobileWorker, LeadsPhoneWorker, LeadsRevealWorker,
+                                  LeadsExportWorker, LeadsListCheckWorker, LeadsMobileWorker, LeadsMovedWorker, LeadsPhoneWorker, LeadsRevealWorker,
                                   LeadsQualifyWorker,
                                   LeadsSendWorker, LeadsSessionLoadWorker,
                                   LeadsVerifyWorker, SourceWorker, outside_filters)
@@ -1258,6 +1258,11 @@ class LeadsWorkbench(QWidget):
         self._undo_btn = C.button(i18n.t("Undo"), "link", on_click=self._undo_remove)
         self._undo_btn.hide()
         nl.addWidget(self._undo_btn)
+        # The monthly reminder's own button: it asks (and prices) before anything is checked.
+        self._moved_btn = C.button(i18n.t("Check who's moved"), "link", on_click=self._check_moved_due)
+        self._moved_btn.hide()
+        self._moved_reminded = False        # once a session: a reminder, not a nag
+        nl.addWidget(self._moved_btn)
         nl.addWidget(self._summary, 1)
         self._notice.setVisible(False)
         self._root.addWidget(self._notice)
@@ -1275,6 +1280,7 @@ class LeadsWorkbench(QWidget):
         self._cockpit.emailsRequested.connect(self._find_emails)
         self._cockpit.phonesRequested.connect(self._find_phones)
         self._cockpit.mobilesRequested.connect(self._find_mobiles)
+        self._cockpit.movedRequested.connect(self._check_moved)
         self._cockpit.saveListRequested.connect(self._save_list)
         self._cockpit.exportRequested.connect(self._export_selected)
         self._cockpit.sequenceRequested.connect(self._add_to_sequence)
@@ -1396,6 +1402,7 @@ class LeadsWorkbench(QWidget):
 
     def _on_pool_loaded(self, contacts, runs):
         self._contacts = list(contacts or ())
+        self._remind_moved()
         loaded = {r[0]: r for r in runs or ()}
         # The run on screen keeps ITS objects: the workers verify, enrich and
         # qualify those leads in place, and a copy read from disk would not
@@ -2011,7 +2018,8 @@ class LeadsWorkbench(QWidget):
             self._status.setText(i18n.t(
                 "Wait for the job that is running to finish, then try again."))
             return
-        self._enrich_queue = [(dos, f) for f in ("reveal", "email", "phone", "mobile", "company", "qualify")
+        self._enrich_queue = [(dos, f) for f in ("reveal", "email", "phone", "mobile", "moved",
+                                                 "new_company", "company", "qualify")
                               if f in (fields or ())]
         self._next_enrichment()
 
@@ -2028,6 +2036,10 @@ class LeadsWorkbench(QWidget):
                 self._find_phones([dos])
             elif what == "mobile":
                 self._find_mobiles([dos])
+            elif what == "moved":
+                self._check_moved([dos])
+            elif what == "new_company":
+                self._add_at_new_company(dos.lead)
             elif what == "company":
                 self._enrich_company(dos.lead)
             elif what == "qualify":
@@ -2093,6 +2105,9 @@ class LeadsWorkbench(QWidget):
         if self._jobs:
             self._status.setText(i18n.t(
                 "Wait for the current job to finish, then import."))
+            return
+        if kind == "check":
+            self._check_list()
             return
         from PySide6.QtWidgets import QDialog
         from addons.leads.import_wizard import ImportWizard
@@ -3113,17 +3128,20 @@ class LeadsWorkbench(QWidget):
         if not dossiers or self._jobs:
             return
         from prospector import mobiles
-        leads = [d.lead for d in dossiers if mobiles.needs_mobile(d.lead)]
+        pooled = self._pooled()
+        # Exa is asked first (3-Dec-2026: right for 50% of people); it needs only a name and a company,
+        # so a person with no company website can still be looked up when Exa is there to ask.
+        exa = mobiles.exa_on(self.cfg)
+        leads = [d.lead for d in dossiers if mobiles.can_ask(d.lead, self.cfg)]
         if not leads:
             self._status.setText(i18n.t(
                 "Those people already have a mobile number, or Prism has no company website "
                 "to look one up with."))
             return
-        pooled = self._pooled()
-        if not pooled and not _monid_ready(self.cfg):
+        if not pooled and not (_monid_ready(self.cfg) or exa):
             self._status.setText(i18n.t(
                 "Finding a person's mobile number runs on Prism's credits, or on your own "
-                "Monid key (MONID_API_KEY) — neither is set up."))
+                "Exa key or Monid key (MONID_API_KEY) — neither is set up."))
             return
         if pooled:
             blocked = self._pool_blocker("mobile")
@@ -3156,8 +3174,8 @@ class LeadsWorkbench(QWidget):
         price = gateway.rate("phone_mobile", 4)
         lines = [i18n.t("Look up the mobile number for {n} people — up to {c}.").format(
                      n=n, c=self._cr(n * price)),
-                 i18n.t("Prism asks three data sources in turn for each person's own mobile number, "
-                        "cheapest first. It can take a minute or two. A credit is used only for a "
+                 i18n.t("Prism asks Exa first, then three data sources in turn for anyone Exa "
+                        "did not find. It can take a few minutes. A credit is used only for a "
                         "number found. Nothing is called or checked beyond its format.")]
         quota = self._mobile_quota_line(n)
         if quota:
@@ -3221,6 +3239,217 @@ class LeadsWorkbench(QWidget):
         if given and self._res is not None and (self._res.dossiers
                                                 or getattr(self._res, "all_leads", None)):
             self._start_export(self._autosave_dir(), announce=False)
+
+    # ── Check who's moved ────────────────────────────────────────────────────
+    # 3-Dec-2026: 36 of 252 people in a customer's list had left the company it named. Asked only
+    # when the user presses (the button, the person's panel, or the monthly reminder's link):
+    # nothing is ever checked, or spent, on its own.
+
+    def _moved_ready(self) -> str:
+        """Why Check who's moved cannot run, in words, or ''."""
+        if self._pooled():
+            return self._pool_blocker("person_check")
+        from prospector import signals
+        if not signals.exa_key(self.cfg):
+            return i18n.t("Checking who has moved needs Prism's credits or your own Exa key.")
+        return ""
+
+    def _check_moved(self, dossiers):
+        if not dossiers or self._jobs:
+            return
+        from prospector import moved
+        picked = [d.lead for d in dossiers if moved.can_check(d.lead)]
+        leads = [lead for lead in picked if moved.needs_check(lead)][:moved.LIMIT]
+        if not leads:
+            self._status.setText(i18n.t(
+                "Everyone ticked was checked in the last 30 days, or has no name and company to "
+                "check with.") if picked else i18n.t("Tick people with a name and a company to check."))
+            return
+        blocked = self._moved_ready()
+        if blocked:
+            self._status.setText(blocked)
+            return
+        if not self._confirm_moved(len(leads)):
+            return
+        self._set_running(True)
+        self._acted = list(leads)
+        self._moved_btn.hide()
+        self._status.setText(i18n.t("Checking where {n} people work now…").format(n=len(leads)))
+        self._moved_worker = LeadsMovedWorker(leads, self.cfg)
+        self._moved_worker.progress.connect(lambda i, n: self._status.setText(
+            i18n.t("Checked {i} of {n} people…").format(i=i, n=n)))
+        self._moved_worker.done.connect(self._on_moved_checked)
+        self._moved_worker.failed.connect(self._on_failed)
+        self._job_started()
+        self._moved_worker.start()
+
+    def _confirm_moved(self, n: int) -> bool:
+        """Asks first, with the most it can cost. Tests patch this."""
+        if self._pooled():
+            price = gateway.rate("person_check", 1)
+            return self._confirm_pool(i18n.t("Check who's moved"), [
+                i18n.t("Check where {n} people work now — up to {c}.").format(n=n, c=self._cr(n * price)),
+                i18n.t("Prism looks up each person's professional profile and reads the job it marks "
+                       "as current. A credit is used only for a person whose profile is found. "
+                       "Someone checked in the last 30 days is not checked again.")])
+        answer = QMessageBox.question(
+            self, i18n.t("Check who's moved"),
+            i18n.t("Check where {n} people work now with your Exa key? Each person is one Exa "
+                   "search, about ₹{inr} each.").format(n=n, inr=1))
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _on_moved_checked(self, counts) -> None:
+        idle = self._job_done()
+        counts = counts if isinstance(counts, dict) else {}
+        asked, moved_n, still, unknown, failed = (int(counts.get(k, 0)) for k in
+                                                  ("asked", "moved", "still", "unknown", "failed"))
+        self._save_session()
+        if not self._keep_as_contacts(getattr(self, "_acted", []), "moved"):
+            self._rebuild_pool_keep_page()
+        if idle:
+            self._set_running(False)
+        said = [i18n.t(w) for w in dict.fromkeys(str(w).strip() for w in (counts.get("why") or ())) if w]
+        if failed and not asked:
+            parts = [i18n.t("Nobody could be checked.")] + said
+        else:
+            parts = [i18n.t("Checked {a} people: {m} moved company, {s} still there.").format(
+                a=asked, m=moved_n, s=still)]
+            if unknown:
+                parts.append(i18n.t("{n} couldn't be told (no current job on their profile).").format(n=unknown))
+            if moved_n:
+                parts.append(i18n.t("Open someone who moved to add them at their new company."))
+            if failed:
+                parts.append(i18n.t("{n} couldn't be checked.").format(n=failed))
+            parts += said
+        self._status.setText("   ·   ".join(parts) + self._used_note())
+
+    # ── Check a list ─────────────────────────────────────────────────────────
+    # A customer's own file, checked rather than imported: who has moved, and each person's mobile
+    # looked up from their name and company (never the list's own number) and compared with it.
+    # The answer is an Excel report the customer keeps; nothing goes into Leads.
+
+    def _check_list(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(
+            self, i18n.t("Check a list"), self._autosave_dir(),
+            i18n.t("Sheets (*.csv *.xlsx)"))
+        if path:
+            self._check_list_file(path)
+
+    def _check_list_file(self, path: str) -> None:
+        """The file read, priced, asked about, then checked. Tests call this with a path."""
+        from prospector import importing
+        try:
+            _name, header, rows = importing.read_table(path)
+            leads, _skipped = importing.contacts_from_rows(
+                header, rows, importing.guess_mapping(header, "contacts"))
+        except Exception as e:                              # noqa: BLE001
+            self._status.setText(i18n.t("Couldn't read that file: {err}").format(err=e))
+            return
+        leads = [lead for lead in leads if lead.name and lead.company]
+        if not leads:
+            self._status.setText(i18n.t("That file has no rows with a person's name and a company."))
+            return
+        blocked = self._moved_ready()
+        if blocked:
+            self._status.setText(blocked)
+            return
+        if not self._confirm_list_check(len(leads)):
+            return
+        self._list_check_source = path
+        self._set_running(True)
+        self._status.setText(i18n.t("Checking {n} people from the list — this can take a few minutes…").format(
+            n=len(leads)))
+        self._list_worker = LeadsListCheckWorker(leads, self.cfg)
+        self._list_worker.progress.connect(lambda i, n: self._status.setText(
+            i18n.t("Checked {i} of {n} steps…").format(i=i, n=n)))
+        self._list_worker.done.connect(self._on_list_checked)
+        self._list_worker.failed.connect(self._on_failed)
+        self._job_started()
+        self._list_worker.start()
+
+    def _confirm_list_check(self, n: int) -> bool:
+        """The most it can cost, said first. Tests patch this."""
+        if self._pooled():
+            most = n * (gateway.rate("person_check", 1) + gateway.rate("phone_mobile", 4))
+            return self._confirm_pool(i18n.t("Check a list"), [
+                i18n.t("Check {n} people — up to {c}.").format(n=n, c=self._cr(most)),
+                i18n.t("For each person Prism checks where they work now, then looks up their mobile "
+                       "from their name, designation and company — not from the list's number — and "
+                       "compares the two. Credits are used only for profiles and numbers found. You "
+                       "get an Excel report; nothing is added to Leads.")])
+        answer = QMessageBox.question(
+            self, i18n.t("Check a list"),
+            i18n.t("Check {n} people with your own keys? Each person is one Exa search and a mobile "
+                   "lookup; you get an Excel report, and nothing is added to Leads.").format(n=n))
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _on_list_checked(self, result) -> None:
+        idle = self._job_done()
+        if idle:
+            self._set_running(False)
+        result = result if isinstance(result, dict) else {}
+        rows, counts = result.get("rows") or [], result.get("counts") or {}
+        path = self._list_report_path()
+        saved = ""
+        if rows and path:
+            from prospector import list_check
+            try:
+                list_check.write_report(rows, path)
+                saved = path
+            except OSError as e:
+                self._status.setText(i18n.t("Couldn't save the report: {err}").format(err=e))
+                return
+        parts = [i18n.t("Checked {n} people: {same} numbers confirmed, {diff} different, {none} not found; "
+                        "{moved} have moved company.").format(
+            n=len(rows), same=counts.get("same", 0), diff=counts.get("different", 0),
+            none=counts.get("not_found", 0), moved=counts.get("moved", 0))]
+        if saved:
+            parts.append(i18n.t("Report saved: {path}").format(path=saved))
+        parts += [i18n.t(w) for w in result.get("why") or () if w]
+        self._status.setText("   ·   ".join(parts) + self._used_note())
+
+    def _list_report_path(self) -> str:
+        """Where the report goes: asked, next to the list. Tests patch this."""
+        from PySide6.QtWidgets import QFileDialog
+        src = getattr(self, "_list_check_source", "") or os.path.join(self._autosave_dir(), "list")
+        stem = os.path.splitext(src)[0]
+        path, _ = QFileDialog.getSaveFileName(self, i18n.t("Save the report"), stem + " — checked.xlsx",
+                                              i18n.t("Excel workbook (*.xlsx)"))
+        return path
+
+    def _remind_moved(self) -> None:
+        """Once a session, when saved contacts have not been checked for 30 days: say how many, with
+        a link that asks (and prices) before anything is checked. Never spends on its own."""
+        if self._moved_reminded or self._jobs:
+            return
+        from prospector import moved
+        due = moved.due([c.lead for c in self._contacts])
+        if not due or self._status.text().strip():
+            return
+        self._moved_reminded = True
+        self._status.setText(i18n.t("{n} saved contacts haven't been checked for a month — some may "
+                                    "have moved company.").format(n=len(due)))
+        self._moved_btn.show()
+
+    def _check_moved_due(self) -> None:
+        """The reminder's link: the saved contacts that are due, through the same ask as the button."""
+        from types import SimpleNamespace
+        from prospector import moved
+        self._moved_btn.hide()
+        due = moved.due([c.lead for c in self._contacts])
+        self._check_moved([SimpleNamespace(lead=lead) for lead in due])
+
+    def _add_at_new_company(self, lead) -> None:
+        """The person as a new contact at the company they moved to: someone who knew you at their
+        old company is a warm lead at the new one."""
+        from prospector import moved
+        new = moved.at_new_company(lead)
+        if new is None:
+            return
+        self._keep_as_contacts([new], "new_company")
+        self._status.setText(i18n.t("Added {name} at {company} as a new contact.").format(
+            name=new.name, company=new.company))
 
     def _qualify_selected(self, dossiers):
         """Qualify & draft the checked people the run sourced but never

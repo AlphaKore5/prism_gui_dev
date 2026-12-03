@@ -179,7 +179,7 @@ class CockpitBehaviour(unittest.TestCase):
         self.c.importRequested.connect(got.append)
         for action in self.c._import_btn.menu().actions():
             action.trigger()
-        self.assertEqual(got, ["contacts", "accounts"])
+        self.assertEqual(got, ["contacts", "accounts", "check"])     # "check": Check a list (3-Dec-2026)
 
     def test_research_with_ai_arms_its_items_as_their_buttons_are(self):
         """A pick that silently did nothing was 22-Sep's "Nothing changes at
@@ -1920,13 +1920,15 @@ class ImportIsItsOwnAction(_Workbench):
         from PySide6.QtWidgets import QDialog
         from addons.leads import imports as IM
         from addons.leads.import_wizard import ImportWizard
-        opened = []
+        opened, checked = [], []
         wb = self._WB.LeadsWorkbench({})
+        wb._check_list = lambda: checked.append(True)       # Check a list picks a file, not the wizard
         with mock.patch.object(ImportWizard, "exec",
                                lambda w: opened.append(w.kind) or QDialog.Rejected):
             for action in wb._cockpit.leads._import_btn.menu().actions():
                 action.trigger()
         self.assertEqual(opened, ["contacts", "accounts"])
+        self.assertEqual(checked, [True])
         self.assertEqual(IM.list_imports(self._imports), [])
         self.assertEqual(_FakeSourceWorker.made, [])
 

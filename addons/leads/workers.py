@@ -510,6 +510,48 @@ class LeadsMobileWorker(_Worker):
             self.failed.emit(str(e))
 
 
+class LeadsMovedWorker(_Worker):
+    """Check who's moved: where each SELECTED person works now (prospector/moved.py), off the UI
+    thread. `done` carries moved.check's counts — {"asked", "moved", "still", "unknown",
+    "failed", "why"}."""
+    progress = Signal(int, int)
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, leads: list, cfg: dict):
+        super().__init__()
+        self.leads, self.cfg = list(leads or []), _run_cfg(cfg)
+
+    def run(self):
+        try:
+            from prospector import moved
+            self.done.emit(moved.check(self.leads, self.cfg,
+                                       on_progress=lambda i, n: self.progress.emit(i, n)))
+        except Exception as e:                          # noqa: BLE001
+            self.failed.emit(str(e))
+
+
+class LeadsListCheckWorker(_Worker):
+    """Check a list (prospector/list_check.py): who has moved, and each person's mobile looked up
+    blind and compared with the list's own number, off the UI thread. `done` carries
+    list_check.check's {"rows", "counts", "why"}."""
+    progress = Signal(int, int)
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, leads: list, cfg: dict):
+        super().__init__()
+        self.leads, self.cfg = list(leads or []), _run_cfg(cfg)
+
+    def run(self):
+        try:
+            from prospector import list_check
+            self.done.emit(list_check.check(self.leads, self.cfg,
+                                            on_progress=lambda i, n: self.progress.emit(i, n)))
+        except Exception as e:                          # noqa: BLE001
+            self.failed.emit(str(e))
+
+
 class LeadsQualifyWorker(_Worker):
     """Qualify and draft the leads the user ticked, off the UI thread — the
     cockpit's "Qualify & draft". A leads-sheet-only run, or everyone past a full

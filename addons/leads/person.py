@@ -76,7 +76,9 @@ _VIA_WORDS = {"import": "Imported from a CSV", "save": "Saved as a contact",
               "list": "Added to a list — saved as a contact",
               "email": "E-mail looked up — saved as a contact",
               "phone": "Phone number looked up — saved as a contact",
-              "buyers": "Accepted from Find buyers — saved as a contact"}
+              "buyers": "Accepted from Find buyers — saved as a contact",
+              "moved": "Checked whether they moved company — saved as a contact",
+              "new_company": "Added at the company they moved to"}
 _EDIT_FIELDS = (("name", "Name"), ("title", "Title"), ("company", "Company"),
                 ("email", "E-mail"), ("phone", "Phone"), ("industry", "Industry"),
                 ("location", "Location"), ("linkedin", "LinkedIn"),
@@ -809,6 +811,34 @@ class PersonPanel(QWidget):
                 note = _label(why_not, "pMuted")
                 note.setWordWrap(True)
                 col.addWidget(note)
+        # Where they work now, once "Check who's moved" asked (prospector/moved.py, 3-Dec-2026).
+        from prospector import moved as _moved
+        job = _moved.job_of(lead)
+        checked = evidence.when((job or {}).get("checked_at") or "") or i18n.t("recently")
+        if _moved.moved(lead):
+            moved_row = QHBoxLayout()
+            moved_row.setSpacing(theme.SPACE_2)
+            moved_row.addWidget(_pill(i18n.t("Moved"), theme.NEUTRAL[700], theme.NEUTRAL[200]),
+                                0, Qt.AlignVCenter)
+            moved_row.addWidget(_label(i18n.t("checked {when}").format(when=checked), "pMuted"), 1)
+            col.addLayout(moved_row)
+            now = (i18n.t("Now {title} at {company}").format(title=job["title"], company=job["employer"])
+                   if job.get("title") else i18n.t("Now at {company}").format(company=job["employer"]))
+            self.moved_now = _label(now, "pVal", select=True)
+            col.addWidget(self.moved_now)
+            self.add_new_company = _link(i18n.t("Add them at their new company…"),
+                                         lambda: self.enrichRequested.emit(self.view.row, ["new_company"]))
+            self.add_new_company.setToolTip(i18n.t(
+                "Save {name} as a new contact at {company}: someone who knew you at their old company "
+                "is a warm lead at the new one.").format(name=_text(lead.name), company=job["employer"]))
+            col.addWidget(self.add_new_company)
+        elif job and job.get("still_at") == "yes":
+            col.addWidget(_label(i18n.t("Still at {company} · checked {when}").format(
+                company=_text(lead.company), when=checked), "pMuted"))
+        elif _moved.can_check(lead):
+            self.check_moved = _link(i18n.t("Check if they've moved…"),
+                                     lambda: self.enrichRequested.emit(self.view.row, ["moved"]))
+            col.addWidget(self.check_moved)
         # LinkedIn only when it is LinkedIn; the page a search found them on
         # (an Exa people page) is its own link (identity.move_profile_link).
         for key, icon_name, text in (("linkedin", "linkedin", "LinkedIn profile"),
