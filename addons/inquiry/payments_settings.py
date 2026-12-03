@@ -4,11 +4,14 @@ Inquiry — Reminder settings (the Payments view)
 Whether payment reminders go from Prism's server on their dates (with Prism closed), from which of the owner's sending accounts, at
 what hour, and the ladder itself: which reminders go, how many days from the due date, which carry the statement of account, and the
 words of each (Prism's wording until the owner writes their own). Saved under cfg["inquiry"]["payments"] (payment_server.settings_of).
+
+WhatsApp (phase 3, 1-Dec-2026): which reminders also go to the customer's WhatsApp, the UPI ID and name the QR pays, and whether the
+owner's WhatsApp is ready (one number connected, the reminder message approved by Meta) -- with a button that sends the message to Meta.
 """
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QGridLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox,
+    QCheckBox, QComboBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox,
 )
 
 import i18n
@@ -90,6 +93,7 @@ class PaymentsSettingsDialog(PrismDialog):
         grid = QGridLayout()
         grid.addWidget(C.label(i18n.t("Days from the due date"), role="meta"), 0, 2)
         grid.addWidget(C.label(i18n.t("Statement attached"), role="meta"), 0, 3)
+        grid.addWidget(C.label(i18n.t("WhatsApp too"), role="meta"), 0, 4)
         self.rows = []
         for n, r in enumerate(self.ps["rungs"], start=1):
             name = PS.RUNG_NAMES[r["key"]]
@@ -100,21 +104,80 @@ class PaymentsSettingsDialog(PrismDialog):
             days.setValue(r["days"])
             attach = QCheckBox()
             attach.setChecked(r["attach"])
+            wa = QCheckBox()
+            wa.setChecked(r["wa"])
             words = C.button(i18n.t("Wording…"), "tertiary", small=True)
-            row = {"key": r["key"], "on": on, "days": days, "attach": attach, "subject": r["subject"], "body": r["body"]}
+            row = {"key": r["key"], "on": on, "days": days, "attach": attach, "wa": wa, "subject": r["subject"], "body": r["body"]}
             words.clicked.connect(lambda _c=False, row=row: self._edit_words(row))
             grid.addWidget(on, n, 0, 1, 2)
             grid.addWidget(days, n, 2)
             grid.addWidget(attach, n, 3)
-            grid.addWidget(words, n, 4)
+            grid.addWidget(wa, n, 4)
+            grid.addWidget(words, n, 5)
             self.rows.append(row)
         self.body.addLayout(grid)
         note = C.label(i18n.t(
             "A reply from the customer stops their reminders and puts them on Call today. Paid, paused or promised invoices are "
             "updated on the server the next time the Payments view is open."), role="meta", wrap=True)
         self.body.addWidget(note)
+        self._build_whatsapp()
         self.footer.add_secondary(self.button(i18n.t("Cancel"), on_click=self.reject))
         self.footer.set_primary(self.button(i18n.t("Save"), "primary", on_click=self._accept))
+
+    # ── WhatsApp ──
+    def _build_whatsapp(self) -> None:
+        self.body.addWidget(C.kicker(i18n.t("WhatsApp")))
+        self.whatsapp = QCheckBox(i18n.t("Also send the ticked reminders to the customer's WhatsApp, with a UPI QR for the amount pending"))
+        self.whatsapp.setChecked(self.ps["whatsapp"])
+        self.body.addWidget(self.whatsapp)
+        form = QFormLayout()
+        self.upi_vpa = QLineEdit(self.ps["upi_vpa"])
+        self.upi_vpa.setPlaceholderText("yourcompany@bank")
+        self.upi_name = QLineEdit(self.ps["upi_name"])
+        form.addRow(i18n.t("Your UPI ID:"), self.upi_vpa)
+        form.addRow(i18n.t("Name on the QR:"), self.upi_name)
+        self.body.addLayout(form)
+        self.body.addWidget(C.label(i18n.t(
+            "Plain UPI: the money goes straight to your account and Prism is not told when it arrives. A customer who taps "
+            "\"Already paid\" or writes back goes on Call today, and you mark the invoice paid. Meta charges for each WhatsApp "
+            "reminder; e-mail stays free."), role="meta", wrap=True))
+        line = QHBoxLayout()
+        self.wa_status = C.label(i18n.t("Check whether your WhatsApp is ready to send reminders."), role="meta", wrap=True)
+        line.addWidget(self.wa_status, 1)
+        self.wa_check = C.button(i18n.t("Check"), "tertiary", small=True, on_click=lambda: self._ask_server(PS.WHATSAPP_ROUTES[0]))
+        self.wa_submit = C.button(i18n.t("Send the message to Meta"), "tertiary", small=True,
+                                  on_click=lambda: self._ask_server(PS.WHATSAPP_ROUTES[1]))
+        line.addWidget(self.wa_check)
+        line.addWidget(self.wa_submit)
+        self.body.addLayout(line)
+        self._wa_worker = None
+
+    def _ask_server(self, route: str) -> None:
+        if self._wa_worker is not None:
+            return
+        from addons.inquiry.workers import PaymentWhatsAppWorker
+        worker = PaymentWhatsAppWorker(route)
+        self._wa_worker = worker
+        worker.done.connect(self._show_whatsapp)
+        worker.failed.connect(self._whatsapp_failed)
+        self.wa_status.setText(i18n.t("Asking Prism's server…"))
+        self._start_worker(worker)
+
+    def _start_worker(self, worker) -> None:
+        """Tests replace this with `worker.run()`."""
+        worker.start()
+
+    def _show_whatsapp(self, state: dict) -> None:
+        self._wa_worker = None
+        self.wa_status.setText(PS.whatsapp_text(state))
+        self.wa_submit.setVisible(not state.get("ready") and state.get("template") not in ("APPROVED", "PENDING", "IN_APPEAL")
+                                  and state.get("numbers") == 1)
+
+    def _whatsapp_failed(self, message: str, reason: str) -> None:
+        self._wa_worker = None
+        if reason == "FEATURE_NOT_LICENSED":
+            message = "Your licence does not include Email inquiry automation on Prism's server. Ask Alphakore."
+        self.wa_status.setText(i18n.t("Prism's server: {why}").replace("{why}", i18n.t(message)))
 
     def _edit_words(self, row: dict):
         dialog = WordingDialog(PS.RUNG_NAMES[row["key"]], row["key"], row["subject"], row["body"], self)
@@ -127,15 +190,22 @@ class PaymentsSettingsDialog(PrismDialog):
 
     def value(self) -> dict:
         rungs = [{"key": r["key"], "on": r["on"].isChecked(), "days": r["days"].value(), "attach": r["attach"].isChecked(),
-                  "subject": r["subject"], "body": r["body"]} for r in self.rows]
+                  "wa": r["wa"].isChecked(), "subject": r["subject"], "body": r["body"]} for r in self.rows]
         return {"server": self.server.isChecked(), "sender": self.sender.currentData() or "", "hour": self.hour.value(),
                 "credit_days": self.credit.value(), "rungs": rungs, "mailbox_id": self.ps["mailbox_id"],
-                "mailbox_for": self.ps["mailbox_for"]}
+                "mailbox_for": self.ps["mailbox_for"], "whatsapp": self.whatsapp.isChecked(),
+                "upi_vpa": self.upi_vpa.text().strip(), "upi_name": self.upi_name.text().strip()}
 
     def problem(self) -> str:
         v = self.value()
         if v["server"] and not v["sender"]:
             return "Pick the account the reminders go from — set one up in Email Outreach first."
+        if v["whatsapp"] and not v["server"]:
+            return "WhatsApp reminders go from Prism's server: tick sending from the server too."
+        if v["whatsapp"] and not PS.upi_ok(v["upi_vpa"]):
+            return "Enter your UPI ID for the QR — it looks like yourcompany@bank."
+        if v["whatsapp"] and not any(r["wa"] and r["on"] for r in v["rungs"]):
+            return "Tick WhatsApp on at least one reminder that is switched on."
         return PS.rungs_problem(v["rungs"]) if v["server"] else ""
 
     def _accept(self):
