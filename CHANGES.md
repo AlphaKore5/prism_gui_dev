@@ -10,6 +10,20 @@ Tests: **1966 passing** (6 skipped, 8 Sep 2026 after Round 16 landed on main —
 
 ---
 
+# 2.0.1 — Speak through the server in every Prism, STEP on Haiku only, Leads mobiles, Inquiry quote preview (DEV build, 4 Dec 2026)
+
+**Dev channel only.** Studio, Sales and Engineering, Windows and Linux; the Mac is an unsigned testers' build (no in-app update for it yet).
+
+- **Speak, every Prism:** Whisper large-v3 runs on Prism's server instead of the ~145 MB offline model; any language comes back as English; a silent microphone says so.
+- **STEP (Engineering):** Haiku only, no Sonnet picker. It thinks before it answers (first pass and the check-again pass each have their own budget) and every figure is still checked against the measurements. The drawing sheet's hole table names the face each hole opens on, measures X/Y/Z from a red corner mark, says "Through" or "N deep", and groups identical holes.
+- **Leads (Harsh Bhatt):** Exa-first mobile numbers; "Check who's moved"; "Check a list".
+- **Email Inquiries (Harsh Bhatt):** a preview of the quotation in setup; tax by HSN code; the formula sheet and your own costing Excel are in sight in Setup; "Check by itself" keeps checking on every screen.
+- **Payments:** WhatsApp reminders with a UPI QR, and a pay link on every e-mail.
+- **Email Outreach:** deadline reminders and "Send from Prism's server"; Find buyers (Buyer Radar).
+- **Cost:** a quality picker and a usage bar; STEP answers locally first and asks the AI only when it must; the Sales guard.
+- **Everywhere:** one smooth rounded progress bar.
+- **Publishing:** a flavour release's big files are uploaded by GitHub (`publish-flavour.yml`), one file at a time.
+
 # 2.0.0 — Studio, Sales and Engineering as separate Prisms (DEV build, 26 Nov 2026)
 
 **Dev channel only. Windows and Linux** (no macOS build yet). 2.0.0 is the owner's number for the separate module builds; every build from this commit says 2.0.0, the complete Prism included.
