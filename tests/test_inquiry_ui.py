@@ -1253,6 +1253,22 @@ class CheckingWithoutBeingAsked(unittest.TestCase):
         self.assertTrue(dialog._auto.isActive())
         self.assertGreaterEqual(dialog._auto.interval(), 5 * 60_000)
 
+    def test_it_keeps_checking_after_you_leave_the_screen(self):
+        """4-Dec-2026, Shlok: "Check by itself" did not work. Leaving the working screen stopped the timer, and
+        it stayed off until the screen was opened again, so a person who switched it on and went to other work
+        got no new mail at all. "By itself" has to mean on any screen."""
+        self.cfg["inquiry"]["auto_minutes"] = 10
+        dialog = self._make(self.cfg)
+        dialog.enter()
+        dialog.on_leave()
+        self.assertTrue(dialog._auto.isActive())
+        self.assertEqual(dialog._auto.interval(), 10 * 60_000)
+
+    def test_leaving_the_screen_does_not_start_a_timer_that_was_off(self):
+        dialog = self._make(self.cfg)
+        dialog.on_leave()
+        self.assertFalse(dialog._auto.isActive())
+
     def test_turning_it_off_stops_it_and_is_remembered(self):
         self.cfg["inquiry"]["auto_minutes"] = 10
         dialog = self._make(self.cfg)
