@@ -286,7 +286,9 @@ class ThePictureReachesTheQuote(unittest.TestCase):
 
 class TheFilesStepSpeaksPlainly(unittest.TestCase):
 
-    def test_each_file_says_what_it_is_and_the_cost_sheet_is_folded(self):
+    def test_each_file_says_what_it_is_and_the_formula_sheet_is_in_sight(self):
+        """4-Dec-2026: folded away under "I don't have fixed prices", the formula sheet and the
+        own-costing-Excel button could not be found (Hitarth). Open, and named for what it holds."""
         from PySide6.QtWidgets import QLabel
         with _NoSave():
             d = InquirySetupDialog(ready_cfg(tempfile.mkdtemp()))
@@ -296,11 +298,12 @@ class TheFilesStepSpeaksPlainly(unittest.TestCase):
         self.assertIn("one row per product", texts)
         self.assertIn("Old inquiry sheet:", texts)
         self.assertIn("NOT your price list", texts)
-        self.assertFalse(d.cost_file.isVisibleTo(d), "folded until asked for")
-        d.cost_disclosure.button.setChecked(True)
-        self.assertTrue(d.cost_file.isVisibleTo(d))
-        self.assertEqual(d.cost_disclosure.button.text(),
-                         "I don't have fixed prices — I work each price out")
+        self.assertTrue(d.cost_file.isVisibleTo(d), "open without being asked for")
+        self.assertTrue(d.make_sheet_btn.isVisibleTo(d))
+        self.assertTrue(d.own_sheet_btn.isVisibleTo(d))
+        self.assertEqual(d.cost_disclosure.button.text(), "Formula sheet / my own costing Excel")
+        d.cost_disclosure.button.setChecked(False)              # it still folds when asked
+        self.assertFalse(d.cost_file.isVisibleTo(d))
 
     def test_a_saved_cost_sheet_keeps_its_fold_open(self):
         cfg = ready_cfg(tempfile.mkdtemp())

@@ -789,11 +789,14 @@ class InquirySetupDialog(PrismDialog):
             "held for you instead."))
         later_form.addRow("", self.auto_quote)
 
-        # Only for a shop that has no fixed price per product and works a
-        # price out from material, labour and overheads. A catalogue seller
-        # never needs it, so it sits folded under the price list rather than
-        # beside it as an equal -- side by side, half the people asked which
-        # of the two their catalogue went into.
+        # For a shop that has no fixed price per product and works a price
+        # out from material, labour and overheads: a cost sheet, a formula
+        # sheet Prism makes, or their own costing Excel. It sits under the
+        # price list rather than beside it as an equal -- side by side, half
+        # the people asked which of the two their catalogue went into. It
+        # used to be folded away too, and a spring maker looking for "the
+        # formula sheet" could not find it (Hitarth, 4-Dec-2026), so it is
+        # open and named for what it holds.
         self.cost_file = _Picker(
             saved.get("cost_sheet", ""),
             filters=i18n.t("Cost sheets (*.csv *.xlsx *.xlsm);;All files (*)"),
@@ -852,8 +855,8 @@ class InquirySetupDialog(PrismDialog):
         self.pack_box.currentIndexChanged.connect(self._pack_changed)
         self._pack_changed()
         self.cost_disclosure = _Disclosure(
-            "I don't have fixed prices — I work each price out",
-            "", widget=cost_box, open_=bool(saved.get("cost_sheet")))
+            "Formula sheet / my own costing Excel",
+            "", widget=cost_box, open_=True)
         later_form.addRow(self.cost_disclosure)
 
         # How far the owner will bend, in their own words. Only ever read when
