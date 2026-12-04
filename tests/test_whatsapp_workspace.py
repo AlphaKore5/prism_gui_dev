@@ -201,10 +201,14 @@ def test_thread_draws_one_bubble_per_message_and_a_chip_per_day():
 
 def test_a_poll_that_finds_nothing_new_does_not_redraw():
     from addons.whatsapp.thread import MessageThread
+    import copy
     t = MessageThread()
-    t.set_messages(_msgs())
+    # One list, copied: _msgs() reads the clock to the second, so building it twice failed whenever a
+    # second ticked over between the calls (#55's Linux 3/4, 4-Dec-2026). A fresh copy is still a fresh poll.
+    msgs = _msgs()
+    t.set_messages(copy.deepcopy(msgs))
     first = t._bubbles[0]
-    assert t.set_messages(_msgs()) is False
+    assert t.set_messages(copy.deepcopy(msgs)) is False
     assert t._bubbles[0] is first
 
 
