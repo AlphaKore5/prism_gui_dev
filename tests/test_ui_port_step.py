@@ -229,7 +229,8 @@ class MoreOptions(unittest.TestCase):
         self.assertTrue(d.catalog_box.isVisibleTo(host))
         self.assertFalse(d.model_combo.isVisibleTo(host))
         d._action_buttons["ask"].click()
-        self.assertTrue(d.model_combo.isVisibleTo(host))
+        # Haiku only since 2026-12-04: no "Answer with" picker, even for Ask
+        self.assertFalse(d.model_combo.isVisibleTo(host))
         self.assertFalse(d.ai_draft_cb.isVisibleTo(host))
         self.assertTrue(d.ask.edit.isVisibleTo(host))     # the question box is NOT folded
 

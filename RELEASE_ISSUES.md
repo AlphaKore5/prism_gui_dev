@@ -155,6 +155,19 @@ something you did not run.
 
 ## Issue log (newest first)
 
+### ISS-043 — Main went red on Windows after merging #54: a Leads test reached the licence server during cleanup (2026-12-03) — FIXED in code (AlphaKore5/prism_gui_dev#55, open)
+- **Seen:** run 47110176139 (merge of AlphaKore5/prism_gui_dev#54, Payments phase 3), `Tests · Windows 2/4`: 9,439 of 9,440 passed.
+  `test_leads_cost_guard_ui.py::TheUsageLine::test_the_widget_shows_a_percent_bar_each_and_hides_without_a_month` failed on
+  teardown with "this test tried to reach outside this machine: prism-license-server.onrender.com (name lookup)".
+- **What is known:** the same code passed all four Windows shards on the PR (run 47102191289); the failed jobs re-run (attempt 2)
+  passed. #54 touched no Leads file.
+- **Cause (LIKELY, from the code):** the test BEFORE it, `test_the_credit_card_and_the_usage_page_carry_it`, opened
+  `CreditUsageDialog` unstubbed; its `reload()` starts a `CreditsCallWorker` against the licence server on a background
+  thread, and that lookup landed during the next test's teardown, where the network guard caught it.
+- **Fix:** commit 194ab3f (PR #55) stubs `reload()` while the window opens and asserts no worker started. Test-only.
+- **Rule:** a test that opens a window whose constructor loads data patches that load. The failing test named in the
+  guard's message may be the victim, not the culprit: look at what the test before it left running.
+
 ### ISS-042 — "Make with drawing" BOQ: weights left TO CONFIRM, follow-up blind to the drawing and the sample (2026-11-30) — FIXED in code, not pushed, not tried with the real AI
 - **Seen:** a job asking for raw material in KG saved a BOQ with "TO CONFIRM" in every weight and said nothing. The
   follow-up that filled weights was sent no drawing, and a 4-sheet sample BOQ as six rows of its first sheet.

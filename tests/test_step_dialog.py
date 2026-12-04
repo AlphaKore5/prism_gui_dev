@@ -67,6 +67,11 @@ def _dialog(cfg=None, root=None):
                "openrouter_api_key": "sk-or-test", "step_out_dir": root}
     dlg = StepDialog(cfg, [], None)
     dlg._vision_consent = False
+    if not cfg.get("step_out_dir"):
+        # A test that leaves the folder unset must not fall back to the real
+        # ~/Desktop/Prism Step: that is how a fake 3-byte "block - drawing
+        # sheet.png" overwrote the owner's own file there (found 4 Dec 2026).
+        dlg._root_default = lambda: root
     return dlg
 
 
@@ -474,34 +479,29 @@ class AnAgentOnlyEverSeesTheNumbersAndPrismsOwnRender(unittest.TestCase):
         self.assertFalse(dlg.plan_panel.bar.isVisibleTo(dlg.plan_panel))
         self.assertFalse(dlg._awaiting)
 
-class ChoosingAStrongerModelThanHaiku(unittest.TestCase):
-    """Claude Haiku 5.5 is the default, fast, in-house path (2026-11-06:
-    Groq is gone, "remove groq for now instead use claude haiku and claude
-    sonnet5.5", Haiku the default). Picking Claude Sonnet 5.5 instead is
-    the SAME kind of call — a direct OpenRouter request, never a browser
-    tab — just a different, stronger, pricier model id. No fallback chain
-    between them: a failure is reported, not silently retried as a
-    different model."""
+class HaikuOnlyNoSonnet(unittest.TestCase):
+    """Claude Haiku 5.5 answers every STEP question (2026-12-04, the owner:
+    "remove sonnet from here"). Sonnet is no longer offered, an old saved
+    Sonnet choice is answered by Haiku, and a failure is reported, not
+    silently retried."""
 
-    def _pick(self, dlg, label_value: str):
-        idx = dlg.model_combo.findData(label_value)
-        self.assertGreaterEqual(idx, 0, f"{label_value} not offered")
-        dlg.model_combo.setCurrentIndex(idx)
-
-    def test_haiku_is_the_default_pick(self):
+    def test_haiku_is_the_only_model(self):
         dlg = _dialog()
         self.assertEqual(dlg._chosen_model(), "Claude Haiku 5.5")
+        self.assertEqual([dlg.model_combo.itemData(i) for i in range(dlg.model_combo.count())],
+                         ["Claude Haiku 5.5"])
+        self.assertNotIn("Claude Sonnet 5.5", SD.MODEL_IDS)
 
-    def test_a_chosen_model_builds_the_ask_stage_with_its_own_id(self):
+    def test_an_old_saved_sonnet_choice_asks_haiku(self):
         dlg = _dialog()
+        dlg.cfg["step_ask_model"] = "Claude Sonnet 5.5"
         m = _fake_measured(dlg)
         dlg.ask.set_text("which material fits best?")
         dlg._current = m
-        self._pick(dlg, "Claude Sonnet 5.5")
         with mock.patch.object(SD, "StepAskWorker") as worker_cls:
             dlg._ask(m)
         args, kwargs = worker_cls.call_args
-        self.assertEqual(kwargs["model"], "anthropic/claude-sonnet-5.5")
+        self.assertEqual(kwargs["model"], "anthropic/claude-haiku-5.5")
         self.assertIn("which material fits best?", args[2])
         self.assertEqual(kwargs["attachments"], [])   # no consent asked yet
         worker_cls.return_value.start.assert_called_once()
@@ -510,7 +510,6 @@ class ChoosingAStrongerModelThanHaiku(unittest.TestCase):
         dlg = _dialog()
         m = _fake_measured(dlg)
         dlg._current = m
-        self._pick(dlg, "Claude Sonnet 5.5")
         with mock.patch.object(SD, "StepAskWorker") as worker_cls:
             dlg._ask(m)
             dlg._on_failed("OpenRouter rejected your key.")
@@ -523,7 +522,6 @@ class ChoosingAStrongerModelThanHaiku(unittest.TestCase):
         dlg.ask.set_text("which material fits best?")
         dlg._current = m
         dlg._action_buttons["ask"].setChecked(True)
-        self._pick(dlg, "Claude Sonnet 5.5")
         with mock.patch.object(SD, "StepAskWorker") as worker_cls, \
                 mock.patch.object(CB.config, "save_run"):
             dlg._ask(m)
@@ -532,7 +530,7 @@ class ChoosingAStrongerModelThanHaiku(unittest.TestCase):
         key = f"ask · {m['report']['stem']}"
         self.assertEqual(dlg._responses[key],
                          ["PP for cost, ABS for a balance."])
-        self.assertEqual(dlg._stage_agents_map[key], "Claude Sonnet 5.5")
+        self.assertEqual(dlg._stage_agents_map[key], "Claude Haiku 5.5")
 
     def test_without_an_openrouter_key_neither_model_can_be_asked(self):
         dlg = _dialog(cfg={"step_out_dir": tempfile.mkdtemp()})   # no key
@@ -978,12 +976,10 @@ class AFollowUpTypedInsideTheAnswerPopup(unittest.TestCase):
         fake_dlg.set_answer.assert_called_once_with(
             "Nylon 6 needs drying.", "Claude Sonnet 5.5")
 
-    def test_switching_model_on_a_followup_uses_the_new_one(self):
-        """Haiku answered first; the person picks Sonnet in the popup's own
-        "Reply as" row for the follow-up — that follow-up is asked of
-        Sonnet, with the earlier Q&A folded into the prompt as context
-        (there is no "chat" to resume — every call is a fresh, stateless
-        OpenRouter request)."""
+    def test_an_old_sonnet_follow_up_is_asked_of_haiku(self):
+        """A conversation from before 2026-12-04 may carry Sonnet as who
+        answered; its follow-up is asked of Haiku, with the earlier Q&A
+        folded into the prompt as context."""
         dlg = _dialog()
         m = _fake_measured(dlg)
         dlg.ask.set_text("which material fits best?")
@@ -995,7 +991,7 @@ class AFollowUpTypedInsideTheAnswerPopup(unittest.TestCase):
                                     "Claude Sonnet 5.5",
                                     "what about Nylon 6?")
         args, kwargs = worker_cls.call_args
-        self.assertEqual(kwargs["model"], "anthropic/claude-sonnet-5.5")
+        self.assertEqual(kwargs["model"], "anthropic/claude-haiku-5.5")
         self.assertIn("PP for cost.", args[2])
         self.assertIn("what about Nylon 6?", args[2])
 
@@ -1066,13 +1062,13 @@ class BuildThisWorksFromAnyFollowUpEvenReopenedOnes(unittest.TestCase):
         dlg.ask.set_text("enlarge the hole")
         key = f"ask · {m['report']['stem']}"
         dlg._responses[key] = ["enlarge the Ø8.1mm hole to Ø8.6mm"]
-        dlg._stage_agents_map[key] = "Claude Sonnet 5.5"
+        dlg._stage_agents_map[key] = "Claude Sonnet 5.5"     # an answer from before 2026-12-04
         fake_popup = mock.MagicMock()
         with mock.patch.object(SD, "StepPlanWorker") as planner:
             dlg._build_plan_for(m, key, fake_popup)
         fake_popup.set_busy.assert_called_with(True)
         args, kwargs = planner.call_args
-        self.assertEqual(kwargs["model"], "anthropic/claude-sonnet-5.5")
+        self.assertEqual(kwargs["model"], "anthropic/claude-haiku-5.5")
         self.assertIn("enlarge the Ø8.1mm hole to Ø8.6mm", args[3])
 
     def test_on_planned_from_the_chat_waits_for_build_and_never_advances_the_queue(self):
@@ -1689,7 +1685,7 @@ class TheWorkbenchLayout(unittest.TestCase):
         self.assertFalse(dlg.ask.edit.isVisibleTo(dlg))
         dlg._action_buttons["ask"].setChecked(True)
         self.assertTrue(dlg.ask.edit.isVisibleTo(dlg))
-        self.assertTrue(dlg.model_combo.isVisibleTo(dlg))
+        self.assertFalse(dlg.model_combo.isVisibleTo(dlg))         # Haiku only: no picker
         self.assertFalse(dlg.ai_draft_cb.isVisibleTo(dlg))
         dlg._action_buttons["edit"].setChecked(True)
         self.assertTrue(dlg.ask.edit.isVisibleTo(dlg))
@@ -2142,5 +2138,5 @@ def test_ai_names_on_screen_say_haiku_and_prism_ai():
     assert WB2.shown_name("Claude Sonnet 5.5") == "Sonnet 5.5"
     assert WB2.shown_name("ChatGPT") == "Prism AI"
     labels = [label for _key, label in SD2.MODEL_CHOICES]
-    assert labels == ["Haiku 5.5 (fast, in-house)", "Sonnet 5.5 (stronger, in-house)"]
+    assert labels == ["Haiku 5.5 (fast, in-house)"]                  # no Sonnet since 2026-12-04
     assert "Claude Haiku 5.5" in SD2.MODEL_IDS            # saved settings still match
