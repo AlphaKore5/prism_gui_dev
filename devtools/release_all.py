@@ -176,11 +176,12 @@ def _list_assets(repo: str, release_id: int) -> set[str]:
     `gh release view --json assets` for this: it silently returns an
     incomplete list once a release has hundreds of assets, which is
     exactly how 863 missing linux-x64 files went unnoticed the first
-    time this shipped."""
+    time this shipped. Only finished uploads count: an interrupted one stays
+    listed by name (state "starter") and cannot be downloaded."""
     out = subprocess.run(
         ["gh", "api", "--paginate",
          f"repos/{repo}/releases/{release_id}/assets?per_page=100",
-         "-q", ".[].name"],
+         "-q", '.[] | select(.state=="uploaded") | .name'],
         check=True, capture_output=True, text=True).stdout
     return {line for line in out.splitlines() if line}
 

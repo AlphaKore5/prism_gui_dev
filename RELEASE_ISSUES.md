@@ -158,6 +158,12 @@ something you did not run.
 
 ## Issue log (newest first)
 
+### ISS-049 — A re-run counted half-finished uploads as present: 2.0.1 studio reported success with 6 files nobody could download (2026-12-04) — FIXED
+- **Seen:** after a rate-limit failure, GitHub kept the interrupted uploads as assets in state `starter`. The retry skipped them by name and the run ended green.
+- **Cause:** `release_all._list_assets` listed every asset name, whatever its state.
+- **Fix:** only `state == "uploaded"` counts, so a re-run uploads them again (`gh release upload --clobber` replaces the broken one). The 6 live files were re-uploaded by hand from the same build, hashes checked against the signed list.
+- **Rule:** an asset exists only when its state is `uploaded`. A green publish run is not proof; check the files against the signed manifest.
+
 ### ISS-048 — Licence server: `fastapi>=0.111` was unpinned and a clean install of 0.142+ answered 500 to every request (2026-12-04) — FIXED (licence-server PR #21)
 - **Seen:** a licence server installed from `requirements.txt` on a clean machine returned HTTP 500 on every route.
 - **Cause (as recorded at the time):** the requirement `fastapi>=0.111` had no upper bound, so a fresh install took 0.142 or newer,
