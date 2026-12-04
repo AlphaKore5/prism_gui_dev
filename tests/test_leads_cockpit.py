@@ -3723,7 +3723,7 @@ class FindEmailsOnTheRowsYouPick(_Workbench):
         wb = self._WB.LeadsWorkbench({})
         leads = self._people(wb)
         cockpit = wb._cockpit.leads
-        self.assertEqual(self._status_at(cockpit, leads[0]), "No email")
+        self.assertEqual(self._status_at(cockpit, leads[0]), CK.FIND_EMAIL)   # no address: the button
         # What the worker does on its thread: an address each, one confirmed.
         leads[0].email, leads[1].email = "p0@co0.com", "p1@co1.com"
         leads[0].extra["email_check"] = "valid"
@@ -3731,7 +3731,7 @@ class FindEmailsOnTheRowsYouPick(_Workbench):
         wb._on_emails_found(2, 1)
         self.assertEqual(self._status_at(cockpit, leads[0]), "Verified")
         self.assertEqual(self._status_at(cockpit, leads[1]), "Unverified")
-        self.assertEqual(self._status_at(cockpit, leads[2]), "No email")
+        self.assertEqual(self._status_at(cockpit, leads[2]), CK.FIND_EMAIL)
         self.assertIn("2 new address", wb._status.text())
         self.assertIn("1 verified", wb._status.text())
         self.assertEqual(wb._jobs, 0)

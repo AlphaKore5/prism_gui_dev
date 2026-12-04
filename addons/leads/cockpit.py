@@ -71,6 +71,10 @@ _TONE = {
     "Mailed":    (theme.NEUTRAL[700], theme.NEUTRAL[200]),
     "Not qualified": (theme.NEUTRAL[700], theme.NEUTRAL[200]),
 }
+# A row with no address shows this in its Status cell instead of "No email": a button
+# that finds that one person's e-mail (the owner, 5-Dec-2026 — clients read "No email"
+# as something wrong; they should see the next step). The filter keeps "No email".
+FIND_EMAIL = "Find email"
 # Dossier.status of a display-only row: someone a search sourced whom the
 # qualify pass never reached (a leads-sheet-only run, or past the Qualify count)
 # — and the rows "Qualify & draft" can (re)run. One value with the pool's own
@@ -518,7 +522,13 @@ class _PillDelegate(_CellDelegate):
         y = rect.top() + (rect.height() - h) // 2
         box = QRectF(x, y, w, h)
         painter.setRenderHint(QPainter.Antialiasing)
-        if text in _OUTLINE:
+        if index.data(Qt.UserRole) == FIND_EMAIL:
+            # A button, not a finding: ink outline on white, so it reads as something to press.
+            ink = theme.TEXT
+            painter.setPen(QPen(QColor(theme.NEUTRAL[400]), 1))
+            painter.setBrush(QColor("#FFFFFF"))
+            box = box.adjusted(0.5, 0.5, -0.5, -0.5)
+        elif text in _OUTLINE:
             ink = theme.NEUTRAL[600]
             painter.setPen(QPen(QColor(theme.NEUTRAL[300]), 1))
             painter.setBrush(Qt.NoBrush)
@@ -1629,6 +1639,7 @@ class LeadsCockpit(QWidget):
         t.escapePressed.connect(self._dismiss_drawer)
         t.itemChanged.connect(self._on_item_changed)
         t.currentCellChanged.connect(lambda *_: self._show_selected())
+        t.cellClicked.connect(self._on_cell_clicked)
         self._table_vp = t.viewport()
         self._table_vp.installEventFilter(self)
         # The app sheet hides every horizontal scrollbar (height 0); this table
@@ -2525,8 +2536,12 @@ class LeadsCockpit(QWidget):
             t.setItem(row, _C_FIT, _FitItem(getattr(lead, "fit_score", 0) or 0))
 
             # Status and signal are painted as pills by _PillDelegate.
-            t.setItem(row, _C_STATUS, QTableWidgetItem(
-                status_of(dos, self._draft_by.get(id(dos)))))
+            status = status_of(dos, self._draft_by.get(id(dos)))
+            status_it = QTableWidgetItem(i18n.t(FIND_EMAIL) if status == "No email" else status)
+            if status == "No email":
+                status_it.setData(Qt.UserRole, FIND_EMAIL)
+                status_it.setToolTip(i18n.t("Find this person's e-mail"))
+            t.setItem(row, _C_STATUS, status_it)
             if getattr(dos, "status", "") == UNQUALIFIED:
                 signal = "Not qualified"
             else:
@@ -2537,6 +2552,16 @@ class LeadsCockpit(QWidget):
             self._resort()                  # a pooled page arrives already sorted
         self._apply_filters()
         self._refresh_bulk()
+
+    def _on_cell_clicked(self, row: int, col: int) -> None:
+        """A row's "Find email" button: Find e-mails for that one person — the same
+        run, and the same credits question, as the bulk button."""
+        if col != _C_STATUS:
+            return
+        it = self._table.item(row, _C_STATUS)
+        dos = self._dossier_at(row)
+        if it is not None and dos is not None and it.data(Qt.UserRole) == FIND_EMAIL:
+            self.emailsRequested.emit([dos])
 
     def _dossier_at(self, row: int):
         it = self._table.item(row, _C_TICK)
@@ -3058,7 +3083,9 @@ class LeadsCockpit(QWidget):
         where = str((lead.extra or {}).get("location") or "")
         subline = " · ".join(p for p in (lead.title or lead.industry or "", where) if p)
         status = status_of(dos, draft)
-        pills = [(status, {"Verified": "ok", "Invalid": "err", "Mailed": "quiet", "Not qualified": "quiet"}.get(status, "warn"))]
+        # No address: no "No email" tag — the row offers "Find email" instead (the table's rule).
+        pills = [] if status == "No email" else [
+            (status, {"Verified": "ok", "Invalid": "err", "Mailed": "quiet", "Not qualified": "quiet"}.get(status, "warn"))]
         fit = getattr(lead, "fit_score", 0) or 0
         if fit:
             pills.append(("Fit %g" % fit, "ok" if fit >= 75 else ("warn" if fit >= 50 else "quiet")))
@@ -3071,6 +3098,8 @@ class LeadsCockpit(QWidget):
         actions = [("Open", True, lambda _=False, i=idx: self._card_clicked(i))]
         if person is not None and not person.saved:
             actions.append(("Save", False, lambda _=False, d=dos: self.saveContactsRequested.emit([d])))
+        if status == "No email":
+            actions.append((FIND_EMAIL, False, lambda _=False, d=dos: self.emailsRequested.emit([d])))
         from prospector import mobiles
         wants_mobile = mobiles.needs_mobile(lead)
         if wants_mobile:

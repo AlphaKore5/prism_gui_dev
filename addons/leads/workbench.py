@@ -1142,8 +1142,9 @@ class LeadsWorkbench(QWidget):
             self._find_meta.setText(note)
             return
         if self._pooled():
-            text = self._pool_search_meta(spec, _companies)
-        elif self._source == "apollo" and self._apollo_via_monid():
+            self._find_meta.setText(self._pool_search_meta(spec, _companies))   # credits only, no note
+            return
+        if self._source == "apollo" and self._apollo_via_monid():
             text = i18n.t("Searches Apollo, free — then about ₹{p} from your Monid wallet for each e-mail "
                           "you find").format(p=f"{_REVEAL_RS:g}")
         elif self._source == "apollo":
@@ -1164,31 +1165,24 @@ class LeadsWorkbench(QWidget):
             text += " · " + note
         self._find_meta.setText(text)
 
-    def _pool_search_meta(self, spec, companies) -> str:
-        """The line under Find new people, in credits: "About 30 searches — 90
-        credits". Each search costs what the server's price list says (3 until
-        the owner sets it), and a search that finds nobody is not charged — so
-        this is a ceiling, and the words say "up to"."""
+    def _pool_search_ceiling(self, spec, companies) -> int:
+        """The most a search can take from the balance, in credits. On Apollo the search itself is
+        free and only the Exa backup can cost (Find e-mails asks for its own credits later); on Exa
+        it is every search it may run, the top-up ones included. A search that finds nobody is not
+        charged, so this is a ceiling."""
         if self._source == "apollo":
-            price = gateway.rate("apollo_reveal", 2)
-            text = i18n.t("Searches Apollo, free — then {p} for each e-mail you find").format(p=self._cr(price))
-            backup = self._exa_backup_cost(spec, companies)
-            if backup:
-                text += i18n.t("; if Apollo finds nobody, Exa searches up to {c}").format(c=self._cr(backup))
-            return text
+            return self._exa_backup_cost(spec, companies)
         n, more = self._searches(spec, companies)
-        if not n:
-            return i18n.t("Searches for new people")
-        price = gateway.rate("people_search", 3)
-        if companies:
-            return (i18n.t("1 search — up to {c}").format(c=self._cr(price)) if n == 1 else
-                    i18n.t("{n} searches, one per company — up to {c}").format(
-                        n=n, c=self._cr(n * price)))
-        if more:
-            return i18n.t("About {n} searches — up to {c}, and up to {m} more searches "
-                          "if too few new people come back").format(
-                              n=n, c=self._cr(n * price), m=more)
-        return i18n.t("About {n} searches — up to {c}").format(n=n, c=self._cr(n * price))
+        return (n + (more or 0)) * gateway.rate("people_search", 3)
+
+    def _pool_search_meta(self, spec, companies) -> str:
+        """The line under Find new people on credits: what it can take, and nothing else — no
+        provider names, no "free", no fine print (the owner, 5-Dec-2026: a client should see the
+        credits, not the plumbing)."""
+        ceiling = self._pool_search_ceiling(spec, companies)
+        if not ceiling:
+            return i18n.t("Uses no credits")
+        return i18n.t("Up to {c}").format(c=self._cr(ceiling))
 
     def _find_prepare_ready(self):
         """(ok, why) for Research with AI ▸ "Find new people and qualify
@@ -2548,41 +2542,14 @@ class LeadsWorkbench(QWidget):
         return answer == QMessageBox.StandardButton.Yes
 
     def _confirm_pool_search(self, spec, companies, note: str) -> bool:
-        """The credits version of _confirm_search. A search costs what the
-        server's price list says and only a search that finds people is charged,
-        so the figure is the most it can be — and it is exact about how many
-        searches there are (source.planned_searches), not a guess."""
-        if self._source == "apollo":
-            return self._confirm_pool_apollo(companies, note, spec)
-        n, more = self._searches(spec, companies)
-        price = gateway.rate("people_search", 3)
-        if companies and n == 1:
-            cost = i18n.t("It will run 1 search, asking the company for everyone "
-                          "the search wants at once — up to {c}. It keeps up to 3 "
-                          "people from it.").format(c=self._cr(price))
-        elif companies:
-            cost = i18n.t("It will run {n} searches: one for each company, asking "
-                          "for everyone the search wants at once — up to {c}. It "
-                          "keeps up to 3 people from each company.").format(
-                              n=n, c=self._cr(n * price))
-        elif more:
-            cost = i18n.t("It will run about {n} searches — up to {c} — and up to "
-                          "{m} more only if too few new people come back.").format(
-                              n=n, c=self._cr(n * price), m=more)
-        else:
-            cost = i18n.t("It will run about {n} searches — up to {c}.").format(
-                n=n, c=self._cr(n * price))
-        lines = [cost, i18n.t("A search that finds nobody is not charged.")]
-        if companies:
-            lines.append(i18n.t("It looks at {what}.").format(what=note))
-            own = self._filters.spec()
-            if not own.job_titles.include and not own.seniority.include \
-                    and not own.functions.include:
-                lines.append(i18n.t(
-                    "With no job title or seniority set, it asks for Owners, "
-                    "Founders, Chiefs and Directors."))
+        """The credits version of _confirm_search: how many credits this search can take, and the
+        balance under it — nothing else (the owner, 5-Dec-2026: no provider names, no "free", no
+        fine print in front of a client). The figure is a ceiling (_pool_search_ceiling)."""
+        ceiling = self._pool_search_ceiling(spec, companies)
+        lines = [i18n.t("This search uses up to {c}.").format(c=self._cr(ceiling)) if ceiling
+                 else i18n.t("This search uses no credits.")]
         balance = self._balance()
-        if balance is not None and n * price > balance:
+        if balance is not None and ceiling > balance:
             lines.append(i18n.t("That is more than you have — the search stops "
                                 "when your credits run out."))
         return self._confirm_pool(i18n.t("Find new people"), lines)
@@ -2595,24 +2562,6 @@ class LeadsWorkbench(QWidget):
             return 0
         n, more = self._searches(spec, companies)
         return (n + (more or 0)) * gateway.rate("people_search", 3)
-
-    def _confirm_pool_apollo(self, companies, note: str, spec=None) -> bool:
-        """The credits version of the Apollo question: searching is free, each person revealed costs
-        what the server's price list says, and a person Apollo does not find is not charged — so the
-        figure is the most it can be."""
-        price = gateway.rate("apollo_reveal", 2)
-        n = self._target.value()
-        lines = [i18n.t("It searches Apollo, which is free, and shows up to {n} people by first name and "
-                        "title. Nothing is charged for the search.").format(n=n),
-                 i18n.t("Find e-mails then gets the e-mail and full name of the people you pick — {p} each, "
-                        "only for the people Apollo finds.").format(p=self._cr(price))]
-        backup = self._exa_backup_cost(spec if spec is not None else self._filters.spec(), companies)
-        if backup:
-            lines.append(i18n.t("If Apollo finds nobody, Exa searches instead — up to {c}. An Exa search "
-                                "that finds nobody is not charged.").format(c=self._cr(backup)))
-        if companies:
-            lines.append(i18n.t("It looks at {what}.").format(what=note))
-        return self._confirm_pool(i18n.t("Find new people"), lines)
 
     def _save_keys(self) -> None:
         """Keep what Search settings › Keys & claims holds, in the config, so

@@ -732,7 +732,10 @@ class PersonPanel(QWidget):
         email_row.addWidget(self._icon("mail"))
         email_row.addWidget(_label(_text(lead.email) or i18n.t("No e-mail yet"),
                                    "pVal" if lead.email else "pMuted", select=True), 1)
-        email_row.addWidget(_pill(tone[0], tone[1], tone[2]), 0, Qt.AlignVCenter)
+        if tone[3] != "no_email":
+            # No address yet: no warning tag — "Find their e-mail…" just below is the way on
+            # (the owner, 5-Dec-2026: clients read "No email" as something wrong).
+            email_row.addWidget(_pill(tone[0], tone[1], tone[2]), 0, Qt.AlignVCenter)
         col.addLayout(email_row)
         if lead.email:
             # Where it came from — Hunter, Apollo, their sheet, you. Nothing is
