@@ -383,15 +383,28 @@ DEFAULT_MIRRORS = ("AlphaKore5/prism_gui",)
 DEV_REPO = "AlphaKore5/prism_gui_dev"
 DEV_KID = "udev2"
 PROD_REPOS = ("HitarthTrivedi/prism_gui", "AlphaKore5/prism_gui")
+#: Where a PRODUCTION flavour release (v<ver>-studio ...) is built, signed with u1
+#: and served from. Production is the organisation (owner's decision); Hitarth's
+#: repository is the bridge for 1.6.10 only and is never a flavour's home: a
+#: 1.6.10 client reads the complete channel's file names, which a flavour
+#: release does not contain (docs/PROMOTING-TO-PROD.md, "The bridge").
+PROD_FLAVOUR_REPO = "AlphaKore5/prism_gui"
 
 
 def resolve_channel(repo: str | None, mirrors: list[str] | None,
-                    no_mirror: bool, dev: bool) -> tuple[str, list[str], str]:
+                    no_mirror: bool, dev: bool,
+                    flavour: str = "complete") -> tuple[str, list[str], str]:
     """(source repo, mirror repos, signing kid) for this run, or ValueError.
 
     The point is to make the dev/prod mix-up impossible rather than unlikely:
     --dev signs with the dev key id and refuses a prod repository, and a run
     without --dev refuses the dev repository.
+
+    A PRODUCTION flavour release (no --dev, --flavour studio/sales/engineering)
+    is published to the organisation repository only, signed with u1, with no
+    mirror: the organisation is the source, and the one bridge release for
+    1.6.10 is a Complete release to Hitarth's repo (`--repo HitarthTrivedi/prism_gui
+    --no-mirror`), never a flavour mirrored there.
     """
     if dev:
         repo = repo or DEV_REPO
@@ -400,6 +413,21 @@ def resolve_channel(repo: str | None, mirrors: list[str] | None,
         if mirrors:
             raise ValueError("--dev has no mirror")
         return repo, [], DEV_KID
+    if flavour != "complete":
+        repo = repo or PROD_FLAVOUR_REPO
+        if repo == DEV_REPO or repo.endswith("_dev"):
+            raise ValueError(f"{repo!r} is the dev repository: add --dev (it signs "
+                             "with the dev key), or name the production repository")
+        if repo != PROD_FLAVOUR_REPO:
+            raise ValueError(f"a production {flavour} release is published to "
+                             f"{PROD_FLAVOUR_REPO} only, not {repo!r}: 1.6.10 reads "
+                             "the complete channel's names, so a flavour is of no "
+                             "use in the old repository (bridge = a Complete release "
+                             "there, without --flavour)")
+        if mirrors:
+            raise ValueError("a production flavour release has no mirror: "
+                             f"{PROD_FLAVOUR_REPO} is the source and the only copy")
+        return repo, [], "u1"
     repo = repo or PROD_REPOS[0]
     if repo == DEV_REPO or repo.endswith("_dev"):
         raise ValueError(f"{repo!r} is the dev repository: add --dev (it signs "
@@ -441,6 +469,15 @@ FLAVOUR_NOTES = """{display} {version}, a DEV build for testers (repository {rep
 """
 
 
+PROD_FLAVOUR_NOTES = """{display} {version} (repository {repo}).
+
+- The installers are unsigned by the operating system's publisher: Windows SmartScreen warns on first launch (More info, Run anyway).
+- It needs a licence key that includes this build's add-ons.
+- Updates inside the app are signed by AlphaKore.
+- Built from commit {target}.
+"""
+
+
 def create_flavour_release(repo: str, tag: str, run_id: str, flavour: str,
                            target: str, work: str,
                            platforms: list[tuple[str, str]]) -> None:
@@ -459,7 +496,8 @@ def create_flavour_release(repo: str, tag: str, run_id: str, flavour: str,
     if not _release_exists(repo, tag):
         run(["gh", "release", "create", tag, "-R", repo, "--target", target,
              "--title", f"{FL.identity(flavour)['display']} {version}",
-             "--notes", FLAVOUR_NOTES.format(
+             "--notes", (FLAVOUR_NOTES if repo == DEV_REPO or repo.endswith("_dev")
+                         else PROD_FLAVOUR_NOTES).format(
                  display=FL.identity(flavour)["display"], version=version,
                  repo=repo, target=target[:7]),
              "--latest=false"])
@@ -553,9 +591,11 @@ def main(argv: list[str] | None = None) -> int:
                         "order given — e.g. --only windows-x64 to do Windows "
                         "first. Default: every platform, in table order")
     p.add_argument("--flavour", choices=FLAVOURS, default="complete",
-                   help="Release one flavour build (dev only): tag v<ver>-<flavour>, "
-                        "installers from the manual CI run, update files under its "
-                        "own channel. Default: the complete Prism, as always.")
+                   help="Release one flavour build: tag v<ver>-<flavour>, installers from "
+                        "the manual CI run, update files under its own channel. "
+                        "With --dev: the dev repo, key udev2. Without: PRODUCTION, "
+                        f"{PROD_FLAVOUR_REPO} only, key u1, no mirror. "
+                        "Default: the complete Prism, as always.")
     p.add_argument("--target", default=None, metavar="SHA",
                    help="--flavour: the full commit id the run built; the release "
                         "tag is created at it")
@@ -572,9 +612,6 @@ def main(argv: list[str] | None = None) -> int:
                    help="Make this release GitHub's \"latest\" once it is complete")
     args = p.parse_args(argv)
     if args.flavour != "complete":
-        if not args.dev:
-            p.error("--flavour is dev only for now: flavour releases are not "
-                    "built for production")
         if not args.target or len(args.target) != 40 or \
                 any(c not in "0123456789abcdef" for c in args.target):
             p.error("--flavour needs --target <the full 40-character commit id>")
@@ -586,7 +623,7 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--stage is for --flavour releases")
     try:
         args.repo, mirrors, kid = resolve_channel(
-            args.repo, args.mirror, args.no_mirror, args.dev)
+            args.repo, args.mirror, args.no_mirror, args.dev, args.flavour)
     except ValueError as e:
         p.error(str(e))
 
