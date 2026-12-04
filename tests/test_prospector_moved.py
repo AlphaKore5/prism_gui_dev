@@ -161,3 +161,35 @@ class Direct(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WithExaDecisions(unittest.TestCase):
+    """4-Dec-2026: Exa Decisions answer "still there?" with a probability from the same search."""
+
+    ASKED = {"ref": "M0", "name": "Asha Rao", "company": "Mercedes Benz India", "title": "Manager"}
+
+    def test_the_questions_name_the_person_and_the_company(self):
+        d = MV.decisions_for(self.ASKED)
+        self.assertIn("Asha Rao", d["decisionPrompt"])
+        self.assertEqual(d["questions"]["currently_at"]["type"], "noul")
+        self.assertEqual(set(d["questions"]["company_status"]["criteria"]), {"operating", "acquired", "shut_down"})
+
+    def test_a_sure_yes_beats_company_names_that_read_differently(self):
+        res = {"url": "u", "entities": [{"properties": {"name": "Asha Rao", "workHistory": [
+            {"title": "Lead", "dates": {"from": "2024-01-01", "to": None},
+             "company": {"name": "Mercedes-Benz Research and Development India"}}]}}]}
+        got = MV.read_profile(self.ASKED, [res], {"answers": {
+            "currently_at": {"type": "noul", "noul": 0.91},
+            "company_status": {"type": "choice", "choice": "operating", "probabilities": {"operating": 0.98}}}})
+        self.assertEqual((got["still_at"], got["still_at_p"], got["company_status"]), ("yes", 0.91, "operating"))
+
+    def test_without_a_sure_answer_the_profile_decides(self):
+        res = {"url": "u", "entities": [{"properties": {"name": "Asha Rao", "workHistory": [
+            {"title": "DGM", "dates": {"from": "2026-01-01", "to": None}, "company": {"name": "Tata Motors"}}]}}]}
+        got = MV.read_profile(self.ASKED, [res], {"answers": {"currently_at": {"type": "refusal"}}})
+        self.assertEqual((got["still_at"], got["still_at_p"]), ("no", None))
+
+    def test_what_came_back_is_kept_on_the_lead(self):
+        l = lead()
+        MV.apply(l, {"still_at": "yes", "still_at_p": 0.88, "company_status": "acquired"})
+        self.assertEqual((l.extra["job"]["still_at_p"], l.extra["job"]["company_status"]), (0.88, "acquired"))

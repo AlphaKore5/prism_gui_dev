@@ -363,7 +363,7 @@ def rate(action: str, default: int = 1) -> int:
 # than it and has no route for it, so it is NOT ready, and never asked: asking 404s, and a screen that offered it
 # would quote a price for a lookup that cannot run (PR #18 review, 25-Nov-2026). Unknown — the server not asked
 # yet — is not ready either: the screen asks again once the status arrives.
-NEWER_OPS = ("apollo", "mobile", "hunt", "mobile_exa", "person_check")
+NEWER_OPS = ("apollo", "mobile", "hunt", "mobile_exa", "person_check", "qualify_exa")
 
 
 def ready(op: str) -> bool:
@@ -634,6 +634,23 @@ def news_rows(company: str, focus: str = "", exclude_domains=(), num_results: in
     """Dated news rows about one company, or None when the lookup failed."""
     return _rows("signals", company=company, focus=focus or "", num_results=num_results,
                  days=days, exclude_domains=list(exclude_domains or ())[:60])
+
+
+def qualify_rows(company: str, decisions: dict, focus: str = "", exclude_domains=(), num_results: int = 5,
+                 days: int = 180) -> tuple | None:
+    """The why-now news search with Exa Decisions on it (/v1/leads/qualify-search): (rows, answers), or None
+    when the lookup failed. Priced as one news search; no model call is charged."""
+    try:
+        out = _call("qualify-search", company=company, focus=focus or "", num_results=num_results, days=days,
+                    exclude_domains=list(exclude_domains or ())[:60], decisions=decisions)
+    except GatewayError:
+        return None
+    result = out.get("result") or {}
+    rows = result.get("results")
+    if not isinstance(rows, list):
+        return None
+    answers = result.get("answers")
+    return rows, (answers if isinstance(answers, dict) else {})
 
 
 def hunt_rows(query: str, num_results: int = 8, days: int = 0) -> list | None:

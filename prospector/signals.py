@@ -60,9 +60,17 @@ class ExaSignalProvider(SignalProvider):
         self.exclude_domains = tuple(
             d.lower().replace("www.", "") for d in exclude_domains if d)
         self.errored = False    # set per-fetch so a source error ≠ "no news"
+        self.answers = None     # Exa Decisions' answers from the last fetch that asked (prospector/decide.py)
 
-    def fetch(self, lead: Lead, focus: str = "") -> list[Signal]:
+    def decides(self) -> bool:
+        """This provider can carry Exa Decisions questions on its search: the pool's server names the route
+        ready, or this is the developer's own Exa key."""
+        from . import gateway
+        return gateway.ready("qualify_exa") if gateway.is_pool(self.api_key) else bool(self.api_key)
+
+    def fetch(self, lead: Lead, focus: str = "", decisions: dict | None = None) -> list[Signal]:
         self.errored = False
+        self.answers = None
         if not (self.api_key and lead.company):
             return []
         from . import gateway
@@ -76,9 +84,15 @@ class ExaSignalProvider(SignalProvider):
             # Pooled: the licence server builds the search (dates, contents and
             # count are ITS rules) and asks Exa; the blocklist and the reading of
             # each result below are unchanged.
-            results = gateway.news_rows(lead.company, focus=topic,
-                                        exclude_domains=self.exclude_domains,
-                                        num_results=self.num_results)
+            if decisions:
+                got = gateway.qualify_rows(lead.company, decisions, focus=topic,
+                                           exclude_domains=self.exclude_domains,
+                                           num_results=self.num_results)
+                results, self.answers = got if got is not None else (None, None)
+            else:
+                results = gateway.news_rows(lead.company, focus=topic,
+                                            exclude_domains=self.exclude_domains,
+                                            num_results=self.num_results)
             if results is None:
                 self.errored = True
                 return []
@@ -102,6 +116,8 @@ class ExaSignalProvider(SignalProvider):
             }
             if self.exclude_domains:
                 payload["excludeDomains"] = list(self.exclude_domains)
+            if decisions:
+                payload["decisions"] = decisions
             try:
                 resp = requests.post(EXA_SEARCH_URL, headers=headers,
                                      json=payload, timeout=self.timeout)
@@ -112,10 +128,13 @@ class ExaSignalProvider(SignalProvider):
                 self.errored = True
                 return []
             try:
-                results = resp.json().get("results", [])
+                body = resp.json()
+                results = body.get("results", [])
             except ValueError:
                 self.errored = True
                 return []
+            if decisions:
+                self.answers = ((body.get("decisions") or {}).get("answers")) or {}
 
         out = []
         for r in results:

@@ -3522,11 +3522,14 @@ class LeadsWorkbench(QWidget):
         if n <= 10:
             return True
         if self._pooled():
-            each = (gateway.rate("signals") + gateway.rate("ai_qualify")
+            # Exa Decisions (4-Dec-2026) score a lead on the news search itself: no model call to pay for.
+            exa = gateway.ready("qualify_exa")
+            each = (gateway.rate("signals") + (0 if exa else gateway.rate("ai_qualify"))
                     + gateway.rate("ai_draft"))
             return self._confirm_pool(i18n.t("Qualify & draft"), [
                 i18n.t("Qualify and draft {n} leads — up to {c}.").format(
                     n=n, c=self._cr(n * each)),
+                i18n.t("Each lead is a why-now news search that Exa also scores, and a draft.") if exa else
                 i18n.t("Each lead is a why-now news search, a score and a draft.")])
         answer = QMessageBox.question(
             self, i18n.t("Qualify & draft"),

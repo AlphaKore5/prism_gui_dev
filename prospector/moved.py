@@ -83,14 +83,62 @@ def _profile_name(result: dict) -> str:
     return str(result.get("title") or "")
 
 
-def read_profile(asked: dict, results: list) -> dict:
+# Exa Decisions (4-Dec-2026): two closed questions answered from the same search's results, with probabilities,
+# at no charge beyond the search. "Still there?" is decided by its probability rather than by matching words in
+# two company names; below SURE either way the profile's current job decides. The server's copy is
+# leads_gateway.person_decisions / read_person_decisions / still_at.
+SURE = 0.75
+COMPANY_STATUS = {"operating": "Still operating, on its own or as part of a group",
+                  "acquired": "Acquired by or merged into another company",
+                  "shut_down": "Shut down or stopped operating"}
+
+
+def decisions_for(asked: dict) -> dict:
+    who = asked["name"] + (", " + asked["title"] if asked.get("title") else "")
+    return {"decisionPrompt": ("Answer about %s, listed as working at %s. Use professional profiles of this person "
+                               "only; ignore other people with a similar name." % (who, asked["company"]))[:5000],
+            "questions": {
+                "currently_at": {"type": "noul", "instructions": (
+                    "Does %s work at %s today (that company, or a company of the same group)?"
+                    % (asked["name"], asked["company"]))[:4000]},
+                "company_status": {"type": "choice", "instructions": (
+                    "What is the status of %s today?" % asked["company"])[:4000],
+                    "criteria": dict(COMPANY_STATUS)}}}
+
+
+def read_decisions(data: dict) -> tuple:
+    """(probability they still work there or None, company status or "")."""
+    answers = ((data or {}).get("decisions") or {}).get("answers") or {}
+    at = answers.get("currently_at") or {}
+    p_at = at.get("noul") if at.get("type") == "noul" and isinstance(at.get("noul"), (int, float)) else None
+    st = answers.get("company_status") or {}
+    status = ""
+    if st.get("type") == "choice" and st.get("choice") in COMPANY_STATUS:
+        if float((st.get("probabilities") or {}).get(st["choice"]) or 0) >= SURE:
+            status = st["choice"]
+    return (round(float(p_at), 4) if p_at is not None else None), status
+
+
+def still_at(p_at, company: str, employer: str) -> str:
+    if p_at is not None and p_at >= SURE:
+        return "yes"
+    if p_at is not None and p_at <= 1 - SURE:
+        return "no"
+    if not employer:
+        return "unknown"
+    return "yes" if same_company(company, employer) else "no"
+
+
+def read_profile(asked: dict, results: list, decisions: dict | None = None) -> dict:
+    p_at, status = read_decisions({"decisions": decisions} if decisions else {})
     for res in results or []:
         if isinstance(res, dict) and same_person(asked["name"], _profile_name(res)):
             employer, title = current_job(res)
-            still = "unknown" if not employer else "yes" if same_company(asked["company"], employer) else "no"
-            return {"ref": asked["ref"], "still_at": still, "employer": employer, "title": title,
+            return {"ref": asked["ref"], "still_at": still_at(p_at, asked["company"], employer),
+                    "still_at_p": p_at, "company_status": status, "employer": employer, "title": title,
                     "profile_url": str(res.get("url") or "")[:300]}
-    return {"ref": asked["ref"], "still_at": "unknown", "employer": "", "title": "", "profile_url": ""}
+    return {"ref": asked["ref"], "still_at": still_at(p_at, asked["company"], ""), "still_at_p": p_at,
+            "company_status": status, "employer": "", "title": "", "profile_url": ""}
 
 
 # -- on a lead -----------------------------------------------------------------
@@ -136,6 +184,8 @@ def apply(lead, row: dict, today: date | None = None) -> None:
                          "employer": str(row.get("employer") or "")[:160],
                          "title": str(row.get("title") or "")[:160],
                          "profile_url": str(row.get("profile_url") or "")[:300],
+                         "still_at_p": row.get("still_at_p") if isinstance(row.get("still_at_p"), (int, float)) else None,
+                         "company_status": row.get("company_status") if row.get("company_status") in COMPANY_STATUS else "",
                          "checked_at": (today or date.today()).isoformat()}
 
 
@@ -163,7 +213,8 @@ def _direct_one(asked: dict, key: str) -> dict | None:
     import requests
     body = {"query": " ".join(x for x in (asked["name"], asked["title"], asked["company"]) if x),
             "category": "people", "type": "auto", "numResults": 3,
-            "contents": {"text": {"maxCharacters": 2500}}}
+            "contents": {"text": {"maxCharacters": 2500}, "highlights": True},
+            "decisions": decisions_for(asked)}
     try:
         r = requests.post(EXA_SEARCH_URL, headers={"x-api-key": key, "Content-Type": "application/json"},
                           json=body, timeout=40)
@@ -172,10 +223,11 @@ def _direct_one(asked: dict, key: str) -> dict | None:
     if r.status_code != 200:
         return None
     try:
-        results = r.json().get("results")
+        data = r.json()
     except Exception:                                   # noqa: BLE001
         return None
-    return read_profile(asked, results if isinstance(results, list) else [])
+    results = data.get("results") if isinstance(data, dict) else None
+    return read_profile(asked, results if isinstance(results, list) else [], (data or {}).get("decisions"))
 
 
 def check(leads, cfg: dict | None = None, on_progress=None, *, ask_direct=None) -> dict:

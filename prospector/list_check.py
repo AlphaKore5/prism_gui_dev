@@ -24,10 +24,13 @@ from . import mobiles, moved, phones
 _NUMBERISH = re.compile(r"phone|mobile|contact|number|cell|tel", re.I)
 
 COLUMNS = (("name", "Name"), ("company", "Company (list)"), ("title", "Designation (list)"),
-           ("still_at", "Still at that company?"), ("now_employer", "Works at now"),
+           ("still_at", "Still at that company?"), ("company_status", "Company today"),
+           ("now_employer", "Works at now"),
            ("now_title", "Title now"), ("profile_url", "Profile"),
            ("list_numbers", "Number(s) on the list"), ("found_number", "Number Prism found"),
            ("found_by", "Found by"), ("verdict", "List number"))
+
+_STATUS_WORDS = {"operating": "Operating", "acquired": "Acquired / merged", "shut_down": "Shut down"}
 
 VERDICTS = {"same": "Confirmed — Prism found the same number",
             "different": "Different — Prism found another number",
@@ -116,6 +119,7 @@ def check(leads, cfg: dict | None = None, on_progress=None) -> dict:
         counts["moved"] += 1 if job.get("still_at") == "no" else 0
         rows.append({"name": lead.name, "company": lead.company, "title": lead.title,
                      "still_at": {"yes": "Yes", "no": "No — moved"}.get(job.get("still_at"), "Couldn't tell"),
+                     "company_status": _STATUS_WORDS.get(job.get("company_status") or "", ""),
                      "now_employer": job.get("employer") or "", "now_title": job.get("title") or "",
                      "profile_url": job.get("profile_url") or "",
                      "list_numbers": " | ".join(on_list[id(lead)]),
