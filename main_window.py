@@ -839,8 +839,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 i18n.t("That add-on isn't available in this version."), 6000)
             return
-        # Leaving the Email inquiry automation working screen: stop its auto-check
-        # timer (see InquiryDialog.on_leave) and pick up whatever it wrote —
+        # Leaving the Email inquiry automation working screen: close its drawer
+        # (see InquiryDialog.on_leave; its "Check by itself" timer keeps running
+        # on every screen, 4-Dec-2026) and pick up whatever it wrote —
         # it saves its own settings and reading bookmark, works the register
         # (new inquiries, sent quotes, logged replies), so both the in-memory
         # cfg and the launcher panel behind it are stale the moment you leave.

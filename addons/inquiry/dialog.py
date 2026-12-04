@@ -1354,14 +1354,18 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
 
     def on_leave(self):
         """Called by the main window when the user navigates to a different
-        screen. Only stops the timer — an in-flight check is left to finish
-        in the background rather than force-terminated, so leaving this
-        screen is instant rather than blocking on network I/O. The register
-        it writes is re-read fresh by the launcher panel and by `enter()`
-        regardless of which screen was active while it finished. Full worker
-        teardown is `closeEvent`, below, for the rare case this widget is
-        actually destroyed rather than merely navigated away from."""
-        self._auto.stop()
+        screen. The "Check by itself" timer keeps running: it used to be
+        stopped here, and it stayed off until this screen was opened again,
+        so a person who switched it on and went to other work got no new
+        mail (Shlok, 4-Dec-2026). A tick on another screen is a quiet check
+        like any other — failures go to the status line, never a dialog —
+        and an in-flight check is left to finish in the background rather
+        than force-terminated, so leaving this screen is instant rather than
+        blocking on network I/O. The register it writes is re-read fresh by
+        the launcher panel and by `enter()` regardless of which screen was
+        active while it finished. Full worker teardown, the timer included,
+        is `closeEvent`, below, for the rare case this widget is actually
+        destroyed rather than merely navigated away from."""
         self.drawer.close_drawer()
         self._restore_sidebar()
 

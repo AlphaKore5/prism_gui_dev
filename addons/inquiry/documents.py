@@ -121,7 +121,42 @@ def _words(value) -> str:
         return ""
 
 
-def full_quotation_html(quote, settings: dict) -> str:
+# A detail the quotation needs that the owner has not given yet: in the setup preview it is drawn as a marked blank, so the owner sees
+# what is missing and where it would print. On a quotation that is sent, a missing detail is simply not printed.
+_BLANK = ('<span style="background-color:#fef3c7; color:#92400e; border:1px dashed #d97706; font-style:italic;">'
+          '&nbsp;{}&nbsp;</span>')
+
+# (profile key, what the owner calls it): the details the full layout prints, in the order the setup form asks for them.
+NEEDED = (("address", "Address"), ("gstin", "GSTIN"), ("state", "State"), ("pan", "PAN"), ("bank_name", "Bank name"),
+          ("account_no", "Account number"), ("ifsc", "IFSC"), ("upi_id", "UPI ID"), ("prepared_by", "Prepared by"),
+          ("terms_text", "Terms & conditions"), ("jurisdiction", "Jurisdiction"))
+
+
+def missing(settings: dict) -> list:
+    """[(profile key, label)] of the details the full quotation would print that are still empty, plus the company name."""
+    prof = P.of(settings)
+    out = [("company", "Company name")] if not (settings.get("company") or "").strip() else []
+    return out + [(k, label) for k, label in NEEDED if not str(prof.get(k) or "").strip()]
+
+
+def sample_quote(settings: dict):
+    """The quotation the setup preview draws: two sample items and a sample buyer in the owner's own state, under the owner's own
+    terms, numbered like their first quotation of the year."""
+    from decimal import Decimal
+    from addons.inquiry import autoquote
+    quoting = CB.get_quoting()
+    lines = [quoting.QuoteLine(i18n.t("SS Locker (4 Comp)") + "\n" + i18n.t("SS 304, 18 gauge · Make: in-house"),
+                               Decimal(10), "nos", Decimal("14500"), "9403"),
+             quoting.QuoteLine(i18n.t("SS Lab Modular (L shape)") + "\n" + i18n.t("SS 304, with plinth"),
+                               Decimal(13), "nos", Decimal("19700"), "9403")]
+    quote = autoquote.build_quotation({"inquiry": settings}, {"Customer": i18n.t("Sample Buyer Pvt. Ltd."),
+                                                              "Contact person": i18n.t("Mr. Rakesh Mehta (Purchase)"),
+                                                              "Inquiry no": "INQ/26-27/0019"}, [], lines)
+    quote.buyer_state = (P.of(settings).get("state") or "").strip()
+    return quote
+
+
+def full_quotation_html(quote, settings: dict, preview: bool = False) -> str:
     """The layout a professional Indian quotation carries (docs/INQUIRY_SPEC_PACKS.md, part 1): the company block with GSTIN and state,
     the number in the business's own format, enquiry reference, validity, payment and delivery, the buyer, a subject, the items with HSN,
     CGST + SGST or IGST by the buyer's state, the total in words, PAN, bank and UPI with the advance, numbered terms, prepared by, the
@@ -129,6 +164,9 @@ def full_quotation_html(quote, settings: dict) -> str:
     e = html.escape
     quoting = CB.get_quoting()
     prof = P.of(settings)
+
+    def blank(label: str) -> str:
+        return _BLANK.format(e(i18n.t(label))) if preview else ""
     company = (settings.get("company") or "").strip()
     signature = (settings.get("signature") or "").strip()
     terms = quote.terms
@@ -143,12 +181,18 @@ def full_quotation_html(quote, settings: dict) -> str:
         return (f'<td {cell}><span style="color:#555; font-size:8pt;">{e(label)}</span><br/><b>{e(value)}</b></td>'
                 if value else f"<td {cell}></td>")
 
-    seller = [f'<b style="font-size:13pt;">{e(company)}</b>'] if company else []
-    seller += [e(x) for x in (prof.get("address") or "").splitlines() if x.strip()]
+    seller = ([f'<b style="font-size:13pt;">{e(company)}</b>'] if company
+              else [blank("Your company name")] if preview else [])
+    address = [e(x) for x in (prof.get("address") or "").splitlines() if x.strip()]
+    seller += address or ([blank("Your address")] if preview else [])
     if prof.get("gstin"):
         seller.append(f"GSTIN/UIN: {e(prof['gstin'].upper())}")
+    elif preview:
+        seller.append(f"GSTIN/UIN: {blank('Your GSTIN')}")
     if seller_state:
         seller.append(f"{e(i18n.t('State Name'))}: {e(seller_state)}, {e(i18n.t('Code'))}: {e(P.state_code(seller_state))}")
+    elif preview:
+        seller.append(f"{e(i18n.t('State Name'))}: {blank('Your state')}")
     contact = " · ".join(x for x in (prof.get("phone", ""), prof.get("email", "")) if x)
     if contact:
         seller.append(e(contact))
@@ -213,21 +257,47 @@ def full_quotation_html(quote, settings: dict) -> str:
              f"<b>{e(words)}</b></p>" if words else "",
              f'<p style="margin:2px 0;">{e(i18n.t("Tax Amount (in words)"))}: <b>{e(tax_words)}</b></p>' if tax_words else ""]
 
+    # Tax by HSN code, as Tally prints it under the items: what a buyer's accounts team checks the GST against.
+    by_hsn: dict = {}
+    for line in quote.lines:
+        by_hsn[line.hsn or "—"] = by_hsn.get(line.hsn or "—", quoting.rupees(0)) + line.amount
+    hsn_html = ""
+    if by_hsn and taxes:
+        share = quote.taxable / quote.subtotal if quote.subtotal else 1
+        head_cells = [i18n.t("HSN/SAC"), i18n.t("Taxable Value")] + [f"{label} @ {rate:g}%" for label, rate, _a in taxes]
+        body = []
+        for hsn, amount in by_hsn.items():
+            taxable = quoting.rupees(amount * share)
+            body.append(f'<tr><td {cell}>{e(hsn)}</td><td {cell} align="right">{e(quoting.indian_currency(taxable))}</td>'
+                        + "".join(f'<td {cell} align="right">{e(quoting.indian_currency(quoting.rupees(taxable * rate / 100)))}</td>'
+                                  for _l, rate, _a in taxes) + "</tr>")
+        hsn_html = ('<table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin-top:4px;">'
+                    '<tr style="background-color:#eef0f3;">' + "".join(f"<th {cell}>{e(h)}</th>" for h in head_cells) + "</tr>"
+                    + "".join(body) + "</table>")
+
     left = []
     if prof.get("pan"):
         pan_label = i18n.t("Company's PAN")
         left.append(f"{e(pan_label)}: <b>{e(prof['pan'].upper())}</b>")
+    elif preview:
+        left.append(e(i18n.t("Company's PAN")) + ": " + blank("Your PAN"))
     bank = [(i18n.t("Bank Name"), prof.get("bank_name")), (i18n.t("A/c No."), prof.get("account_no")),
             (i18n.t("Branch & IFS Code"), " & ".join(x for x in (prof.get("branch", ""), prof.get("ifsc", "")) if x))]
     if any(v for _k, v in bank):
         bank_label = i18n.t("Company's Bank Details")
         left.append(f'<span style="color:#555;">{e(bank_label)}</span><br/>' + "<br/>".join(
             f"{e(k)}: <b>{e(v)}</b>" for k, v in bank if v))
+    elif preview:
+        left.append(f'<span style="color:#555;">{e(i18n.t("Company\'s Bank Details"))}</span><br/>{blank("Bank name · A/c · IFSC")}')
     advance = quoting.to_decimal(prof.get("advance_percent") or 0)
     if prof.get("upi_id") and advance > 0:
         left.append(f"{e(i18n.t('Advance with order'))} ({advance:g}%): <b>Rs. {e(quoting.indian_currency(quoting.rupees(quote.total * advance / 100)))}</b>"
                     f"<br/>UPI: <b>{e(prof['upi_id'])}</b> · {e(i18n.t('Reference'))}: {e(number)}")
+    elif preview and not prof.get("upi_id"):
+        left.append(f"{e(i18n.t('Advance with order'))}: {blank('UPI ID and the advance you ask')}")
     terms_list = P.terms_list(prof)
+    if not terms_list and preview:
+        left.append(f'<span style="color:#555;">{e(i18n.t("Terms & Conditions"))}</span><br/>{blank("Your terms, one per line")}')
     if terms_list:
         left.append(f'<span style="color:#555;">{e(i18n.t("Terms & Conditions"))}</span><ol style="margin:2px 0 0 -20px;">'
                     + "".join(f"<li>{e(t)}</li>" for t in terms_list) + "</ol>")
@@ -236,6 +306,8 @@ def full_quotation_html(quote, settings: dict) -> str:
     if prof.get("prepared_by"):
         right.append(f"{e(i18n.t('Quotation prepared by'))}: {e(prof['prepared_by'])}"
                      + (f" · {e(prof['prepared_phone'])}" if prof.get("prepared_phone") else ""))
+    elif preview:
+        right.append(f"{e(i18n.t('Quotation prepared by'))}: {blank('Name, Sales')}")
     sign = f"<b>{e(i18n.t('for'))} {e(company)}</b>" if company else ""
     if signature:
         sign += "<br/><br/><br/>" + "<br/>".join(e(x) for x in signature.splitlines())
@@ -244,9 +316,10 @@ def full_quotation_html(quote, settings: dict) -> str:
             f'<td width="55%" {cell}>{"<br/><br/>".join(left)}</td><td {cell}>{"<br/><br/>".join(right)}</td></tr></table>')
     jurisdiction = (prof.get("jurisdiction") or "").strip()
     end = (f'<p style="text-align:center; font-size:8pt; margin-top:6px;">'
-           + (f"{e(i18n.t('SUBJECT TO {city} JURISDICTION').replace('{city}', jurisdiction.upper()))}<br/>" if jurisdiction else "")
+           + (f"{e(i18n.t('SUBJECT TO {city} JURISDICTION').replace('{city}', jurisdiction.upper()))}<br/>" if jurisdiction
+              else f"{blank('Your jurisdiction city')}<br/>" if preview else "")
            + f"{e(i18n.t('This is a Computer Generated Document'))}</p>")
-    return ('<html><body style="font-family: sans-serif; font-size: 9pt;">' + head + subject + table + "".join(money) + foot + end
+    return ('<html><body style="font-family: sans-serif; font-size: 9pt;">' + head + subject + table + "".join(money) + hsn_html + foot + end
             + "</body></html>")
 
 
