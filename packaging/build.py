@@ -201,15 +201,18 @@ def build(engine: str = "pyinstaller"):
     # working tree is restored afterwards for the same reason.
     channel_py = os.path.join(GUI, "channel.py")
     updater_py = os.path.join(GUI, "updater.py")
+    meta_py = os.path.join(GUI, "app_meta.py")
     restore: dict[str, str] = {}
     if requested_channel() == "dev":
-        for path in (channel_py, updater_py):
+        for path in (channel_py, updater_py, meta_py):
             with open(path, "r", encoding="utf-8") as f:
                 restore[path] = f.read()
+        dev_repo = os.environ.get("PRISM_UPDATE_REPO") or DEV_UPDATE_REPO
         new_channel, new_updater = patch_channel(
-            restore[channel_py], restore[updater_py],
-            os.environ.get("PRISM_UPDATE_REPO") or DEV_UPDATE_REPO)
-        for path, text in ((channel_py, new_channel), (updater_py, new_updater)):
+            restore[channel_py], restore[updater_py], dev_repo)
+        new_meta = patch_download_url(restore[meta_py], dev_repo)
+        for path, text in ((channel_py, new_channel), (updater_py, new_updater),
+                           (meta_py, new_meta)):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
         print("[prism] DEV channel baked in -- do not ship this build to customers")
@@ -263,6 +266,25 @@ def patch_channel(channel_src: str, updater_src: str, repo: str) -> tuple[str, s
                  f"got {repo!r}")
     return (channel_src.replace(channel_old, 'CHANNEL = "dev"', 1),
             updater_src.replace(repo_old, f'UPDATE_REPO = "{repo}"', 1))
+
+
+def patch_download_url(meta_src: str, repo: str) -> str:
+    """app_meta.py rewritten so a DEV build's Download page is its own repo's.
+
+    patch_channel() moves the updater to the dev repository, but DOWNLOAD_URL
+    is where the Download button goes when the in-app update cannot run; left
+    alone it sent a dev build to the PRODUCTION repository's latest release
+    (v1.7.0). Fails loudly when the literal has moved."""
+    old = 'DOWNLOAD_URL = "https://github.com/AlphaKore5/prism_gui/releases/latest"'
+    if old not in meta_src:
+        sys.exit("packaging: app_meta.py no longer contains the DOWNLOAD_URL "
+                 "literal -- refusing to build a dev channel whose Download "
+                 "page is the production repository.")
+    if "/" not in repo or repo.count("/") != 1 or " " in repo or '"' in repo:
+        sys.exit(f"packaging: PRISM_UPDATE_REPO must look like owner/name, "
+                 f"got {repo!r}")
+    return meta_src.replace(
+        old, f'DOWNLOAD_URL = "https://github.com/{repo}/releases/latest"', 1)
 
 
 DEV_UPDATE_REPO = "AlphaKore5/prism_gui_dev"      # exists (created 2026-10-23); dev builds publish here

@@ -77,6 +77,21 @@ class BuildBakesDevChannel(unittest.TestCase):
         self.assertIn('UPDATE_REPO = "someone/prism_dev"', u)
         self.assertNotIn('UPDATE_REPO = "AlphaKore5/prism_gui"', u)
 
+    def test_dev_build_download_page_is_the_dev_repo_not_production(self):
+        """A dev build opened the PRODUCTION repo's latest release (v1.7.0) from
+        its Download button, because only UPDATE_REPO was baked."""
+        with open(os.path.join(ROOT, "app_meta.py"), encoding="utf-8") as f:
+            meta_src = f.read()
+        out = self.build.patch_download_url(meta_src, "someone/prism_dev")
+        self.assertIn('DOWNLOAD_URL = "https://github.com/someone/prism_dev/releases/latest"', out)
+        self.assertNotIn("AlphaKore5/prism_gui/releases/latest", out)
+        self.assertIn("AlphaKore5/prism_gui/releases/latest", meta_src)  # input untouched
+        with self.assertRaises(SystemExit):
+            self.build.patch_download_url("nothing here", "a/b")
+        for bad in ("noslash", "a/b/c", 'a/"b', "a /b"):
+            with self.subTest(repo=bad), self.assertRaises(SystemExit):
+                self.build.patch_download_url(meta_src, bad)
+
     def test_patch_leaves_inputs_untouched(self):
         self.build.patch_channel(self.channel_src, self.updater_src, "a/b")
         self.assertIn('CHANNEL = "prod"', self.channel_src)
