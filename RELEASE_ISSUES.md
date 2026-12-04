@@ -155,7 +155,22 @@ something you did not run.
 
 ## Issue log (newest first)
 
-### ISS-043 — Main went red on Windows after merging #54: a Leads test reached the licence server during cleanup (2026-12-03) — FIXED in code (AlphaKore5/prism_gui_dev#55, open)
+### ISS-044 — Two STEP tests wrote to the owner's real files: ~/.prism/step_ai_log.jsonl and ~/Desktop/Prism Step (2026-12-04) — FIXED (AlphaKore5/prism_gui_dev#60)
+- **Seen:** while checking STEP's AI log, all 58 entries in the real `~/.prism/step_ai_log.jsonl` were for a file named
+  `a.step`, written on exactly the two days the suite ran (30 Nov, 3 Dec); `step_ai_usage.json` counted it against the
+  real licence's daily AI-file cap (1 of 40). Later, the real `~/Desktop/Prism Step/block/block - drawing sheet.png` was
+  found overwritten with the 3 bytes `png`.
+- **Cause (CONFIRMED):** `tests/test_step_workers.py` ran with the real HOME, so `core/step_cheap.py` wrote its log and cap
+  file under the real `~/.prism`. `tests/test_step_dialog.py`'s `_dialog()` helper, given a cfg without `step_out_dir`,
+  fell back to `output_folders.chosen(...)` = the real `~/Desktop/Prism Step`, and `_fake_measured()` wrote its fake sheet
+  there. The suite's guard hashes only `~/.prism/config.json`, so neither was caught.
+- **Fix:** `test_step_workers.py` sandboxes HOME/USERPROFILE for the whole module; `_dialog()` points `_root_default` at
+  its temp folder whenever the cfg has no `step_out_dir`. Checked: a STEP test run left the Desktop folder untouched.
+  The junk file and the 58 log lines are still on the owner's machine (not deleted without asking).
+- **Rule:** the config hash is not proof a run stayed off real files. Any code path that defaults to a folder in the real
+  home (Desktop, Documents, `~/.prism/*`) must be sandboxed in its test, not just `config.json`.
+
+### ISS-043 — Main went red on Windows after merging #54: a Leads test reached the licence server during cleanup (2026-12-03) — FIXED (AlphaKore5/prism_gui_dev#55, merged 2026-12-04)
 - **Seen:** run 47110176139 (merge of AlphaKore5/prism_gui_dev#54, Payments phase 3), `Tests · Windows 2/4`: 9,439 of 9,440 passed.
   `test_leads_cost_guard_ui.py::TheUsageLine::test_the_widget_shows_a_percent_bar_each_and_hides_without_a_month` failed on
   teardown with "this test tried to reach outside this machine: prism-license-server.onrender.com (name lookup)".
