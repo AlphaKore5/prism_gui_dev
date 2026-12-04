@@ -8,8 +8,9 @@ layout. A plain widget; setup.py saves `value()` to cfg["inquiry"]["profile"].
 """
 from __future__ import annotations
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-                               QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                               QPushButton, QSpinBox, QTextBrowser, QVBoxLayout, QWidget)
 
 import i18n
 import theme
@@ -34,8 +35,12 @@ def _group(title: str) -> tuple:
 
 
 class ProfileForm(QWidget):
-    def __init__(self, saved: dict | None = None, parent=None):
+    """`context()`, when given, returns the rest of the quotation settings ({"company", "signature", "terms"}) from the other setup
+    tabs, so the preview at the foot of this one draws the quotation the way it will really go out."""
+
+    def __init__(self, saved: dict | None = None, parent=None, context=None):
         super().__init__(parent)
+        self._context = context
         p = dict(saved or {})
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -133,8 +138,121 @@ class ProfileForm(QWidget):
         self.jurisdiction.setPlaceholderText(i18n.t("Vadodara"))
         form.addRow(i18n.t("Jurisdiction (city):"), self.jurisdiction)
         layout.addWidget(fixed)
+        layout.addWidget(self._preview_section())
         layout.addStretch(1)
         self._preview_number()
+        # Anything typed redraws the preview, a moment after the typing stops.
+        self._redraw = QTimer(self)
+        self._redraw.setSingleShot(True)
+        self._redraw.setInterval(300)
+        self._redraw.timeout.connect(self.refresh_preview)
+        for w in self._fields().values():
+            for name in ("textChanged", "currentIndexChanged", "valueChanged"):
+                signal = getattr(w, name, None)
+                if signal is not None:
+                    signal.connect(lambda *_a: self._redraw.start())
+                    break
+
+    # ── the preview: the quotation as it will look, with what is missing marked ──
+    def _fields(self) -> dict:
+        return {"address": self.address, "gstin": self.gstin, "state": self.state, "pan": self.pan, "bank_name": self.bank_name,
+                "account_no": self.account_no, "ifsc": self.ifsc, "upi_id": self.upi_id, "prepared_by": self.prepared_by,
+                "terms_text": self.terms_text, "jurisdiction": self.jurisdiction, "phone": self.phone, "email": self.email,
+                "branch": self.branch, "advance": self.advance, "dispatch": self.dispatch, "prepared_phone": self.prepared_phone,
+                "number_format": self.number_format, "packing": self.packing, "logo": self.logo}
+
+    def _preview_section(self) -> QWidget:
+        card = C.Card()
+        col = card.body(margins=(16, 12, 16, 12), spacing=8)
+        head = QHBoxLayout()
+        self.preview_toggle = QPushButton(i18n.t("Preview of your quotation"))
+        self.preview_toggle.setObjectName("linkBtn")
+        self.preview_toggle.setCheckable(True)
+        self.preview_toggle.toggled.connect(self._show_preview)
+        head.addWidget(self.preview_toggle)
+        head.addWidget(C.label(i18n.t("sample items, your details · updates as you type"), role="meta"))
+        head.addStretch(1)
+        self.missing_badge = QLabel("")
+        self.missing_badge.setStyleSheet("QLabel{background:#fef3c7; color:#92400e; border-radius:9px; padding:2px 8px;"
+                                         "font-weight:600;}")
+        head.addWidget(self.missing_badge)
+        col.addLayout(head)
+        self.preview = QTextBrowser()
+        self.preview.setMinimumHeight(560)
+        self.preview.setOpenLinks(False)
+        self.preview.hide()
+        col.addWidget(self.preview)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.preview_pdf = QPushButton(i18n.t("Open as PDF"))
+        self.preview_pdf.clicked.connect(self._open_pdf)
+        self.fill_missing = QPushButton(i18n.t("Fill the missing details"))
+        self.fill_missing.clicked.connect(self.focus_missing)
+        buttons.addWidget(self.preview_pdf)
+        buttons.addWidget(self.fill_missing)
+        self.preview_buttons = QWidget()
+        self.preview_buttons.setLayout(buttons)
+        self.preview_buttons.hide()
+        col.addWidget(self.preview_buttons)
+        self._update_badge()
+        return card
+
+    def settings(self) -> dict:
+        """The quotation settings as they stand on screen: this tab's details and, from the other tabs, the rest."""
+        rest = dict(self._context() or {}) if self._context else {}
+        return {**rest, "profile": self.value()}
+
+    def _show_preview(self, is_open: bool) -> None:
+        self.preview.setVisible(is_open)
+        self.preview_buttons.setVisible(is_open)
+        if is_open:
+            self.refresh_preview()
+
+    def preview_html(self) -> str:
+        from addons.inquiry import documents
+        settings = self.settings()
+        return documents.full_quotation_html(documents.sample_quote(settings), settings, preview=True)
+
+    def refresh_preview(self) -> None:
+        self._update_badge()
+        if self.preview.isVisible() or self.preview_toggle.isChecked():
+            bar = self.preview.verticalScrollBar()
+            at = bar.value()
+            self.preview.setHtml(self.preview_html())
+            bar.setValue(at)
+
+    def missing(self) -> list:
+        from addons.inquiry import documents
+        return documents.missing(self.settings())
+
+    def _update_badge(self) -> None:
+        n = len(self.missing())
+        self.missing_badge.setText(i18n.t("{n} details missing").format(n=n) if n > 1 else
+                                   i18n.t("1 detail missing") if n == 1 else i18n.t("Everything is filled in"))
+        if not n:
+            self.missing_badge.setStyleSheet("QLabel{background:#dcfce7; color:#166534; border-radius:9px; padding:2px 8px;"
+                                             "font-weight:600;}")
+        self.fill_missing.setEnabled(bool(n)) if hasattr(self, "fill_missing") else None
+
+    def focus_missing(self) -> None:
+        """The first empty detail this tab asks for, with the cursor in it. The company name lives on "Your terms"."""
+        fields = self._fields()
+        for key, _label in self.missing():
+            w = fields.get(key)
+            if w is not None:
+                w.setFocus()
+                return
+
+    def _open_pdf(self) -> None:
+        import os
+        import tempfile
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from addons.inquiry import documents
+        path = documents.html_pdf(self.preview_html(), i18n.t("Quotation preview"),
+                                  os.path.join(tempfile.mkdtemp(prefix="prism-quote-"), "quotation-preview.pdf"))
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def _gstin_typed(self, text: str) -> None:
         """A GSTIN's first two digits are its state: picked for the owner, and a malformed one is said at once."""
