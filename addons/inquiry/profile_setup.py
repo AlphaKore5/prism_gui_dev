@@ -246,13 +246,12 @@ class ProfileForm(QWidget):
     def _open_pdf(self) -> None:
         import os
         import tempfile
-        from PySide6.QtCore import QUrl
-        from PySide6.QtGui import QDesktopServices
+        import viewer
         from addons.inquiry import documents
         path = documents.html_pdf(self.preview_html(), i18n.t("Quotation preview"),
                                   os.path.join(tempfile.mkdtemp(prefix="prism-quote-"), "quotation-preview.pdf"))
         if path:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+            viewer.open_file(path, self)           # Prism's own viewer, never the OS (test_file_viewer's guard)
 
     def _gstin_typed(self, text: str) -> None:
         """A GSTIN's first two digits are its state: picked for the owner, and a malformed one is said at once."""
