@@ -231,8 +231,10 @@ class InquirySetupDialog(PrismDialog):
         self.tabs.addTab(_scrolled(self._terms_tab()), i18n.t("3 · Your terms"))
         self.tabs.addTab(_scrolled(self._people_tab()), i18n.t("4 · Who's who"))
         from addons.inquiry.profile_setup import ProfileForm
-        self.profile_form = ProfileForm(settings_of(self.cfg).get("profile") or {})
+        self.profile_form = ProfileForm(settings_of(self.cfg).get("profile") or {}, context=self._quote_context)
         self.tabs.addTab(_scrolled(self.profile_form), i18n.t("5 · Quotation details"))
+        # The company name and terms are typed on another tab: the preview is redrawn on arriving here.
+        self.tabs.currentChanged.connect(lambda i: self.profile_form.refresh_preview() if i == 4 else None)
         # Only the first two are needed to start reading mail — is_ready()
         # says so, and the customer had no way to know it. Somebody who
         # believes all four are compulsory stops at "Your terms" because they
@@ -1199,6 +1201,25 @@ class InquirySetupDialog(PrismDialog):
     def _lines(edit: QPlainTextEdit) -> list[str]:
         return [line.strip().lower().lstrip("@")
                 for line in edit.toPlainText().splitlines() if line.strip()]
+
+    def _quote_context(self) -> dict:
+        """What the other tabs say about the quotation, for the preview on "Quotation details"."""
+        ctx = {}
+        for key, name in (("company", "company"), ("signature", "signature")):
+            w = getattr(self, name, None)
+            if w is not None:
+                ctx[key] = w.text().strip()
+        terms = {}
+        for key, name in (("gst_percent", "gst"), ("validity_days", "validity")):
+            w = getattr(self, name, None)
+            if w is not None:
+                terms[key] = w.value()
+        for key, name in (("payment", "payment"), ("delivery", "delivery")):
+            w = getattr(self, name, None)
+            if w is not None:
+                terms[key] = w.text().strip()
+        ctx["terms"] = terms
+        return ctx
 
     def _save(self):
         self._commit_form()
