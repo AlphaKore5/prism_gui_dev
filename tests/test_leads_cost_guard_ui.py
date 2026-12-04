@@ -398,8 +398,13 @@ class TheUsageLine(unittest.TestCase):
         card = CP.CreditCard()
         card.month.set_month(month())
         self.assertFalse(card.month.isHidden())
-        dlg = CP.CreditUsageDialog({})
+        # The window loads its usage from the licence server on open (reload() starts a
+        # CreditsCallWorker). Unstubbed, that lookup ran on a background thread and could land in
+        # the NEXT test, which the network guard then failed (main 10f3301, Windows 2/4).
+        with mock.patch.object(CP.CreditUsageDialog, "reload", lambda _self: None):
+            dlg = CP.CreditUsageDialog({})
         self.addCleanup(dlg.close)
+        self.assertIsNone(dlg._worker)                      # nothing went out
         dlg.month.set_month(month(emails=200))
         self.assertEqual(dlg.month.percents["emails"].text(), "100%")
 
