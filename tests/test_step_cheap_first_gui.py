@@ -394,10 +394,11 @@ class InTheRealDialog(_Dialog):
         plan = self._screen()
         self.assertIn("<b>Quick check</b>", plan)
         self.assertNotIn("Planned by", plan)
+        # Haiku only since 2026-12-04: no Sonnet, and no picker for one model
         for combo in (self.dlg.model_combo, self.dlg.composer.agent):
-            self.assertFalse(combo.isHidden())
+            self.assertFalse(combo.isVisibleTo(self.dlg))
             self.assertEqual([combo.itemData(i) for i in range(combo.count())],
-                             ["Claude Haiku 5.5", "Claude Sonnet 5.5"])
+                             ["Claude Haiku 5.5"])
 
     def test_a_change_agreed_in_a_follow_up_is_planned_without_another_call(self):
         self._ask("how many holes are there")
@@ -455,45 +456,41 @@ class TheModelPickAndThePicture(_WithDrawing):
         self._ask(NEEDS_AI)
         self.consent.assert_called_once()
         call, = self.sent
-        self.assertEqual((call["role"], call["model"]),
-                         (SC.ROLE_FAST, SC.MODEL_FAST))
+        self.assertEqual((call["role"], call["model"]), (SC.ROLE_FAST, ""))
         self.assertEqual([a["kind"] for a in call["attachments"]], ["image"])
         self.assertEqual(self._who(), "Quick check")
 
-    def test_haiku_escalates_once_to_sonnet_with_the_picture(self):
+    def test_haiku_checks_again_once_on_haiku_with_the_picture(self):
         self.replies = [LIE, GOOD]
         self._ask(NEEDS_AI)
         self.assertEqual([(c["role"], c["model"], len(c["attachments"]))
                           for c in self.sent],
-                         [(SC.ROLE_FAST, SC.MODEL_FAST, 1),
-                          (SC.ROLE_PICTURE, SC.MODEL_STRONG, 1)])
+                         [(SC.ROLE_FAST, "", 1), ("step.deep", "", 1)])
         self.assertEqual(self._who(), "Full check")
 
-    def test_sonnet_goes_straight_to_sonnet(self):
-        self._pick(SONNET)
+    def test_an_old_saved_sonnet_choice_is_answered_by_haiku(self):
+        self.dlg.cfg["step_ask_model"] = SONNET
+        self.assertEqual(self.dlg._chosen_model(), HAIKU)
         self.replies = [GOOD]
         self._ask(NEEDS_AI)
         self.assertEqual([(c["role"], c["model"]) for c in self.sent],
-                         [(SC.ROLE_PICTURE, SC.MODEL_STRONG)])
-        self.assertEqual(self._who(), "Full check")
+                         [(SC.ROLE_FAST, "")])
+        self.assertEqual(self._who(), "Quick check")
 
     def test_saying_no_sends_the_numbers_only(self):
         self.consent.return_value = False
-        self._pick(SONNET)
         self.replies = [GOOD]
         self._ask(NEEDS_AI)
         self.assertEqual([(c["role"], c["attachments"]) for c in self.sent],
-                         [(SC.ROLE_ESCALATE, [])])
+                         [(SC.ROLE_FAST, [])])
 
     def test_a_local_answer_is_free_and_asks_about_no_picture(self):
-        for name in (HAIKU, SONNET):
-            self._pick(name)
+        for _ in range(2):
             self._ask("how many holes are there")
         self.assertEqual(self.roles, [])
         self.consent.assert_not_called()
 
-    def test_the_cap_counts_the_sonnet_pick_too(self):
-        self._pick(SONNET)
+    def test_the_cap_stops_an_ai_question(self):
         with mock.patch.object(SC, "STEP_AI_FILES_PER_DAY", 0):
             self._ask(NEEDS_AI)
         self.assertEqual(self.roles, [])
@@ -531,10 +528,10 @@ class FollowUpsCarryTheEarlierChat(_WithDrawing):
         self._ask("how many holes are there")
         self.consent.assert_not_called()
         self.replies = [self.ANSWER]
-        self._follow("and the other hole?", SONNET)
+        self._follow("and the other hole?", SONNET)       # an old Sonnet follow-up
         call, = self.sent
         self.assertEqual((call["role"], call["model"], len(call["attachments"])),
-                         (SC.ROLE_PICTURE, SC.MODEL_STRONG, 1))
+                         (SC.ROLE_FAST, "", 1))
         self.assertIn("4 hole(s)", call["prompt"])
 
     def _long_chat(self):
@@ -608,13 +605,11 @@ class AnUnverifiedAnswerIsShownWithAWarning(_Dialog):
         self.assertEqual(self.dlg._current["plan"]["changes"], [])
         self.assertFalse(self.dlg.plan_panel.bar.isVisibleTo(self.dlg.plan_panel))
 
-    def test_the_sonnet_pick_shows_it_too_in_gujarati(self):
+    def test_the_check_again_answer_shows_it_too_in_gujarati(self):
         i18n.load("gu")
-        self.dlg.model_combo.setCurrentIndex(
-            self.dlg.model_combo.findData("Claude Sonnet 5.5"))
-        self.replies = [LIE]
+        self.replies = [LIE, LIE]
         self._ask(NEEDS_AI, action="edit")
-        self.assertEqual(len(self.roles), 1)
+        self.assertEqual(len(self.roles), 2)
         warning = i18n.t(SC.UNVERIFIED_WARNING)
         self.assertNotEqual(warning, SC.UNVERIFIED_WARNING)
         self.assertIn(warning, self.dlg._thread[-1][1])

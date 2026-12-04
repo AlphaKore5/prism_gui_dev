@@ -8,8 +8,8 @@ the parts (a PNG Prism drew, not the model). The three actions:
 
     Draft  — measure, then the image tool draws a dimensioned drawing sheet
              FROM THE NUMBERS (auto_brief) — the model stays here.
-    Ask    — measure, then Claude Haiku 5.5 (or Claude Sonnet 5.5, if
-             picked) suggests improvements from the numbers and the
+    Ask    — measure, then Claude Haiku 5.5
+             suggests improvements from the numbers and the
              question, called directly through OpenRouter. That answer IS
              the deliverable — nothing is planned, nothing is built, no
              page opens.
@@ -99,12 +99,14 @@ ACTION_BUTTON = {
 # browser tab. Groq was dropped 2026-11-06 (the owner's own call — "remove
 # groq for now instead use claude haiku and claude sonnet5.5"); Haiku is
 # the default (DEFAULT_MODEL below), Sonnet the stronger, slower, pricier
-# upgrade when picked. Both see the measured numbers always, and Prism's
-# own rendered picture of the parts only with the person's own consent —
-# see StepDialog._drawing_consent().
+# upgrade when picked. 2026-12-04 (owner): Sonnet removed. Every STEP
+# answer is Haiku, which on Prism's server thinks first and checks again
+# when its answer fails Prism's checks; so there is no choice left to show.
+# It sees the measured numbers always, and Prism's own rendered picture of
+# the parts only with the person's own consent — see
+# StepDialog._drawing_consent().
 MODEL_CHOICES = (
     ("Claude Haiku 5.5", "Haiku 5.5 (fast, in-house)"),
-    ("Claude Sonnet 5.5", "Sonnet 5.5 (stronger, in-house)"),
 )
 
 DEFAULT_MODEL = "Claude Haiku 5.5"
@@ -112,7 +114,6 @@ DEFAULT_MODEL = "Claude Haiku 5.5"
 # A MODEL_CHOICES display name -> the OpenRouter model id actually called.
 MODEL_IDS = {
     "Claude Haiku 5.5": "anthropic/claude-haiku-5.5",
-    "Claude Sonnet 5.5": "anthropic/claude-sonnet-5.5",
 }
 
 
@@ -537,8 +538,8 @@ class StepDialog(PrismDialog):
         model_row.addStretch(1)
         step2_v.addWidget(model_host)
         model_hint = QLabel(i18n.t(
-            "Both run on your Prism plan. Haiku answers in seconds and costs fewer credits; Sonnet is "
-            "stronger but slower and costs more per question."))
+            "Runs on your Prism plan. Haiku thinks before it answers, and Prism checks every "
+            "figure against the measurements."))
         model_hint.setWordWrap(True)
         model_hint.setStyleSheet(
             f"color: {theme.NEUTRAL[600]}; font-size: 12px; border: none;")
@@ -548,7 +549,13 @@ class StepDialog(PrismDialog):
         self.more = MoreOptions("More options")
         self.more.add(model_host)
         self.more.add(model_hint)
-        self._ask_only = (self.ask.edit, mic_host, model_host, model_hint)
+        # One model only (Haiku): the picker is kept for the code that reads
+        # it, but never shown -- a choice of one is not a choice. So it is
+        # not in _ask_only, which would show it again for Ask and Edit.
+        model_host.setVisible(len(MODEL_CHOICES) > 1)
+        model_hint.setVisible(len(MODEL_CHOICES) > 1)
+        self._ask_only = (self.ask.edit, mic_host) + (
+            (model_host, model_hint) if len(MODEL_CHOICES) > 1 else ())
 
         # Off by default: checked against Prism's own drawing, ChatGPT's
         # "styled" copy just traced it, worse — same numbers, garbled

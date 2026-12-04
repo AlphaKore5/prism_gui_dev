@@ -16,6 +16,23 @@ from addons.step.workers import (StepApplyWorker, StepAskWorker,  # noqa: E402
                                  StepCatalogExplainWorker, StepPlanWorker,
                                  image_attachment)
 
+import tempfile  # noqa: E402
+
+# HOME is a sandbox for this whole file. Without it the real ~/.prism was
+# reached: STEP's cheap-first log and AI-file cap (step_ai_log.jsonl,
+# step_ai_usage.json) collected 58 fake "a.step" entries over two suite runs.
+_HOME = tempfile.TemporaryDirectory()
+_ENV = mock.patch.dict(os.environ, {"HOME": _HOME.name, "USERPROFILE": _HOME.name})
+
+
+def setUpModule():
+    _ENV.start()
+
+
+def tearDownModule():
+    _ENV.stop()
+    _HOME.cleanup()
+
 
 class AskAndPlanCallOpenRouterNeverGroq(unittest.TestCase):
     """Groq is gone from STEP (2026-11-06): Ask and Edit's suggestion/plan

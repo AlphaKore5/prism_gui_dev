@@ -140,11 +140,12 @@ class TheSheetIsLegible(unittest.TestCase):
                 self.assertGreaterEqual(b[0], x - 0.5, (name, o[3]))
                 self.assertLessEqual(b[2], x + w + 0.5, (name, o[3]))
                 self.assertLessEqual(b[3], y + h + 0.5, (name, o[3]))
-            marks = [o[3] for o in inside if o[3].startswith("H")]
+            marks = [o[3] for o in inside if o[3].startswith("H")
+                     and o[3][1:].isdigit()]
             self.assertEqual(sorted(marks, key=lambda t: int(t[1:])),
                              [f"H{i}" for i in range(1, n + 1)], name)
             heads = [o[3] for o in inside if o[2] < y + 22]
-            for want in ("MARK", "DIA", "X", "Y", "Z", "DEPTH"):
+            for want in ("HOLE", "DIA", "DEPTH", "FACE", "X", "Y", "Z"):
                 self.assertTrue(any(want in t for t in heads), (name, want))
 
     def test_no_text_overlaps_any_other_text(self):
@@ -209,10 +210,35 @@ class TheSheetIsLegible(unittest.TestCase):
         report = SF.analyse(path, mode="plastic")
         sh = _ops(report)
         texts = [o[3] for o in sh._ops if o[0] == "text"]
-        self.assertIn("5.00", texts)
-        self.assertNotIn("THRU", texts)
-        self.assertIn("THRU", [o[3] for o in _ops(self.cases["test1"])._ops
-                               if o[0] == "text"])
+        self.assertIn("5.00 deep", texts)
+        self.assertNotIn("Through", texts)
+        self.assertIn("Through", [o[3] for o in _ops(self.cases["test1"])._ops
+                                  if o[0] == "text"])
+
+    def test_positions_start_at_the_red_corner_and_faces_are_named(self):
+        """The owner, 4 Dec 2026: the hole table must say which face, where
+        X/Y/Z start, depth in words and which holes are the same. test1 is
+        a 60 x 40 x 15 box centred on 0,0,0 with four through holes at
+        (+-20, +-12): measured from its corner they are 10/50 and 8/32."""
+        sh = _ops(self.cases["test1"])
+        texts = [o[3] for o in sh._ops if o[0] == "text"]
+        for v in ("10.00", "50.00", "8.00", "32.00"):
+            self.assertIn(v, texts)
+        self.assertNotIn("-20.00", texts)
+        self.assertIn("Bottom/Top", texts)
+        reds = [o for o in sh._ops if o[0] == "circle" and o[5] == SF._ORIGIN_RED]
+        self.assertEqual(len(reds), 3)                 # one corner mark per view
+        self.assertIn("SAME HOLES", texts)
+        self.assertIn("H1, H2, H3, H4", texts)          # four alike, one row
+        self.assertIn("4", texts)
+
+    def test_a_blind_hole_names_the_face_it_opens_on(self):
+        path = os.path.join(self.dir, "blind_top.step")
+        _box(path, 40, 30, 12, [(0, 0)], 4, depth=5)      # drilled from +Z
+        texts = [o[3] for o in _ops(SF.analyse(path, mode="plastic"))._ops
+                 if o[0] == "text"]
+        self.assertIn("Top", texts)
+        self.assertNotIn("Bottom", texts)
 
 
 if __name__ == "__main__":
