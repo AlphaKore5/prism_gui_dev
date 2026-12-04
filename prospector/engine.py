@@ -16,7 +16,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-from . import identity, sheet
+from . import decide, identity, sheet
 from .models import Dossier, Lead
 from .qualify import Qualifier
 from .signals import SignalProvider, NullSignalProvider
@@ -111,10 +111,18 @@ def run_leads(leads: list, offer: str, cfg: dict, *,
         if on_progress:
             on_progress(i, len(picked), lead)
         # focus is a NEWS topic, NEVER the seller's own offer.
-        signals = provider.fetch(lead, focus=focus)
+        # Exa Decisions (4-Dec-2026, prospector/decide.py): the same news search answers the case file's
+        # questions, so no model call is made to score. Without them (no Exa, an older server, a failed
+        # search) the model scores as before.
+        exa_decides = getattr(provider, "decides", lambda: False)()
+        if exa_decides:
+            signals = provider.fetch(lead, focus=focus, decisions=decide.questions(lead, offer))
+        else:
+            signals = provider.fetch(lead, focus=focus)
         sig_status = ("found" if signals else
                       ("source_error" if getattr(provider, "errored", False) else "none"))
-        dossier = qual.qualify(lead, signals, offer)
+        answers = getattr(provider, "answers", None) if exa_decides else None
+        dossier = decide.to_dossier(lead, signals, answers) if answers else qual.qualify(lead, signals, offer)
         dossier.signal_status = sig_status
         out.append(dossier)
         if i < len(picked):

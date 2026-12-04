@@ -376,6 +376,51 @@ def _agent_run(body: dict, key: str, max_wait: float = 90.0, poll: float = 3.0,
     return no("Exa did not finish within %d seconds." % int(max_wait))
 
 
+def agent_start(body: dict, key: str, why: list | None = None) -> str:
+    """Start one Exa agent run without waiting: its id, or "" (and the reason in `why`)."""
+    import requests
+    try:
+        r = requests.post(EXA_AGENT_URL, headers={"x-api-key": key, "Content-Type": "application/json"},
+                          json=body, timeout=40)
+    except Exception as e:                              # noqa: BLE001
+        if why is not None:
+            why.append("Couldn't reach Exa (%s) — check the internet connection." % type(e).__name__)
+        return ""
+    if r.status_code not in (200, 201, 202):
+        if why is not None:
+            why.append(_exa_refused(r, "start the lookup"))
+        return ""
+    run_id = _json(r).get("id")
+    if not isinstance(run_id, str) or not re.match(r"^[A-Za-z0-9_-]{6,80}$", run_id):
+        if why is not None:
+            why.append("Exa started the lookup but gave no run Prism can follow.")
+        return ""
+    return run_id
+
+
+def agent_get(run_id: str, key: str, why: list | None = None) -> dict | None:
+    """One read of a run agent_start() began: the run (its "status"), or None when it failed or
+    could not be read (the reason in `why`)."""
+    import requests
+    try:
+        g = requests.get(EXA_AGENT_URL + "/" + run_id, headers={"x-api-key": key}, timeout=40)
+    except Exception as e:                              # noqa: BLE001
+        if why is not None:
+            why.append("Couldn't reach Exa (%s) — check the internet connection." % type(e).__name__)
+        return None
+    if g.status_code != 200:
+        if why is not None:
+            why.append(_exa_refused(g, "return the lookup's answer"))
+        return None
+    run = _json(g)
+    if run.get("status") in ("failed", "cancelled"):
+        if why is not None:
+            said = _said(run)
+            why.append("Exa's lookup %s%s" % (run.get("status"), ": " + said if said else "."))
+        return None
+    return run
+
+
 def _lookup(batch: list, key: str, why: list | None = None):
     """The numbers for one batch of companies: a list (maybe empty) when the lookup
     answered, None when it failed — with the reason appended to `why`."""

@@ -69,6 +69,20 @@ def needs_mobile(lead) -> bool:
             and _who(lead) is not None)
 
 
+def exa_on(cfg: dict | None = None) -> bool:
+    """Exa can be asked for mobiles: the credit pool's server names it ready, or (direct mode) there is
+    an Exa key of the developer's own."""
+    from . import signals
+    return gateway.ready("mobile_exa") if gateway.pooled() else bool(signals.exa_key(cfg))
+
+
+def can_ask(lead, cfg: dict | None = None) -> bool:
+    """Get mobile numbers can do something for this lead: the Monid sources can (a name and a company
+    website), or Exa can (a name and a company) — Exa is asked first, so the website is not needed then."""
+    from . import exa_mobiles
+    return needs_mobile(lead) or (exa_on(cfg) and exa_mobiles.ready(lead))
+
+
 def apply(lead, number: str, kind: str = "mobile", provider: str = "apollo") -> bool:
     """Record a found mobile on a lead, in `extra["phones"]` with where it came from.
     It becomes `lead.phone` — the field the export, the drafts and the Call button
@@ -102,9 +116,38 @@ def find(leads, cfg: dict | None = None, on_progress=None, *, sleep=None) -> dic
     that read it), "by": {source: numbers}, "why": the reasons, one sentence each, without
     repeats}. A pool that runs dry, or a Monid key or wallet that is refused, stops the batch:
     what was found is kept. `sleep` is accepted and ignored (the lookups no longer poll)."""
+    from . import exa_mobiles, signals
     if not gateway.pooled():
-        return find_direct(leads, cfg, on_progress)
-    return _batch(leads, on_progress, _ask_pool, cap=gateway.mobiles_left())
+        key = signals.exa_key(cfg)
+        first = exa_mobiles.find(leads, key=key, on_progress=on_progress) if key else _nothing()
+        return _merge(first, find_direct(leads, cfg, on_progress))
+    cap = gateway.mobiles_left()
+    first = (exa_mobiles.find(leads, cap=cap, on_progress=on_progress)
+             if gateway.ready("mobile_exa") else _nothing())
+    if cap is not None:
+        cap = max(0, cap - first["found"])
+    # Exa first (3-Dec-2026: right for 50% of people, against 41% for the sources below); the people it
+    # did not find go on to the Monid sources. A person Exa found now has a mobile, so is not asked again.
+    return _merge(first, _batch(leads, on_progress, _ask_pool, cap=cap))
+
+
+def _nothing() -> dict:
+    return {"asked": 0, "found": 0, "given": 0, "failed": 0, "pending": 0, "why": [], "by": {}}
+
+
+def _merge(a: dict, b: dict) -> dict:
+    """Two passes' counts as one press's. A person both passes asked is counted once in "asked"
+    (the second pass only asks the ones the first did not find, so "asked" is the larger of the two
+    plus what the second added); "failed" is what is still failed after both."""
+    out = _nothing()
+    for k in ("found", "given", "pending"):
+        out[k] = int(a.get(k, 0)) + int(b.get(k, 0))
+    out["asked"] = max(int(a.get("asked", 0)), int(b.get("asked", 0)) + int(a.get("found", 0)))
+    out["failed"] = int(b.get("failed", 0))
+    for src, n in list((a.get("by") or {}).items()) + list((b.get("by") or {}).items()):
+        out["by"][src] = out["by"].get(src, 0) + n
+    out["why"] = list(dict.fromkeys(list(a.get("why") or []) + list(b.get("why") or [])))
+    return out
 
 
 _STOPS = ("quota_numbers", "spend_cap")     # monthly refusals that every later lookup would meet too

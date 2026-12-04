@@ -363,7 +363,7 @@ def rate(action: str, default: int = 1) -> int:
 # than it and has no route for it, so it is NOT ready, and never asked: asking 404s, and a screen that offered it
 # would quote a price for a lookup that cannot run (PR #18 review, 25-Nov-2026). Unknown — the server not asked
 # yet — is not ready either: the screen asks again once the status arrives.
-NEWER_OPS = ("apollo", "mobile", "hunt")
+NEWER_OPS = ("apollo", "mobile", "hunt", "mobile_exa", "person_check", "qualify_exa")
 
 
 def ready(op: str) -> bool:
@@ -564,11 +564,93 @@ def find_mobile(first_name: str, last_name: str, domain: str, company: str = "",
     return res if isinstance(res, dict) and "phone" in res else None
 
 
+def mobile_batch_start(people: list, why: list | None = None) -> dict | None:
+    """Send up to ten people to Exa for their own mobiles (/v1/leads/mobile-batch-start):
+    {"run_id", "refs"} — the people taken, the batch cut to what the balance and the month
+    cover; run_id "" when the server already knew all of them — or None when it could not
+    start. Charges nothing; read it with mobile_batch_read()."""
+    with _lock:
+        stopped = _state["exhausted"]
+    if stopped:
+        if why is not None:
+            why.append(stopped)
+        return None
+    try:
+        out = _raw_call("/v1/leads/mobile-batch-start", _auth_body(people=list(people or [])[:10]))
+    except GatewayError as e:
+        if isinstance(e, OutOfCredits):
+            _note_exhausted(e)
+        if why is not None:
+            why.append(e.message)
+        return None
+    if not isinstance(out, dict) or not isinstance(out.get("refs"), list):
+        return None
+    return {"run_id": str(out.get("run_id") or ""), "refs": [str(r) for r in out["refs"]]}
+
+
+def mobile_batch_read(run_id: str, people: list, idem: str, why: list | None = None) -> dict | None:
+    """One read of a batch mobile_batch_start() began: {"state": "pending" | "done",
+    "results": [{ref, phone, kind, provider}]}, or None when the read failed. Every read of one
+    batch carries the same `idem` and people, so a number is charged once."""
+    with _lock:
+        stopped = _state["exhausted"]
+    if stopped:
+        if why is not None:
+            why.append(stopped)
+        return None
+    try:
+        out = _raw_call("/v1/leads/mobile-batch-read",
+                        _auth_body(idem_key=idem, run_id=str(run_id or ""), people=list(people or [])[:10]))
+    except GatewayError as e:
+        if isinstance(e, OutOfCredits):
+            _note_exhausted(e)
+        if why is not None:
+            why.append(e.message)
+        return None
+    _note(out)
+    res = out.get("result")
+    return res if isinstance(res, dict) and res.get("state") in ("pending", "done") else None
+
+
+def person_check(people: list, why: list | None = None) -> list | None:
+    """Whether up to ten people still work where the app says (/v1/leads/person-check):
+    [{ref, still_at: "yes" | "no" | "unknown", employer, title, profile_url}], or None when the
+    lookup failed. Charged per person whose profile is found."""
+    try:
+        out = _call("person-check", people=[
+            {"ref": str(p.get("ref") or "")[:20], "name": str(p.get("name") or "")[:120],
+             "company": str(p.get("company") or "")[:120], "title": str(p.get("title") or "")[:120]}
+            for p in (people or [])[:10]])
+    except GatewayError as e:
+        if why is not None:
+            why.append(e.message)
+        return None
+    rows = (out.get("result") or {}).get("results")
+    return rows if isinstance(rows, list) else None
+
+
 def news_rows(company: str, focus: str = "", exclude_domains=(), num_results: int = 5,
               days: int = 180) -> list | None:
     """Dated news rows about one company, or None when the lookup failed."""
     return _rows("signals", company=company, focus=focus or "", num_results=num_results,
                  days=days, exclude_domains=list(exclude_domains or ())[:60])
+
+
+def qualify_rows(company: str, decisions: dict, focus: str = "", exclude_domains=(), num_results: int = 5,
+                 days: int = 180) -> tuple | None:
+    """The why-now news search with Exa Decisions on it (/v1/leads/qualify-search): (rows, answers), or None
+    when the lookup failed. Priced as one news search; no model call is charged."""
+    try:
+        out = _call("qualify-search", company=company, focus=focus or "", num_results=num_results, days=days,
+                    exclude_domains=list(exclude_domains or ())[:60], decisions=decisions)
+    except GatewayError:
+        return None
+    result = out.get("result") or {}
+    rows = result.get("results")
+    if not isinstance(rows, list):
+        return None
+    answers = result.get("answers")
+    return rows, (answers if isinstance(answers, dict) else {})
 
 
 def hunt_rows(query: str, num_results: int = 8, days: int = 0) -> list | None:

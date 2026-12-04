@@ -1,0 +1,148 @@
+"""
+Prism Sales Automation — Check a list
+─────────────────────────────────────
+A customer's contact list (a Sales Navigator / Apollo export, a sheet they bought) is checked
+against what can be found today, the way it was done by hand on 3-Dec-2026 for 252 people:
+
+  * is each person still at the company the list names, and where are they now;
+  * Prism looks up each person's mobile ITSELF — from their name, designation and company,
+    never from the list's own number — and then compares: the same number as the list's,
+    a different one, or none found.
+
+The answer is a report, one row per person, that the customer keeps (write_report → .xlsx).
+Nothing goes into Leads unless the customer asks for that separately.
+
+The lookups are the ones Leads already makes (prospector/moved.py, prospector/mobiles.py), so a
+person costs at most one "who's moved" check and one mobile number found, both said before it runs.
+"""
+from __future__ import annotations
+
+import re
+
+from . import mobiles, moved, phones
+
+_NUMBERISH = re.compile(r"phone|mobile|contact|number|cell|tel", re.I)
+
+COLUMNS = (("name", "Name"), ("company", "Company (list)"), ("title", "Designation (list)"),
+           ("still_at", "Still at that company?"), ("company_status", "Company today"),
+           ("now_employer", "Works at now"),
+           ("now_title", "Title now"), ("profile_url", "Profile"),
+           ("list_numbers", "Number(s) on the list"), ("found_number", "Number Prism found"),
+           ("found_by", "Found by"), ("verdict", "List number"))
+
+_STATUS_WORDS = {"operating": "Operating", "acquired": "Acquired / merged", "shut_down": "Shut down"}
+
+VERDICTS = {"same": "Confirmed — Prism found the same number",
+            "different": "Different — Prism found another number",
+            "not_found": "Not found — Prism found no number",
+            "none_on_list": "No number on the list"}
+
+
+def ten(number) -> str:
+    """The national 10 digits of an Indian number, else the digits as written."""
+    d = re.sub(r"\D", "", str(number or ""))
+    if d.startswith("91") and len(d) == 12:
+        return d[2:]
+    if d.startswith("0") and len(d) == 11:
+        return d[1:]
+    return d
+
+
+def list_numbers(lead) -> list:
+    """Every number the list itself gave for this person: its phone column and any other column
+    whose header says it is a number ("Alternate Number", "Mobile 2"…), one or more to a cell."""
+    raw = [str(getattr(lead, "phone", "") or "")]
+    custom = ((getattr(lead, "extra", None) or {}).get("custom")) or {}
+    if isinstance(custom, dict):
+        raw += [str(v) for k, v in custom.items() if _NUMBERISH.search(str(k))]
+    out = []
+    for cell in raw:
+        for part in re.split(r"[|,;/]+", cell):
+            d = ten(part)
+            if len(d) >= 8 and d not in out:
+                out.append(d)
+    return out
+
+
+def _found(lead) -> tuple:
+    entry = mobiles.entry_of(lead)
+    return (entry.get("number") or "", entry.get("provider") or "") if entry else ("", "")
+
+
+def verdict(on_list: list, found: str) -> str:
+    if not on_list:
+        return "none_on_list"
+    if not found:
+        return "not_found"
+    return "same" if ten(found) in on_list else "different"
+
+
+def check(leads, cfg: dict | None = None, on_progress=None) -> dict:
+    """Run both checks over `leads` (a list just read from the customer's file) and return
+    {"rows": [report rows], "counts": {...}, "why": [...]}. The list's own numbers are set aside
+    first, so they are never what is asked with."""
+    leads = [lead for lead in leads or () if lead is not None]
+    on_list = {id(lead): list_numbers(lead) for lead in leads}
+    for lead in leads:
+        lead.phone = ""                                   # looked up blind: the list's number is not sent
+        lead.extra = dict(lead.extra or {})
+        lead.extra.pop("phones", None)
+    total = len(leads) * 2
+    why: list = []
+
+    def step(base):
+        return (lambda i, n: on_progress(base + i, total)) if on_progress else None
+
+    if on_progress:
+        on_progress(0, total)
+    done = 0
+    for i in range(0, len(leads), moved.LIMIT):
+        chunk = leads[i:i + moved.LIMIT]
+        got = moved.check(chunk, cfg, on_progress=step(done))
+        why += got.get("why") or []
+        done += len(chunk)
+    for i in range(0, len(leads), mobiles.LIMIT):
+        chunk = leads[i:i + mobiles.LIMIT]
+        got = mobiles.find(chunk, cfg, on_progress=step(done))
+        why += got.get("why") or []
+        done += len(chunk)
+        if any(str(w).startswith(("You have no credits", "You don't have enough")) for w in got.get("why") or ()):
+            break
+    rows = []
+    counts = {k: 0 for k in VERDICTS}
+    counts["moved"] = 0
+    for lead in leads:
+        job = moved.job_of(lead) or {}
+        number, by = _found(lead)
+        v = verdict(on_list[id(lead)], number)
+        counts[v] += 1
+        counts["moved"] += 1 if job.get("still_at") == "no" else 0
+        rows.append({"name": lead.name, "company": lead.company, "title": lead.title,
+                     "still_at": {"yes": "Yes", "no": "No — moved"}.get(job.get("still_at"), "Couldn't tell"),
+                     "company_status": _STATUS_WORDS.get(job.get("company_status") or "", ""),
+                     "now_employer": job.get("employer") or "", "now_title": job.get("title") or "",
+                     "profile_url": job.get("profile_url") or "",
+                     "list_numbers": " | ".join(on_list[id(lead)]),
+                     "found_number": phones.display(number, "mobile") if number else "",
+                     "found_by": phones.provider_label({"provider": by}) if by else "",
+                     "verdict": VERDICTS[v]})
+    return {"rows": rows, "counts": counts, "why": list(dict.fromkeys(w for w in why if w))}
+
+
+def write_report(rows: list, path: str) -> None:
+    """The report as an .xlsx: one row per person, a header row, the columns sized to read."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Checked list"
+    ws.append([label for _key, label in COLUMNS])
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for r in rows:
+        ws.append([str(r.get(key) or "") for key, _label in COLUMNS])
+    for i, (key, label) in enumerate(COLUMNS, start=1):
+        width = max([len(label)] + [len(str(r.get(key) or "")) for r in rows[:200]])
+        ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = min(48, max(10, width + 2))
+    ws.freeze_panes = "A2"
+    wb.save(path)

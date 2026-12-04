@@ -125,14 +125,28 @@ class FindMobilesOnTheScreen(_Workbench):
         wb._confirm_mobiles = lambda n: True
         leads = self._people(wb, 4)
         M.apply(leads[1], MOBILE)                               # already has theirs
-        leads[2].extra.pop("company_domain")                    # nothing to look them up with
+        leads[2].extra.pop("company_domain")                    # no website: only Exa can be asked
         self._tick(wb, leads)
         wb._find_mobiles(wb._cockpit.leads.selected())
         [worker] = _FakeMobileWorker.made
         self.assertTrue(worker.started)
-        self.assertEqual(sorted(l.name for l in worker.leads), ["P0 Singh", "P3 Singh"])
-        self.assertIn("2 people", wb._status.text())
+        # Exa is asked first (3-Dec-2026) and needs only a name and a company, so the person with no
+        # company website is looked up too; the one who has a mobile is not.
+        self.assertEqual(sorted(l.name for l in worker.leads), ["P0 Singh", "P2 Singh", "P3 Singh"])
+        self.assertIn("3 people", wb._status.text())
         self.assertIn("a few minutes", wb._status.text())
+
+    @pytest.mark.pooled
+    def test_without_exa_a_person_with_no_company_website_is_not_asked(self):
+        wb = self._pooled_bench()
+        wb._confirm_mobiles = lambda n: True
+        leads = self._people(wb, 4)
+        leads[2].extra.pop("company_domain")
+        self._tick(wb, leads)
+        with mock.patch.object(G, "ready", lambda op: op != "mobile_exa"):
+            wb._find_mobiles(wb._cockpit.leads.selected())
+        [worker] = _FakeMobileWorker.made
+        self.assertEqual(sorted(l.name for l in worker.leads), ["P0 Singh", "P1 Singh", "P3 Singh"])
 
     @pytest.mark.pooled
     def test_a_second_press_while_it_runs_starts_nothing(self):
@@ -159,7 +173,8 @@ class FindMobilesOnTheScreen(_Workbench):
         self.assertIn("up to 12 credits", lines[0])             # 3 x the 4-credit default
         self.assertIn("only for a number found", lines[1])
         self.assertIn("three data sources", lines[1])               # not "Apollo": the server asks three, cheapest first
-        self.assertIn("a minute or two", lines[1])
+        self.assertIn("Exa first", lines[1])               # 3-Dec-2026: Exa, then the three sources
+        self.assertIn("a few minutes", lines[1])
         self.assertEqual(_FakeMobileWorker.made, [])            # declined: nothing ran, nothing spent
 
     @pytest.mark.pooled

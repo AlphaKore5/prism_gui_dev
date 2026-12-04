@@ -175,11 +175,19 @@ class MobilesOnlyWhenAsked(_Pooled):
             for f in ([path] if path.is_file() else path.rglob("*.py")):
                 text = f.read_text(encoding="utf-8")
                 for m in re.finditer(r"(?<!class )\b(mobiles\.find\(|mobiles\.find_direct\(|gateway\.find_mobile\(|"
-                                     r"LeadsMobileWorker\()", text):
+                                     r"LeadsMobileWorker\(|LeadsListCheckWorker\(|gateway\.mobile_batch_start\()",
+                                     text):
                     hits.append((f.relative_to(ROOT).as_posix(), m.group(1)))
+        # 3-Dec-2026: Import > Check a list looks each person's mobile up too (prospector/list_check.py). It is still
+        # only when asked: the workbench starts its worker after the owner picks a file and accepts the price, and
+        # nothing else starts it. Exa-first batches (gateway.mobile_batch_start) come only from exa_mobiles, which
+        # only mobiles.find calls.
         allowed = {("addons/leads/workers.py", "mobiles.find("),
                    ("addons/leads/workbench.py", "LeadsMobileWorker("),
-                   ("prospector/mobiles.py", "gateway.find_mobile(")}
+                   ("prospector/mobiles.py", "gateway.find_mobile("),
+                   ("prospector/list_check.py", "mobiles.find("),
+                   ("addons/leads/workbench.py", "LeadsListCheckWorker("),
+                   ("prospector/exa_mobiles.py", "gateway.mobile_batch_start(")}
         self.assertTrue(set(hits) <= allowed, sorted(set(hits) - allowed))
         self.assertTrue(allowed <= set(hits), sorted(allowed - set(hits)))
 
