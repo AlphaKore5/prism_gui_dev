@@ -150,3 +150,26 @@ tests/test_prospector_mobiles.py::FindingMobiles.test_every_read_of_one_lookup_c
 tests/test_prospector_mobiles.py::FindingMobiles.test_everyone_is_started_before_anyone_is_read
 tests/test_prospector_mobiles.py::FindingMobiles.test_the_developers_own_key_mode_has_no_mobile_source_and_says_so
 tests/test_prospector_no_guess.py::TheFindersAreHunterThenApollo.test_hunter_then_apollo_and_nothing_else
+
+# 2.0.1 (checked 2026-12-04, each against the commit that removed it):
+# Speak moved to Whisper large-v3 on Prism's server (98a6d5c): the offline-only "audio never leaves" test no longer applies.
+tests/test_ai_via_server.py::Sites.test_dictation_audio_is_not_sent_anywhere
+# BOQ general jobs (9aad34a): replaced by test_hvac_and_elv_still_ask_for_the_inputs_table_and_formulas and the general-job test.
+tests/test_boq_dialog.py::TheLiveWorkbookInstructionIsScopedToXlsxAndAPrismAgent.test_xlsx_plus_a_prism_agent_asks_for_the_inputs_table_and_formulas
+# Honest image errors (bfe8546): replaced by five tests naming the real reason (no key, empty brief, server reason ...).
+tests/test_image_gen.py::GenerateArtworkDrawsCutsAndKeepsGoingOnOneFailure.test_no_prompts_at_all_is_a_clear_failure
+# Inquiry Setup formula sheet in sight (1a2e5a2): renamed to test_each_file_says_what_it_is_and_the_formula_sheet_is_in_sight.
+tests/test_picture_inquiry.py::TheFilesStepSpeaksPlainly.test_each_file_says_what_it_is_and_the_cost_sheet_is_folded
+# STEP is Haiku only (7090b8a, owner's request 2026-12-04): the Sonnet picker and its tests are gone; HaikuOnlyNoSonnet replaces them.
+tests/test_reel_video_via_api.py::test_step_haiku_sonnet_pick_reaches_the_server
+tests/test_step_dialog.py::AFollowUpTypedInsideTheAnswerPopup.test_switching_model_on_a_followup_uses_the_new_one
+tests/test_step_dialog.py::ChoosingAStrongerModelThanHaiku
+tests/test_step_dialog.py::ChoosingAStrongerModelThanHaiku._pick
+tests/test_step_dialog.py::ChoosingAStrongerModelThanHaiku.test_a_chosen_model_builds_the_ask_stage_with_its_own_id
+tests/test_step_dialog.py::ChoosingAStrongerModelThanHaiku.test_a_failed_call_reports_the_error_and_never_retries_as_haiku
+tests/test_step_dialog.py::ChoosingAStrongerModelThanHaiku.test_an_answer_records_which_model_actually_answered
+tests/test_step_dialog.py::ChoosingAStrongerModelThanHaiku.test_haiku_is_the_default_pick
+tests/test_step_dialog.py::ChoosingAStrongerModelThanHaiku.test_without_an_openrouter_key_neither_model_can_be_asked
+# One smooth progress bar (b9171ed): the segmented bar's helpers were removed with the segments.
+widgets/loader.py::Loader._is_sweeping
+widgets/loader.py::Loader._segment_fill
