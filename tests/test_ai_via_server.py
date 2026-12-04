@@ -389,18 +389,26 @@ class Sites:
                               "changes": [], "advice": []})
         sw.StepAskWorker(cfg, report, "how could this be easier to make").run()
         self._only(ai, "step.fast", "step", "step.ask")
-        assert ai.chats()[-1]["body"]["model"] == "anthropic/claude-haiku-5.5"
-        # An answer that cannot be checked goes up once to the strong role.
+        # No model is named: the server's role picks Haiku (no Sonnet since
+        # 2026-12-04), and no temperature, so Haiku may think first.
+        body = ai.chats()[-1]["body"]
+        assert "model" not in body and "temperature" not in body
+        assert body["max_tokens"] == 8000
+        # An answer that cannot be checked gets one more pass: Haiku, thinking longer.
         ai.calls.clear()
         ai.text = "prose"
         sw.StepPlanWorker(cfg, report, "how could this be easier to make", "s").run()
-        assert [c["body"]["role"] for c in ai.chats()] == ["step.fast", "reasoner"]
-        assert ai.chats()[-1]["body"]["model"] == "anthropic/claude-sonnet-5.5"
-        # The picture goes to the chosen model; the strong call is a vision one.
+        assert [c["body"]["role"] for c in ai.chats()] == ["step.fast", "step.deep"]
+        assert all("model" not in c["body"] for c in ai.chats())
+        # The picture goes with every call; an old Sonnet pick is not sent.
+        ai.calls.clear()
+        ai.text = json.dumps({"answer": "Nothing to change.", "claims": [],
+                              "changes": [], "advice": []})
         pic = [{"kind": "image", "mime": "image/png", "b64": PNG, "name": "v.png"}]
         sw.StepAskWorker(cfg, report, "how does it look", attachments=pic,
                          model="anthropic/claude-sonnet-5.5").run()
-        self._only(ai, "vision", "step", "step.ask")
+        self._only(ai, "step.fast", "step", "step.ask")
+        assert "model" not in ai.chats()[-1]["body"]
         parts = ai.chats()[-1]["body"]["messages"][0]["content"]
         assert [p["type"] for p in parts] == ["text", "image_url"]
         sw.StepCatalogExplainWorker(cfg, "why").run()

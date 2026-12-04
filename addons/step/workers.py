@@ -2,7 +2,7 @@
 
 Three workers because the dialog's three actions are three different kinds
 of wait: OpenCascade reading a model (seconds to a minute), one OpenRouter
-call to Claude Haiku 5.5 or Claude Sonnet 5.5 (seconds), and a boolean cut
+call to Claude Haiku 5.5 (seconds), and a boolean cut
 plus a re-measure plus a render (tens of seconds). Each on its own thread,
 each reporting in its own words.
 
@@ -163,7 +163,7 @@ class StepAskWorker(_Worker):
     On Prism's server the question goes through the engine's
     step_cheap.ask() instead: a fact the measuring code knows is answered
     locally for free; otherwise the Haiku pick gets a checked quick pass with
-    one escalation to Sonnet, and the Sonnet pick goes straight to Sonnet.
+    one more pass on Haiku thinking longer (no Sonnet since 2026-12-04).
     `answered` carries the whole result (which path answered, the plan) just
     before `done`; a reached daily/monthly cap comes back as `failed` with
     the plain sentence. For a follow-up, `plain_question` is the person's own

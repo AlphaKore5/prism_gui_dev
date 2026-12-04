@@ -1505,6 +1505,7 @@ class Composer(QFrame):
         for key, label in choices:
             self.agent.addItem(shown_name(label), key)
         row.addWidget(self.agent)
+        self.agent.setVisible(len(choices) > 1)     # one model (Haiku): nothing to pick
         row.addStretch(1)
         # One verb per situation. "Ask" always; "Make a change" only while the
         # person is changing the model (see set_mode).

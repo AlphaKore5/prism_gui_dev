@@ -2762,9 +2762,6 @@
   "Both actions stop Prism working on this computer until a licence key is entered again. Your settings, your history and your files are untouched by either.": [
    "widgets/settings_panel.py"
   ],
-  "Both run on your Prism plan. Haiku answers in seconds and costs fewer credits; Sonnet is stronger but slower and costs more per question.": [
-   "addons/step/dialog.py"
-  ],
   "Bottom left": [
    "addons/whatsapp/settings_acquire.py"
   ],
@@ -6390,9 +6387,6 @@
   "Facebook requires one for a form that collects details.": [
    "addons/whatsapp/ads_page.py"
   ],
-  "FAILED": [
-   "addons/email/dialog.py"
-  ],
   "Failed": [
    "addons/leads/person.py",
    "addons/whatsapp/campaign_detail.py",
@@ -6401,6 +6395,9 @@
    "addons/whatsapp/shop_orders.py",
    "addons/whatsapp/shop_payments.py",
    "widgets/history_panel.py"
+  ],
+  "FAILED": [
+   "addons/email/dialog.py"
   ],
   "failed": [
    "addons/whatsapp/autos_page.py",
@@ -10585,14 +10582,14 @@
   "No licence yet": [
    "main_window.py"
   ],
+  "No limit": [
+   "addons/leads/cockpit.py",
+   "addons/whatsapp/plan_compare.py"
+  ],
   "no limit": [
    "addons/email/dialog.py",
    "addons/email/server_box.py",
    "addons/whatsapp/settings_plan.py"
-  ],
-  "No limit": [
-   "addons/leads/cockpit.py",
-   "addons/whatsapp/plan_compare.py"
   ],
   "No lists yet": [
    "addons/leads/cockpit.py"
@@ -15146,6 +15143,9 @@
   "Runs on this computer with your own API keys; every message leaves from your own mailbox.": [
    "addons/leads/cockpit.py"
   ],
+  "Runs on your Prism plan. Haiku thinks before it answers, and Prism checks every figure against the measurements.": [
+   "addons/step/dialog.py"
+  ],
   "Rupees per billable message, before GST. These start from Meta's published India rates. If your Meta invoice shows something different, enter what you were charged and the estimates follow.": [
    "addons/whatsapp/settings_plan.py"
   ],
@@ -19316,6 +19316,11 @@
   "Title (optional)": [
    "addons/whatsapp/agent_knowledge.py"
   ],
+  "to": [
+   "addons/email/server_box.py",
+   "addons/inquiry/dialog.py",
+   "addons/whatsapp/settings_team.py"
+  ],
   "To": [
    "addons/email/dialog.py",
    "addons/inquiry/documents.py",
@@ -19324,11 +19329,6 @@
    "addons/whatsapp/forms_page.py",
    "addons/whatsapp/settings.py",
    "addons/whatsapp/shop_products.py"
-  ],
-  "to": [
-   "addons/email/server_box.py",
-   "addons/inquiry/dialog.py",
-   "addons/whatsapp/settings_team.py"
   ],
   "To read a DWG drawing Prism needs a free converter.": [
    "addons/boq/converter_dialog.py"

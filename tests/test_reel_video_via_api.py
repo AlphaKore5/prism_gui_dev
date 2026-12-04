@@ -292,10 +292,10 @@ def test_no_estimate_when_ai_is_not_on_the_server(ai, monkeypatch):
 
 # ── STEP model pick and wording ─────────────────────────────────────────────
 
-@pytest.mark.parametrize("pick,expected", [
-    ("Claude Haiku 5.5", "anthropic/claude-haiku-5.5"),
-    ("Claude Sonnet 5.5", "anthropic/claude-sonnet-5.5")])
-def test_step_haiku_sonnet_pick_reaches_the_server(ai, monkeypatch, pick, expected):
+@pytest.mark.parametrize("pick", ["Claude Haiku 5.5", "Claude Sonnet 5.5"])
+def test_step_is_haiku_on_the_server_whatever_was_picked(ai, monkeypatch, pick):
+    """2026-12-04: Sonnet removed from STEP. No model is sent (the server's
+    step.fast role is Haiku), and an old saved Sonnet pick changes nothing."""
     from addons.step import workers, dialog
     monkeypatch.setattr(workers.CB, "get_stepfile", lambda: types.SimpleNamespace(
         ask_prompt=lambda r, q: "q", plan_prompt=lambda r, q, s: "p"))
@@ -306,18 +306,18 @@ def test_step_haiku_sonnet_pick_reaches_the_server(ai, monkeypatch, pick, expect
     ai.text = json.dumps({"answer": "Nothing to change.", "claims": [],
                           "changes": [], "advice": []})
     got = []
+    model = dialog.MODEL_IDS.get(pick, "anthropic/claude-sonnet-5.5")
     for cls, args in ((workers.StepAskWorker, ({}, report, "why")),
                       (workers.StepPlanWorker, ({}, report, "why", "ideas"))):
-        w = cls(*args, model=dialog.MODEL_IDS[pick])
+        w = cls(*args, model=model)
         w.done.connect(got.append)
         w.failed.connect(lambda m: got.append("FAILED " + m))
         w.run()
     assert not [g for g in got if str(g).startswith("FAILED")], got
     bodies = [c["body"] for c in ai.chats()]
-    assert [b["model"] for b in bodies] == [expected, expected]
-    # the Haiku pick is the checked quick pass, the Sonnet pick goes straight
-    assert {b["role"] for b in bodies} == {
-        "step.fast" if "haiku" in expected else "reasoner"}
+    assert len(bodies) == 2 and all("model" not in b for b in bodies)
+    assert {b["role"] for b in bodies} == {"step.fast"}
+    assert "Claude Sonnet 5.5" not in dialog.MODEL_IDS
 
 
 def test_a_model_hint_is_still_not_sent_when_nobody_picked_it(ai):
@@ -331,7 +331,8 @@ def test_step_wording_says_prism_plan_not_own_key(ai):
     import i18n
     from addons.step import panel, dialog
     src = open(dialog.__file__, encoding="utf-8").read()
-    assert "Both run on your Prism plan. Haiku answers in seconds and costs fewer credits" in src
+    assert "Runs on your Prism plan. Haiku thinks before it answers" in src
+    assert "Sonnet is stronger" not in src
     roles = panel.StepPanel.tool_roles.__doc__ + json.dumps(
         panel.StepPanel.tool_roles(types.SimpleNamespace()))
     assert "OpenRouter key" not in roles and "browser tab" not in roles

@@ -40,8 +40,8 @@ class StepPanel(AddonFrontDoor):
         super().build()
 
     def tool_roles(self):
-        """Mirrors StepDialog: ChatGPT draws a Draft; Claude Haiku 5.5 (or
-        Claude Sonnet 5.5, if picked) answers and reviews the plan for Ask
+        """Mirrors StepDialog: ChatGPT draws a Draft; Claude Haiku 5.5
+        answers and reviews the plan for Ask
         and Edit, on your Prism plan. Every one
         sees the measured numbers and, only with your consent each
         session, Prism's own render — never the model."""
@@ -53,8 +53,8 @@ class StepPanel(AddonFrontDoor):
              "the model. Prism's own dimensioned sheet is made regardless.",
              "Prism AI"),
             ("bulb", "Answers and reviews the plan (Ask, Edit)",
-             "Haiku 5.5 by default, or Sonnet 5.5 if you "
-             "pick it — both run on your Prism plan. "
+             "Haiku 5.5, which thinks before it answers — "
+             "on your Prism plan. "
              "It turns its own suggestions into the "
              "exact changes Prism can apply, from the numbers alone.",
              "Haiku 5.5"),
