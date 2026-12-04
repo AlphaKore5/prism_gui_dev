@@ -67,6 +67,21 @@ class Recorder(unittest.TestCase):
         """The recorded `gh ...` calls, as strings."""
         return [" ".join(c) for c in self.calls if c and c[0] == "gh"]
 
+    def create(self, exists=False, preload=True, repo="org/dev"):
+        if preload:        # the installers already downloaded: no `gh run download`
+            for plat in ("windows-x64-studio",):
+                d = os.path.join(self.work, f"installers-{plat}")
+                os.makedirs(d)
+                for n in ("Prism-studio-2.0.0-windows-x64-setup.exe",
+                          "manifest.windows-x64-studio.unsigned.json"):
+                    open(os.path.join(d, n), "w").write("x")
+        with mock.patch.object(R, "run", side_effect=self.fake_run), \
+             mock.patch.object(R, "_asset_sizes", return_value={}), \
+             mock.patch.object(R, "_release_exists", return_value=exists):
+            R.create_flavour_release(repo, "v2.0.0-studio", "123", "studio", SHA,
+                                     self.work, [("windows-x64", "windows-latest")])
+        return self.gh()
+
 
 class OnePlatform(Recorder):
     def release(self, tag, flavour, platform="windows-x64", os_name="windows-latest",
@@ -111,21 +126,6 @@ class OnePlatform(Recorder):
 
 
 class FlavourRelease(Recorder):
-    def create(self, exists=False, preload=True):
-        if preload:        # the installers already downloaded: no `gh run download`
-            for plat in ("windows-x64-studio",):
-                d = os.path.join(self.work, f"installers-{plat}")
-                os.makedirs(d)
-                for n in ("Prism-studio-2.0.0-windows-x64-setup.exe",
-                          "manifest.windows-x64-studio.unsigned.json"):
-                    open(os.path.join(d, n), "w").write("x")
-        with mock.patch.object(R, "run", side_effect=self.fake_run), \
-             mock.patch.object(R, "_asset_sizes", return_value={}), \
-             mock.patch.object(R, "_release_exists", return_value=exists):
-            R.create_flavour_release("org/dev", "v2.0.0-studio", "123", "studio", SHA,
-                                     self.work, [("windows-x64", "windows-latest")])
-        return self.gh()
-
     def test_created_at_the_commit_not_latest_then_each_file_uploaded_on_its_own(self):
         calls = self.create()
         self.assertEqual(len(calls), 3)
@@ -320,9 +320,39 @@ class Command(Recorder):
             rc = R.main(["--work-dir", self.work, *args])
         return rc, order, self.gh()
 
-    def test_a_flavour_release_is_dev_only(self):
+    def test_a_flavour_without_dev_is_production_and_never_the_dev_repo_or_key(self):
+        """Was "dev only" until production flavours (2026-12). The guard is now: without
+        --dev the repository is the organisation's, the key u1; with --dev the dev repo,
+        udev2; neither can reach the other's."""
+        rc, order, gh = self.main("v2.0.1-studio", "123", "--flavour", "studio", "--target", SHA,
+                                  "--only", "windows-x64", "--make-latest")
+        self.assertEqual(rc, 0)
+        self.assertEqual(gh[-1], "gh release edit v2.0.1-studio -R AlphaKore5/prism_gui --latest")
+        self.assertFalse(any("prism_gui_dev" in c or "HitarthTrivedi" in c for c in gh))
+
+    def test_a_production_flavour_is_signed_with_u1_and_has_no_mirror(self):
+        seen = []
+        with mock.patch.object(R, "create_flavour_release"), \
+             mock.patch.object(R, "do_platform", side_effect=lambda *a, **k: seen.append(a)), \
+             mock.patch.object(R, "mirror_platform") as mirror:
+            rc = R.main(["--work-dir", self.work, "v2.0.1-studio", "123", "--flavour", "studio",
+                         "--target", SHA, "--only", "windows-x64"])
+        self.assertEqual(rc, 0)
+        self.assertEqual((seen[0][0], seen[0][-1]), ("AlphaKore5/prism_gui", "u1"))
+        mirror.assert_not_called()
+
+    def test_a_production_flavour_refuses_the_dev_repo_hitarths_repo_and_any_mirror(self):
+        base = ["v2.0.1-studio", "123", "--flavour", "studio", "--target", SHA]
+        for extra in (["--repo", "AlphaKore5/prism_gui_dev"], ["--repo", "HitarthTrivedi/prism_gui"],
+                      ["--repo", "someone/else"], ["--mirror", "HitarthTrivedi/prism_gui"]):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                self.main(*base, *extra)
+
+    def test_a_production_flavour_still_needs_the_commit_and_the_flavours_tag(self):
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
-            self.main("v2.0.0-studio", "123", "--flavour", "studio", "--target", SHA)
+            self.main("v2.0.1-studio", "123", "--flavour", "studio")          # no --target
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            self.main("v2.0.1", "123", "--flavour", "studio", "--target", SHA)  # wrong tag
 
     def test_it_needs_the_full_commit_id(self):
         for bad in (None, "main", "4ea2142", "Z" * 40):
@@ -356,6 +386,17 @@ class Command(Recorder):
                          "--make-latest", "--carry-from", "v1.8.9"])
         self.assertEqual(rc, 1)
         carry.assert_not_called()
+
+
+class ProductionNotes(Recorder):
+    def test_a_production_release_is_not_described_as_a_dev_build(self):
+        calls = self.create(exists=False, repo="AlphaKore5/prism_gui")
+        notes = [c for c in calls if c.startswith("gh release create")][0]
+        self.assertNotIn("DEV build", notes)
+
+    def test_the_dev_release_still_says_it_is_a_dev_build(self):
+        calls = self.create(exists=False, repo=R.DEV_REPO)
+        self.assertIn("DEV build for testers", [c for c in calls if c.startswith("gh release create")][0])
 
 
 class CiTagFilter(unittest.TestCase):
