@@ -103,6 +103,41 @@ class CheckingAList(unittest.TestCase):
         ravi = next(r for r in out["rows"] if r["name"] == "Ravi Shah")
         self.assertEqual((ravi["still_at"], ravi["now_employer"]), ("No — moved", "Omega Motors"))
 
+    def test_an_unsure_move_stored_earlier_is_couldnt_tell_and_names_no_stranger(self):
+        # 5-Dec-2026: the report said a VP had "moved" to a dental clinic -- another person with the name, on a 45%
+        # answer stored before the rule. Checked this month, so not asked again: the report reads it by the rule.
+        from datetime import date
+        people = self.people()
+        people[0].extra = {"job": {"still_at": "no", "still_at_p": 0.45, "employer": "Anurag Diagnostic",
+                                   "title": "Associate Dentist", "profile_url": "https://x/someone-else",
+                                   "checked_at": date.today().isoformat()}}
+        out = LC.check(people, {})
+        asha = next(r for r in out["rows"] if r["name"] == "Asha Rao")
+        self.assertEqual((asha["still_at"], asha["now_employer"], asha["now_title"], asha["profile_url"]),
+                         ("Couldn't tell", "", "", ""))
+
+    def test_what_prism_already_found_is_reused_not_bought_again(self):
+        # 5-Dec-2026: a list of people looked up an hour earlier cost 52 credits, 46 of them for answers Prism had.
+        from datetime import date
+        today = date.today().isoformat()
+        known = lead("Asha Rao", "Acme Works Pvt Ltd")
+        known.extra = {"phones": [{"number": "+919825012345", "kind": "mobile", "scope": "person",
+                                   "provider": "exa"}],
+                       "job": {"still_at": "yes", "employer": "Acme Works", "checked_at": today}}
+        people = self.people()
+        self.assertEqual(LC.to_ask(people, [known]), (4, 4))       # Asha needs nothing; the other four both
+        out = LC.check(people, {}, known=[known])
+        asha = next(r for r in out["rows"] if r["name"] == "Asha Rao")
+        self.assertEqual(asha["verdict"], LC.VERDICTS["same"])
+        asked = [p["name"] for op, b in self.server.calls if op == "person-check" for p in b["people"]]
+        asked += [p["first_name"] for op, b in self.server.calls if op == "mobile-batch-start" for p in b["people"]]
+        self.assertNotIn("Asha Rao", asked)
+        self.assertNotIn("Asha", asked)
+
+    def test_a_number_from_a_list_is_never_reused_as_found(self):
+        known = lead("Asha Rao", "Acme Works", phone="9825012345")   # came with a number: nothing a lookup found
+        self.assertEqual(LC.to_ask(self.people(), [known]), (5, 5))
+
     def test_the_lists_own_numbers_are_never_sent(self):
         LC.check(self.people(), {})
         sent = repr(self.server.sent())
@@ -138,8 +173,8 @@ from test_leads_cockpit import _FakeSignal, _Workbench  # noqa: E402
 class _FakeListWorker:
     made: list = []
 
-    def __init__(self, leads, cfg):
-        self.leads, self.started = leads, False
+    def __init__(self, leads, cfg, known=None):
+        self.leads, self.started, self.known = leads, False, known
         self.progress, self.done, self.failed = _FakeSignal(), _FakeSignal(), _FakeSignal()
         _FakeListWorker.made.append(self)
 

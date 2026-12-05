@@ -62,11 +62,34 @@ def entry_of(lead) -> dict | None:
     return None
 
 
+RECHECK_DAYS = 30               # a person every source said nothing about is not offered again before this
+
+
+def mark_checked(lead, today=None) -> None:
+    """Every source was asked for this person's mobile and none had one: remember when, so Prism does not offer
+    (and charge) the same lookup again (the owner, 5-Dec-2026: "now it again suggests client to get a mobile number
+    -- i want to avoid this")."""
+    if lead is None:
+        return
+    lead.extra = lead.extra if isinstance(lead.extra, dict) else {}
+    lead.extra["mobile_checked"] = (today or datetime.now().date()).isoformat()
+
+
+def checked_on(lead) -> str:
+    """The day every source came back empty for this person (ISO), within RECHECK_DAYS; else ""."""
+    when = str(((getattr(lead, "extra", None) or {}).get("mobile_checked")) or "")
+    try:
+        day = datetime.fromisoformat(when).date()
+    except ValueError:
+        return ""
+    return when if (datetime.now().date() - day).days < RECHECK_DAYS else ""
+
+
 def needs_mobile(lead) -> bool:
     # An Apollo preview row (half a name) waits for Reveal: a mobile is bought by name.
     from . import apollo
     return (lead is not None and not apollo.is_preview(lead) and not has_mobile(lead)
-            and _who(lead) is not None)
+            and not checked_on(lead) and _who(lead) is not None)
 
 
 def exa_on(cfg: dict | None = None) -> bool:
@@ -107,7 +130,7 @@ def apply(lead, number: str, kind: str = "mobile", provider: str = "apollo") -> 
     return True
 
 
-def find(leads, cfg: dict | None = None, on_progress=None, *, sleep=None) -> dict:
+def find(leads, cfg: dict | None = None, on_progress=None, *, sleep=None, follow_on: bool = False) -> dict:
     """Find the mobile of every lead that has none, up to LIMIT of them, and write what comes
     back onto those leads.
 
@@ -115,20 +138,55 @@ def find(leads, cfg: dict | None = None, on_progress=None, *, sleep=None) -> dic
     one, "failed": people who could not be looked up at all, "pending": 0 (kept for the callers
     that read it), "by": {source: numbers}, "why": the reasons, one sentence each, without
     repeats}. A pool that runs dry, or a Monid key or wallet that is refused, stops the batch:
-    what was found is kept. `sleep` is accepted and ignored (the lookups no longer poll)."""
+    what was found is kept. `sleep` is accepted and ignored (the lookups no longer poll). `follow_on`: Find phones
+    asking after it found only an office line -- the server prices these as its free follow-on (5-Dec-2026).
+
+    The same person twice in `leads` ("Yogendra Kumar" and "Yogendra Kumar PMP" at CNH) is asked about once and
+    charged once; the others get the number found (5-Dec-2026: one list paid for the same mobile twice)."""
+    groups: dict = {}
+    for lead in leads or ():
+        groups.setdefault(same_person_key(lead), []).append(lead)
+    unique = [members[0] for members in groups.values()]
+    out = _find_unique(unique, cfg, on_progress, follow_on=follow_on)
+    for members in groups.values():
+        found = entry_of(members[0])
+        for twin in members[1:]:
+            if found and not has_mobile(twin) and apply(twin, found.get("number") or "", found.get("kind") or "mobile",
+                                                        found.get("provider") or ""):
+                out["given"] = int(out.get("given", 0)) + 1
+    return out
+
+
+_TITLES = {"dr", "mr", "mrs", "ms", "er", "prof", "pmp", "phd", "mba", "ca", "cpa", "cfa", "pe", "csm", "cssbb",
+           "pgdm", "btech", "mtech", "be", "me", "bsc", "msc", "jr", "sr"}
+
+
+def same_person_key(lead) -> tuple:
+    """(name words without titles and letters after the name, company) -- what makes two rows one person."""
+    import re
+    words = [w for w in re.findall(r"[a-z]+", str(getattr(lead, "name", "") or "").lower()) if w not in _TITLES]
+    company = re.sub(r"[^a-z0-9]", "", str(getattr(lead, "company", "") or "").lower())
+    for tail in ("privatelimited", "pvtltd", "limited", "ltd", "inc", "llp"):
+        if company.endswith(tail) and len(company) > len(tail):
+            company = company[: -len(tail)]
+    return (" ".join(words), company) if words else (str(id(lead)), company)
+
+
+def _find_unique(leads, cfg: dict | None = None, on_progress=None, *, follow_on: bool = False) -> dict:
     from . import exa_mobiles, signals
     if not gateway.pooled():
         key = signals.exa_key(cfg)
         first = exa_mobiles.find(leads, key=key, on_progress=on_progress) if key else _nothing()
         return _merge(first, find_direct(leads, cfg, on_progress))
     cap = gateway.mobiles_left()
-    first = (exa_mobiles.find(leads, cap=cap, on_progress=on_progress)
+    first = (exa_mobiles.find(leads, cap=cap, on_progress=on_progress, follow_on=follow_on)
              if gateway.ready("mobile_exa") else _nothing())
     if cap is not None:
         cap = max(0, cap - first["found"])
     # Exa first (3-Dec-2026: right for 50% of people, against 41% for the sources below); the people it
     # did not find go on to the Monid sources. A person Exa found now has a mobile, so is not asked again.
-    return _merge(first, _batch(leads, on_progress, _ask_pool, cap=cap))
+    ask = (lambda lead: _ask_pool(lead, follow_on=True)) if follow_on else _ask_pool
+    return _merge(first, _batch(leads, on_progress, ask, cap=cap))
 
 
 def _nothing() -> dict:
@@ -153,7 +211,7 @@ def _merge(a: dict, b: dict) -> dict:
 _STOPS = ("quota_numbers", "spend_cap")     # monthly refusals that every later lookup would meet too
 
 
-def _ask_pool(lead):
+def _ask_pool(lead, follow_on: bool = False):
     """One lookup on the credit pool: (result, messages, stop). `stop` is True when the pool is
     spent, which every later lookup would find too."""
     if gateway.exhausted():
@@ -163,7 +221,7 @@ def _ask_pool(lead):
     first, last, domain = _who(lead)
     why: list = []
     res = gateway.find_mobile(first, last, domain, company=str(getattr(lead, "company", "") or ""),
-                              title=str(getattr(lead, "title", "") or ""), why=why)
+                              title=str(getattr(lead, "title", "") or ""), why=why, follow_on=follow_on)
     stop = bool(gateway.exhausted() or gateway.limited(*_STOPS))
     if res is None:
         return None, why, stop

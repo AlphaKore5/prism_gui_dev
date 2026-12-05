@@ -77,16 +77,60 @@ def verdict(on_list: list, found: str) -> str:
     return "same" if ten(found) in on_list else "different"
 
 
-def check(leads, cfg: dict | None = None, on_progress=None) -> dict:
+def reuse(leads, known) -> int:
+    """Put on each list row what Prism already found for that person (same name and company, mobiles.
+    same_person_key): a mobile Prism looked up itself, a "no mobile" this month, and a who's-moved check from this
+    month. Those rows are then neither asked nor charged again (5-Dec-2026: a list of people looked up an hour
+    earlier cost 52 credits, 46 of them for answers Prism already had). A number that came from a list is never
+    reused -- only `extra["phones"]` entries a lookup found. Returns how many rows got something."""
+    by_key: dict = {}
+    for k in known or ():
+        if k is not None:
+            by_key.setdefault(mobiles.same_person_key(k), []).append(k)
+    given = 0
+    for lead in leads:
+        got = False
+        for k in by_key.get(mobiles.same_person_key(lead), ()):
+            entry = mobiles.entry_of(k)
+            if entry and not mobiles.has_mobile(lead):
+                lead.extra.setdefault("phones", []).append(dict(entry))
+                got = True
+            if mobiles.checked_on(k) and not mobiles.has_mobile(lead):
+                lead.extra["mobile_checked"] = k.extra["mobile_checked"]
+                got = True
+            if moved.checked_recently(k) and not moved.checked_recently(lead):
+                lead.extra["job"] = dict(moved.job_of(k))
+                got = True
+        given += int(got)
+    return given
+
+
+def to_ask(leads, known) -> tuple:
+    """(who's-moved checks, mobile lookups) still to pay for once what Prism knows is reused -- what the question
+    before a check prices. Works on copies: the list rows are not changed."""
+    import copy
+    rows = [copy.deepcopy(lead) for lead in leads or () if lead is not None]
+    for lead in rows:
+        lead.phone = ""
+        lead.extra = dict(lead.extra or {})
+        lead.extra.pop("phones", None)
+    reuse(rows, known)
+    return (sum(1 for lead in rows if not moved.checked_recently(lead)),
+            sum(1 for lead in rows if not mobiles.has_mobile(lead) and not mobiles.checked_on(lead)))
+
+
+def check(leads, cfg: dict | None = None, on_progress=None, known=None) -> dict:
     """Run both checks over `leads` (a list just read from the customer's file) and return
     {"rows": [report rows], "counts": {...}, "why": [...]}. The list's own numbers are set aside
-    first, so they are never what is asked with."""
+    first, so they are never what is asked with. `known`: people Prism already holds -- what it found for them
+    is used instead of asking again (reuse())."""
     leads = [lead for lead in leads or () if lead is not None]
     on_list = {id(lead): list_numbers(lead) for lead in leads}
     for lead in leads:
         lead.phone = ""                                   # looked up blind: the list's number is not sent
         lead.extra = dict(lead.extra or {})
         lead.extra.pop("phones", None)
+    reuse(leads, known)
     total = len(leads) * 2
     why: list = []
 
@@ -116,12 +160,17 @@ def check(leads, cfg: dict | None = None, on_progress=None) -> dict:
         number, by = _found(lead)
         v = verdict(on_list[id(lead)], number)
         counts[v] += 1
-        counts["moved"] += 1 if job.get("still_at") == "no" else 0
+        # A move only as moved.moved() reads it: an unsure "no" (another person with the name -- 5-Dec-2026, a VP
+        # reported as a dentist) is "Couldn't tell", and that stranger's job and profile are not printed.
+        stranger = job.get("still_at") == "no" and moved.moved(lead) is None
+        said = "unknown" if stranger else job.get("still_at")
+        counts["moved"] += 1 if said == "no" else 0
         rows.append({"name": lead.name, "company": lead.company, "title": lead.title,
-                     "still_at": {"yes": "Yes", "no": "No — moved"}.get(job.get("still_at"), "Couldn't tell"),
+                     "still_at": {"yes": "Yes", "no": "No — moved"}.get(said, "Couldn't tell"),
                      "company_status": _STATUS_WORDS.get(job.get("company_status") or "", ""),
-                     "now_employer": job.get("employer") or "", "now_title": job.get("title") or "",
-                     "profile_url": job.get("profile_url") or "",
+                     "now_employer": "" if stranger else job.get("employer") or "",
+                     "now_title": "" if stranger else job.get("title") or "",
+                     "profile_url": "" if stranger else job.get("profile_url") or "",
                      "list_numbers": " | ".join(on_list[id(lead)]),
                      "found_number": phones.display(number, "mobile") if number else "",
                      "found_by": phones.provider_label({"provider": by}) if by else "",

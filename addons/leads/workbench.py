@@ -231,6 +231,34 @@ def _suggest(facet: str, text: str) -> list:
     return out
 
 
+_PHONE_KIND_WORD = {"mobile": "Mobile", "landline": "Office line", "toll_free": "Toll-free"}
+
+
+def _phone_cells(lead, phones) -> tuple[str, str]:
+    """(the number as text Excel keeps, what kind of line it is) for an exported row. 5-Dec-2026: "+912067042777"
+    written bare opened in Excel as 9.12067E+11, its last digits gone; and a company's office or toll-free line
+    passed for the person's own. A number with a space in it stays text in Excel, so it is grouped the way it is read
+    ("+91 98250 12345", "+91 2067042777"); the kind is Find phones' own (phones.entry_for), else what the digits say."""
+    number = (getattr(lead, "phone", "") or "").strip()
+    if not number:
+        return "", ""
+    entry = phones.entry_for(lead) or {}
+    kind = entry.get("kind") or ""
+    digits = re.sub(r"\D", "", number)
+    indian = number.startswith("+91") or (not number.startswith("+") and len(digits) in (10, 11))
+    national = digits[2:] if number.startswith("+91") else digits.lstrip("0") if indian else ""
+    if indian and not kind:
+        kind = ("toll_free" if national.startswith("1800") else
+                "mobile" if len(national) == 10 and national[0] in "6789" else "landline")
+    if indian:
+        text = phones.display("+91" + national, kind) if len(national) == 10 else "+91 " + national
+    else:
+        text = number if number.startswith("+") else "+" + digits
+        cc = 2 if text.startswith("+1") or text.startswith("+7") else 3       # +1 / +7, else a two-digit code
+        text = text[:cc] + " " + text[cc:]
+    return text, _PHONE_KIND_WORD.get(kind, "")
+
+
 def _when(iso: str) -> str:
     """A session timestamp as a person reads it: "11 Sep, 14:02"."""
     try:
@@ -1142,8 +1170,9 @@ class LeadsWorkbench(QWidget):
             self._find_meta.setText(note)
             return
         if self._pooled():
-            text = self._pool_search_meta(spec, _companies)
-        elif self._source == "apollo" and self._apollo_via_monid():
+            self._find_meta.setText(self._pool_search_meta(spec, _companies))   # credits only, no note
+            return
+        if self._source == "apollo" and self._apollo_via_monid():
             text = i18n.t("Searches Apollo, free — then about ₹{p} from your Monid wallet for each e-mail "
                           "you find").format(p=f"{_REVEAL_RS:g}")
         elif self._source == "apollo":
@@ -1164,31 +1193,24 @@ class LeadsWorkbench(QWidget):
             text += " · " + note
         self._find_meta.setText(text)
 
-    def _pool_search_meta(self, spec, companies) -> str:
-        """The line under Find new people, in credits: "About 30 searches — 90
-        credits". Each search costs what the server's price list says (3 until
-        the owner sets it), and a search that finds nobody is not charged — so
-        this is a ceiling, and the words say "up to"."""
+    def _pool_search_ceiling(self, spec, companies) -> int:
+        """The most a search can take from the balance, in credits. On Apollo the search itself is
+        free and only the Exa backup can cost (Find e-mails asks for its own credits later); on Exa
+        it is every search it may run, the top-up ones included. A search that finds nobody is not
+        charged, so this is a ceiling."""
         if self._source == "apollo":
-            price = gateway.rate("apollo_reveal", 2)
-            text = i18n.t("Searches Apollo, free — then {p} for each e-mail you find").format(p=self._cr(price))
-            backup = self._exa_backup_cost(spec, companies)
-            if backup:
-                text += i18n.t("; if Apollo finds nobody, Exa searches up to {c}").format(c=self._cr(backup))
-            return text
+            return self._exa_backup_cost(spec, companies)
         n, more = self._searches(spec, companies)
-        if not n:
-            return i18n.t("Searches for new people")
-        price = gateway.rate("people_search", 3)
-        if companies:
-            return (i18n.t("1 search — up to {c}").format(c=self._cr(price)) if n == 1 else
-                    i18n.t("{n} searches, one per company — up to {c}").format(
-                        n=n, c=self._cr(n * price)))
-        if more:
-            return i18n.t("About {n} searches — up to {c}, and up to {m} more searches "
-                          "if too few new people come back").format(
-                              n=n, c=self._cr(n * price), m=more)
-        return i18n.t("About {n} searches — up to {c}").format(n=n, c=self._cr(n * price))
+        return (n + (more or 0)) * gateway.rate("people_search", 3)
+
+    def _pool_search_meta(self, spec, companies) -> str:
+        """The line under Find new people on credits: what it can take, and nothing else — no
+        provider names, no "free", no fine print (the owner, 5-Dec-2026: a client should see the
+        credits, not the plumbing)."""
+        ceiling = self._pool_search_ceiling(spec, companies)
+        if not ceiling:
+            return i18n.t("Free search")
+        return i18n.t("Up to {c}").format(c=self._cr(ceiling))
 
     def _find_prepare_ready(self):
         """(ok, why) for Research with AI ▸ "Find new people and qualify
@@ -2469,8 +2491,17 @@ class LeadsWorkbench(QWidget):
         self._worker.progress.connect(self._status.setText)
         self._worker.done.connect(self._on_prepared)
         self._worker.failed.connect(self._on_failed)
+        self._worker.nothingNew.connect(self._on_nothing_new)
         self._job_started()
         self._worker.start()
+
+    def _on_nothing_new(self, msg: str) -> None:
+        """The search ran and everyone it found was outside the filters or already pulled: said plainly, as a
+        notice -- nothing went wrong (5-Dec-2026)."""
+        if self._job_done():
+            self._set_running(False)
+        self._status.setText(i18n.t(msg))
+        QMessageBox.information(self, i18n.t("Find new people"), i18n.t(msg))
 
     def _on_companies_asked(self, asked: int) -> None:
         """The worker has asked the first `asked` companies of this press:
@@ -2548,41 +2579,16 @@ class LeadsWorkbench(QWidget):
         return answer == QMessageBox.StandardButton.Yes
 
     def _confirm_pool_search(self, spec, companies, note: str) -> bool:
-        """The credits version of _confirm_search. A search costs what the
-        server's price list says and only a search that finds people is charged,
-        so the figure is the most it can be — and it is exact about how many
-        searches there are (source.planned_searches), not a guess."""
-        if self._source == "apollo":
-            return self._confirm_pool_apollo(companies, note, spec)
-        n, more = self._searches(spec, companies)
-        price = gateway.rate("people_search", 3)
-        if companies and n == 1:
-            cost = i18n.t("It will run 1 search, asking the company for everyone "
-                          "the search wants at once — up to {c}. It keeps up to 3 "
-                          "people from it.").format(c=self._cr(price))
-        elif companies:
-            cost = i18n.t("It will run {n} searches: one for each company, asking "
-                          "for everyone the search wants at once — up to {c}. It "
-                          "keeps up to 3 people from each company.").format(
-                              n=n, c=self._cr(n * price))
-        elif more:
-            cost = i18n.t("It will run about {n} searches — up to {c} — and up to "
-                          "{m} more only if too few new people come back.").format(
-                              n=n, c=self._cr(n * price), m=more)
-        else:
-            cost = i18n.t("It will run about {n} searches — up to {c}.").format(
-                n=n, c=self._cr(n * price))
-        lines = [cost, i18n.t("A search that finds nobody is not charged.")]
-        if companies:
-            lines.append(i18n.t("It looks at {what}.").format(what=note))
-            own = self._filters.spec()
-            if not own.job_titles.include and not own.seniority.include \
-                    and not own.functions.include:
-                lines.append(i18n.t(
-                    "With no job title or seniority set, it asks for Owners, "
-                    "Founders, Chiefs and Directors."))
+        """The credits version of _confirm_search: how many credits this search can take, and the
+        balance under it — nothing else (the owner, 5-Dec-2026: no provider names, no "free", no
+        fine print in front of a client). The figure is a ceiling (_pool_search_ceiling)."""
+        ceiling = self._pool_search_ceiling(spec, companies)
+        if not ceiling:
+            # Searching is free (the owner, 5-Dec-2026: "don't charge on searching"): nothing to ask, it just runs.
+            return True
+        lines = [i18n.t("This search uses up to {c}.").format(c=self._cr(ceiling))]
         balance = self._balance()
-        if balance is not None and n * price > balance:
+        if balance is not None and ceiling > balance:
             lines.append(i18n.t("That is more than you have — the search stops "
                                 "when your credits run out."))
         return self._confirm_pool(i18n.t("Find new people"), lines)
@@ -2595,24 +2601,6 @@ class LeadsWorkbench(QWidget):
             return 0
         n, more = self._searches(spec, companies)
         return (n + (more or 0)) * gateway.rate("people_search", 3)
-
-    def _confirm_pool_apollo(self, companies, note: str, spec=None) -> bool:
-        """The credits version of the Apollo question: searching is free, each person revealed costs
-        what the server's price list says, and a person Apollo does not find is not charged — so the
-        figure is the most it can be."""
-        price = gateway.rate("apollo_reveal", 2)
-        n = self._target.value()
-        lines = [i18n.t("It searches Apollo, which is free, and shows up to {n} people by first name and "
-                        "title. Nothing is charged for the search.").format(n=n),
-                 i18n.t("Find e-mails then gets the e-mail and full name of the people you pick — {p} each, "
-                        "only for the people Apollo finds.").format(p=self._cr(price))]
-        backup = self._exa_backup_cost(spec if spec is not None else self._filters.spec(), companies)
-        if backup:
-            lines.append(i18n.t("If Apollo finds nobody, Exa searches instead — up to {c}. An Exa search "
-                                "that finds nobody is not charged.").format(c=self._cr(backup)))
-        if companies:
-            lines.append(i18n.t("It looks at {what}.").format(what=note))
-        return self._confirm_pool(i18n.t("Find new people"), lines)
 
     def _save_keys(self) -> None:
         """Keep what Search settings › Keys & claims holds, in the config, so
@@ -2815,9 +2803,7 @@ class LeadsWorkbench(QWidget):
         # Same deal as Find e-mails: the sheet already on disk is the
         # deliverable, so a status a verify pass just confirmed belongs in it
         # too, not only on screen.
-        if self._res is not None and (self._res.dossiers
-                                      or getattr(self._res, "all_leads", None)):
-            self._start_export(self._autosave_dir(), announce=False)
+        self._save_after_lookup()
 
     def _find_emails(self, dossiers):
         """"Find e-mails" — get the checked people an address and check it.
@@ -2936,9 +2922,7 @@ class LeadsWorkbench(QWidget):
         # rewrite it with the addresses this run just found, the same way a
         # finished run writes it the first time, so the owner never has to
         # press Export sheets just to see what Find e-mails cost.
-        if self._res is not None and (self._res.dossiers
-                                      or getattr(self._res, "all_leads", None)):
-            self._start_export(self._autosave_dir(), announce=False)
+        self._save_after_lookup()
         if refusals and not found:
             QMessageBox.warning(self, i18n.t("Find e-mails"), "\n\n".join(
                 [i18n.t("No e-mails were found. The finders turned Prism away:")]
@@ -2972,6 +2956,9 @@ class LeadsWorkbench(QWidget):
                 "Search settings › Keys & claims."))
             return
         companies = phones.companies_of(leads)
+        from prospector import mobiles
+        # Find phones carries on to each person's own mobile (_on_phones_found): the question names that cost too.
+        self._phone_people = len([lead for lead in leads if mobiles.can_ask(lead, self.cfg)][:mobiles.LIMIT])
         if not self._confirm_phones(companies):
             return
         self._set_running(True)
@@ -2991,14 +2978,18 @@ class LeadsWorkbench(QWidget):
         FOUND, so the figure is a ceiling: what the company does not publish is
         given back. Tests patch this."""
         if self._pooled():
-            price = gateway.rate("company_phone", 2)
+            # The company's number, then each person's own mobile: one question, the credits only (the owner,
+            # 5-Dec-2026). Priced per number found, so it is a ceiling.
+            people = int(getattr(self, "_phone_people", 0) or 0)
+            left = gateway.mobiles_left()
+            if left is not None:
+                people = min(people, left)
+            # The mobile looked up after an office line is the server's free follow-on (phone_mobile_follow_on, 0
+            # unless the owner prices it), so normally only the company numbers count toward the ceiling.
+            ceiling = (companies * gateway.rate("company_phone", 2)
+                       + people * gateway.rate("phone_mobile_follow_on", 0))
             return self._confirm_pool(i18n.t("Find phones"), [
-                i18n.t("Look up the phone number for {n} companies — up to {c}.").format(
-                    n=companies, c=self._cr(companies * price)),
-                i18n.t("Prism asks for the number each company publishes on its own "
-                       "website or a business directory. A credit is used only for a "
-                       "number found. It is the company's number, published — not a "
-                       "direct dial, and not called or checked.")])
+                i18n.t("This uses up to {c}.").format(c=self._cr(ceiling))])
         answer = QMessageBox.question(
             self, i18n.t("Find phones"),
             i18n.t("Look up the published phone number of {n} companies with your Exa "
@@ -3040,9 +3031,18 @@ class LeadsWorkbench(QWidget):
                 parts.append(" ".join([i18n.t("{n} couldn't be looked up.").format(n=failed)]
                                       + ([reason] if reason else [])))
         self._status.setText("   ·   ".join(parts) + self._used_note())
-        if given and self._res is not None and (self._res.dossiers
-                                                or getattr(self._res, "all_leads", None)):
-            self._start_export(self._autosave_dir(), announce=False)
+        # A company's number is an office, landline or toll-free line, not the person's: carry on to their own mobile
+        # in the same press -- Exa, then the data sources -- and keep both (the owner, 5-Dec-2026: "if exa shows a
+        # landline it passes the fetching to the other waterfall databases and gives both ... now it again suggests
+        # the client to get a mobile number, I want to avoid this"). The question before Find phones named both costs.
+        from types import SimpleNamespace
+        from prospector import mobiles
+        chain = [lead for lead in getattr(self, "_acted", []) or [] if mobiles.can_ask(lead, self.cfg)]
+        if chain and asked and not stopped:
+            self._find_mobiles([SimpleNamespace(lead=lead) for lead in chain], confirmed=True)
+            return
+        if given:
+            self._save_after_lookup()
 
     def _reveal_selected(self, dossiers):
         """Reveal: Apollo's full name and e-mail for the ticked preview rows, and only them (the owner, 25-Nov-2026:
@@ -3119,12 +3119,13 @@ class LeadsWorkbench(QWidget):
         if rest and not counts.get("stopped"):
             self._find_emails(rest)             # the others ticked with them: found the usual way
 
-    def _find_mobiles(self, dossiers):
+    def _find_mobiles(self, dossiers, confirmed: bool = False):
         """"Find their mobile" — one PERSON's own mobile number from Apollo, through the
         licence server (prospector/mobiles.py). Apollo answers in minutes, so the worker
         starts every lookup and then reads them together; a credit is used only for a
         number found, and once. Prism's credits only: there is no mobile source behind a
-        developer's own keys."""
+        developer's own keys. `confirmed`: the question was already asked -- Find phones
+        carrying on to the mobile after an office line (its question named this cost too)."""
         if not dossiers or self._jobs:
             return
         from prospector import mobiles
@@ -3152,15 +3153,16 @@ class LeadsWorkbench(QWidget):
         left = gateway.mobiles_left() if pooled else None
         if left is not None:
             leads = leads[:left]            # never more than this month's promise has left
-        if not (self._confirm_mobiles(len(leads)) if pooled
-                else self._confirm_mobiles_direct(len(leads))):
+        if not confirmed and not (self._confirm_mobiles(len(leads)) if pooled
+                                  else self._confirm_mobiles_direct(len(leads))):
             return
         self._set_running(True)
         self._acted = list(leads)
         self._status.setText(i18n.t(
             "Finding mobile numbers for {n} people — this can take a few minutes…").format(
                 n=len(leads)))
-        self._mobile_worker = LeadsMobileWorker(leads, self.cfg)
+        # The chained lookup after Find phones is its free follow-on (the server checks an office line was found).
+        self._mobile_worker = LeadsMobileWorker(leads, self.cfg, follow_on=confirmed)
         self._mobile_worker.progress.connect(lambda i, n: self._status.setText(
             i18n.t("Finished {i} of {n} mobile lookups…").format(i=i, n=n)))
         self._mobile_worker.done.connect(self._on_mobiles_found)
@@ -3214,6 +3216,13 @@ class LeadsWorkbench(QWidget):
         counts = counts if isinstance(counts, dict) else {}
         found, asked, given = (int(counts.get(k, 0)) for k in ("found", "asked", "given"))
         failed, pending = int(counts.get("failed", 0)), int(counts.get("pending", 0))
+        if asked and not failed and not gateway.exhausted():
+            # Every source was asked and had nothing for these people: remember it, so the drawer and the buttons do
+            # not offer (and charge for) the same lookup again (mobiles.RECHECK_DAYS).
+            from prospector import mobiles as _mobiles
+            for lead in getattr(self, "_acted", []) or []:
+                if not _mobiles.has_mobile(lead):
+                    _mobiles.mark_checked(lead)
         self._save_session()
         if not self._keep_as_contacts(getattr(self, "_acted", []), "phone"):
             self._rebuild_pool_keep_page()
@@ -3236,9 +3245,8 @@ class LeadsWorkbench(QWidget):
             if reason:
                 parts.append(reason)
         self._status.setText("   ·   ".join(parts) + self._used_note())
-        if given and self._res is not None and (self._res.dossiers
-                                                or getattr(self._res, "all_leads", None)):
-            self._start_export(self._autosave_dir(), announce=False)
+        if given:
+            self._save_after_lookup()
 
     # ── Check who's moved ────────────────────────────────────────────────────
     # 3-Dec-2026: 36 of 252 people in a customer's list had left the company it named. Asked only
@@ -3336,6 +3344,15 @@ class LeadsWorkbench(QWidget):
         if path:
             self._check_list_file(path)
 
+    def _known_people(self) -> list:
+        """Everyone Prism already holds -- saved contacts, then this session's people -- for Check a list to reuse
+        what was already found for them instead of paying for it again (list_check.reuse)."""
+        from addons.leads import contacts as CT
+        out = [c.lead for c in CT.list_contacts(self._contacts_dir()) if getattr(c, "lead", None) is not None]
+        if self._res is not None:
+            out += list(self._res.all_leads or ()) + [d.lead for d in self._res.dossiers or ()]
+        return out
+
     def _check_list_file(self, path: str) -> None:
         """The file read, priced, asked about, then checked. Tests call this with a path."""
         from prospector import importing
@@ -3354,13 +3371,17 @@ class LeadsWorkbench(QWidget):
         if blocked:
             self._status.setText(blocked)
             return
+        from prospector import list_check
+        known = self._known_people()
+        # What is still to pay for once Prism's own answers are reused: the question prices that, not the whole list.
+        self._list_to_ask = list_check.to_ask(leads, known)
         if not self._confirm_list_check(len(leads)):
             return
         self._list_check_source = path
         self._set_running(True)
         self._status.setText(i18n.t("Checking {n} people from the list — this can take a few minutes…").format(
             n=len(leads)))
-        self._list_worker = LeadsListCheckWorker(leads, self.cfg)
+        self._list_worker = LeadsListCheckWorker(leads, self.cfg, known=known)
         self._list_worker.progress.connect(lambda i, n: self._status.setText(
             i18n.t("Checked {i} of {n} steps…").format(i=i, n=n)))
         self._list_worker.done.connect(self._on_list_checked)
@@ -3371,13 +3392,15 @@ class LeadsWorkbench(QWidget):
     def _confirm_list_check(self, n: int) -> bool:
         """The most it can cost, said first. Tests patch this."""
         if self._pooled():
-            most = n * (gateway.rate("person_check", 1) + gateway.rate("phone_mobile", 4))
+            # Only what is still to look up is priced: people Prism already checked or found a mobile for this
+            # month are reused, not paid for again (list_check.reuse, 5-Dec-2026). The credits only, as the other
+            # questions say them.
+            moved_n, mobile_n = getattr(self, "_list_to_ask", (n, n))
+            most = moved_n * gateway.rate("person_check", 1) + mobile_n * gateway.rate("phone_mobile", 4)
+            if not most:
+                return True                 # everyone's answers are already known: nothing to ask, nothing to pay
             return self._confirm_pool(i18n.t("Check a list"), [
-                i18n.t("Check {n} people — up to {c}.").format(n=n, c=self._cr(most)),
-                i18n.t("For each person Prism checks where they work now, then looks up their mobile "
-                       "from their name, designation and company — not from the list's number — and "
-                       "compares the two. Credits are used only for profiles and numbers found. You "
-                       "get an Excel report; nothing is added to Leads.")])
+                i18n.t("This uses up to {c}.").format(c=self._cr(most))])
         answer = QMessageBox.question(
             self, i18n.t("Check a list"),
             i18n.t("Check {n} people with your own keys? Each person is one Exa search and a mobile "
@@ -3633,18 +3656,25 @@ class LeadsWorkbench(QWidget):
                 or self._cockpit.leads._draft_by.get(id(dos)))
 
     def _write_leads_csv(self, dossiers, path) -> int:
-        from addons.leads.cockpit import status_of
+        """Export selected: one row per person. The phone and where it came from are in it (5-Dec-2026: "it didn't
+        show phone numbers when I selected all and clicked export" -- the file had no phone column at all), and the
+        status says what the screen says: no "Unverified" or "No email" (cockpit.QUIET_STATUSES)."""
+        from addons.leads.cockpit import QUIET_STATUSES, status_of
+        from prospector import phones
+        from prospector.exports import safe_cell
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
-            w.writerow(["name", "company", "title", "email", "fit", "status",
+            w.writerow(["name", "company", "title", "email", "phone", "phone type", "location", "fit", "status",
                         "verdict"])
-            from prospector.exports import safe_cell
             for d in dossiers:
                 lead = d.lead
+                status = status_of(d, self._draft_for(d))
+                number, kind = _phone_cells(lead, phones)
                 w.writerow([safe_cell(v) for v in (
-                    lead.name, lead.company, lead.title, lead.email,
+                    lead.name, lead.company, lead.title, lead.email, number, kind,
+                    (lead.extra or {}).get("location", ""),
                     f"{getattr(lead, 'fit_score', 0) or 0:g}",
-                    status_of(d, self._draft_for(d)), d.verdict)])
+                    "" if status == "No email" or status in QUIET_STATUSES else status, d.verdict)])
         return len(dossiers)
 
     def _add_to_sequence(self, dossiers):
@@ -3846,10 +3876,24 @@ class LeadsWorkbench(QWidget):
             return
         self._start_export(folder, announce=True)
 
-    def _start_export(self, folder: str, announce: bool):
+    def _start_export(self, folder: str, announce: bool, people=None, leads_name: str = ""):
         """Write the two xlsx (live MX check per row → worker thread) plus the
         drafts CSV. `announce=False` is the automatic save after a run — quiet,
-        opens the folder once; `announce=True` is the button — confirms loudly."""
+        opens the folder once; `announce=True` is the button — confirms loudly.
+        `people` + `leads_name`: the leads sheet alone, of just these people, in its own file (the people a lookup
+        ran on that the open session does not hold -- _save_after_lookup). Every export goes through here, so a
+        test that replaces this method keeps every one of them off the network."""
+        if people is not None:
+            self._announce_export = announce
+            self._set_running(True)
+            self._status.setText(i18n.t("Verifying e-mails and writing the sheets…"))
+            self._export_worker = LeadsExportWorker(list(people), [], folder, leads_name=leads_name, hot_name=None)
+            self._export_worker.progress.connect(self._status.setText)
+            self._export_worker.done.connect(self._on_exported)
+            self._export_worker.failed.connect(self._on_failed)
+            self._job_started()
+            self._export_worker.start()
+            return
         if not self._res or not (self._res.dossiers
                                  or getattr(self._res, "all_leads", None)):
             return
@@ -3862,27 +3906,61 @@ class LeadsWorkbench(QWidget):
 
         drafts = [d for d in self._drafts
                   if kept(getattr(getattr(d, "dossier", None), "lead", None))]
+        leads = [lead for lead in self._res.all_leads or () if kept(lead)]
+        dossiers = [d for d in self._res.dossiers or () if kept(getattr(d, "lead", None))]
+        if not (leads or dossiers or drafts):
+            # Everyone in this session was taken off the list: writing would replace the sheets already in the folder
+            # with empty ones (5-Dec-2026: "these sheets saved nothing" -- a Find e-mails on imported contacts
+            # rewrote an old session whose 422 people were all removed). Leave the files as they are.
+            if announce:
+                self._status.setText(i18n.t(
+                    "Nothing to export: everyone in this session was removed from the list. Restore them first."))
+            return
         try:
             reach.write_outreach(drafts, os.path.join(folder, "outreach.csv"))
         except Exception:                                   # noqa: BLE001
             pass
         self._set_running(True)
         self._status.setText(i18n.t("Verifying e-mails and writing the sheets…"))
-        self._export_worker = LeadsExportWorker(
-            [lead for lead in self._res.all_leads or () if kept(lead)],
-            [d for d in self._res.dossiers or () if kept(getattr(d, "lead", None))],
-            folder)
+        self._export_worker = LeadsExportWorker(leads, dossiers, folder)
         self._export_worker.progress.connect(self._status.setText)
         self._export_worker.done.connect(self._on_exported)
         self._export_worker.failed.connect(self._on_failed)
         self._job_started()
         self._export_worker.start()
 
+    def _save_after_lookup(self) -> None:
+        """After a lookup (Find e-mails, Verify, phones, mobiles): keep what it found in a sheet.
+
+        People of the open session: that session's sheets are rewritten, as a finished run writes them. Anyone else --
+        imported or saved contacts the open session never held -- gets a sheet of the people looked up, in its own
+        file, and the session's sheets are left alone (the owner, 5-Dec-2026: Find e-mails on imported contacts
+        rewrote an unrelated session's sheets; "change it to save the looked up people")."""
+        acted = [lead for lead in (getattr(self, "_acted", None) or []) if lead is not None]
+        if not acted:
+            return
+        from prospector.identity import keys_of
+        held = set()
+        if self._res is not None:
+            for lead in list(self._res.all_leads or ()) + [d.lead for d in self._res.dossiers or ()]:
+                held |= keys_of(lead)
+        if held and all(not keys_of(lead).isdisjoint(held) for lead in acted):
+            self._start_export(self._autosave_dir(), announce=False)
+            return
+        leads = [lead for lead in acted if not self._is_removed(lead)]
+        if not leads:
+            return
+        name = "Prism leads looked up {}.xlsx".format(datetime.datetime.now().strftime("%d-%b %H%M%S"))
+        self._start_export(self._autosave_dir(), announce=False, people=leads, leads_name=name)
+
     def _on_exported(self, paths):
         if self._job_done():
             self._set_running(False)
         self.refresh_lists()                # the new sheets belong on Lists now
         folder = os.path.dirname(paths[0]) if paths else ""
+        if len(paths) == 1:                 # the people a lookup ran on, in their own file
+            self._status.setText(i18n.t("The people looked up are saved in {f}").format(f=paths[0]))
+            return
         self._status.setText(
             i18n.t("Leads sheet + hot list saved to {f}").format(f=folder)
             if folder else i18n.t("Sheets written."))

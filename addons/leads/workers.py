@@ -77,7 +77,8 @@ def _nobody_left(skipped: int, filtered, source: str = "exa",
                f"are on the People page already; turn off {switch} to fetch them "
                "again." if skipped else "")
     if total:
-        return (f"Nobody who came back matched your filters — {total} were outside "
+        were = "was" if total == 1 else "were"
+        return (f"Nobody who came back matched your filters — {total} {were} outside "
                 f"them ({words}). Loosen a filter or widen the search.{already}")
     if skipped:
         return (f"Everyone this search found ({skipped}) was already pulled in an "
@@ -259,9 +260,13 @@ class LeadsExportWorker(_Worker):
     done = Signal(list)                     # [leads_path, hotlist_path]
     failed = Signal(str)
 
-    def __init__(self, all_leads: list, dossiers: list, out_dir: str):
+    def __init__(self, all_leads: list, dossiers: list, out_dir: str,
+                 leads_name: str = "Prism leads.xlsx", hot_name: str | None = "Prism hot list.xlsx"):
+        """`hot_name` None writes the leads sheet alone (the people a lookup just ran on -- workbench
+        _save_after_lookup)."""
         super().__init__()
         self.all_leads, self.dossiers, self.out_dir = all_leads, dossiers, out_dir
+        self.leads_name, self.hot_name = leads_name, hot_name
 
     def run(self):
         try:
@@ -269,10 +274,13 @@ class LeadsExportWorker(_Worker):
             from prospector import exports
             self.progress.emit("Verifying e-mails and writing the leads sheet…")
             leads_path = exports.leads_xlsx(
-                self.all_leads, os.path.join(self.out_dir, "Prism leads.xlsx"))
+                self.all_leads, os.path.join(self.out_dir, self.leads_name))
+            if self.hot_name is None:
+                self.done.emit([leads_path])
+                return
             self.progress.emit("Writing the hot list…")
             hot_path = exports.hotlist_xlsx(
-                self.dossiers, os.path.join(self.out_dir, "Prism hot list.xlsx"))
+                self.dossiers, os.path.join(self.out_dir, self.hot_name))
             self.done.emit([leads_path, hot_path])
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e))
@@ -497,14 +505,15 @@ class LeadsMobileWorker(_Worker):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, leads: list, cfg: dict):
+    def __init__(self, leads: list, cfg: dict, follow_on: bool = False):
         super().__init__()
         self.leads, self.cfg = list(leads or []), _run_cfg(cfg)
+        self.follow_on = follow_on              # Find phones' free follow-on after an office line
 
     def run(self):
         try:
             from prospector import mobiles
-            self.done.emit(mobiles.find(self.leads, self.cfg,
+            self.done.emit(mobiles.find(self.leads, self.cfg, follow_on=self.follow_on,
                                         on_progress=lambda i, n: self.progress.emit(i, n)))
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e))
@@ -539,14 +548,15 @@ class LeadsListCheckWorker(_Worker):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, leads: list, cfg: dict):
+    def __init__(self, leads: list, cfg: dict, known: list | None = None):
         super().__init__()
         self.leads, self.cfg = list(leads or []), _run_cfg(cfg)
+        self.known = list(known or [])           # people Prism already holds: their answers are reused
 
     def run(self):
         try:
             from prospector import list_check
-            self.done.emit(list_check.check(self.leads, self.cfg,
+            self.done.emit(list_check.check(self.leads, self.cfg, known=self.known,
                                             on_progress=lambda i, n: self.progress.emit(i, n)))
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e))
@@ -762,6 +772,9 @@ class SourceWorker(_Worker):
     progress = Signal(str)
     done = Signal(object, list)             # RunResult, list[reach.Draft]
     failed = Signal(str)
+    # The search worked and found nobody NEW: everyone was outside the filters or already pulled. A notice, not an
+    # error (5-Dec-2026: it opened as "Something went wrong"); a search that could not run still goes to `failed`.
+    nothingNew = Signal(str)
     # Apollo refused the run on its PLAN or the key's scope (its own 403).
     # Separate from `failed` because the owner must not be able to spend
     # another run finding the same wall: the workbench switches back to Exa
@@ -971,10 +984,10 @@ class SourceWorker(_Worker):
             filtered = dict(stats.get("filtered") or {})
             unverified = int(stats.get("company_unverified") or 0)
             if not leads:
-                self.failed.emit(_nobody_left(
-                    skipped, filtered, self.source,
-                    query_errors=int(stats.get("query_errors") or 0),
-                    queries_used=int(stats.get("queries_used") or 0)))
+                said = _nobody_left(skipped, filtered, self.source,
+                                    query_errors=int(stats.get("query_errors") or 0),
+                                    queries_used=int(stats.get("queries_used") or 0))
+                (self.nothingNew if skipped or outside_filters(filtered)[0] else self.failed).emit(said)
                 return
             if self.emails == "later":
                 # Finding PEOPLE is cheap — the searches are all it costs.
@@ -995,7 +1008,8 @@ class SourceWorker(_Worker):
             skipped += late_skipped
             dups += late_dups
             if not leads:
-                self.failed.emit(_nobody_left(skipped, filtered, self.source))
+                said = _nobody_left(skipped, filtered, self.source)
+                (self.nothingNew if skipped or outside_filters(filtered)[0] else self.failed).emit(said)
                 return
             if self.leads_only:
                 # The cheap deliverable: a ranked leads sheet with NO Groq at all

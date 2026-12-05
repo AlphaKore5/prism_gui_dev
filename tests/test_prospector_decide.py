@@ -64,9 +64,27 @@ class TheCaseFile(unittest.TestCase):
         self.assertEqual((d.verdict, d.status), ("hot", "ok"))
         self.assertEqual((by["Fit"].verdict, by["Need"].verdict, by["Timing"].verdict), ("pass", "pass", "pass"))
         self.assertEqual(by["Need"].source, "S1")
-        self.assertIn("91%", by["Need"].evidence)
-        self.assertIn("mid-market", d.summary)
+        # 5-Dec-2026: every line gives its reason in plain words -- the headline behind it, quoted -- and no
+        # provider's name or bare percentage ("Exa: 91% yes" was all a customer saw).
+        self.assertIn("“Acme Works opens a new plant in Pune”", by["Need"].evidence)
+        self.assertIn("Acme Works opens a new plant", by["Timing"].evidence)
+        self.assertIn("As Head of Digital Transformation", by["Authority"].evidence)
+        for x in d.dimensions:
+            self.assertTrue(x.evidence, x.name)
+            self.assertNotIn("Exa", x.evidence)
+            self.assertNotIn("%", x.evidence)
+        self.assertTrue(d.summary.startswith("Mid-sized company · a clear fit for what you sell"), d.summary)
         self.assertEqual(d.opener, "")                       # Groq writes the e-mail, when one is drafted
+
+    def test_an_unknown_line_says_why(self):
+        d = D.to_dossier(lead(), NEWS, {"need": yes(0.55)})
+        by = {x.name: x for x in d.dimensions}
+        self.assertEqual(by["Need"].evidence, "The news found doesn't say either way.")
+        bare = D.to_dossier(lead(title=""), [], {})
+        bby = {x.name: x for x in bare.dimensions}
+        self.assertEqual(bby["Timing"].evidence, "No recent news found about Acme Works.")
+        self.assertEqual(bby["Authority"].evidence, "No job title to judge from.")
+        self.assertEqual(bare.summary, "No recent news found about Acme Works.")
 
     def test_an_unsure_answer_is_unknown_never_a_pass(self):
         d = D.to_dossier(lead(), NEWS, {"need": yes(0.55), "timing": yes(0.4)})
@@ -87,6 +105,21 @@ class TheCaseFile(unittest.TestCase):
         by = {x.name: x for x in d.dimensions}
         self.assertEqual((by["Competition"].verdict, by["Timing"].verdict), ("fail", "fail"))
         self.assertNotEqual(d.verdict, "hot")
+
+    def test_an_unsure_authority_is_read_from_the_title(self):
+        # 5-Dec-2026: all three leads qualified that day had Authority unknown, a Managing Director among them.
+        def auth(title, answers=None):
+            d = D.to_dossier(lead(title=title), NEWS, answers if answers is not None else {"authority": yes(0.5)})
+            return next(x for x in d.dimensions if x.name == "Authority")
+        self.assertEqual(auth("Managing Director").verdict, "pass")
+        self.assertEqual(auth("Plant Head").verdict, "pass")
+        self.assertEqual(auth("Purchase Manager").verdict, "warn")
+        self.assertEqual(auth("Graduate Engineer Trainee").verdict, "fail")
+        self.assertEqual(auth("Consultant").verdict, "fail")
+        self.assertEqual(auth("Quality").verdict, "unknown")
+        self.assertIn("“Quality”", auth("Quality").evidence)
+        # A sure answer from the news wins over the title.
+        self.assertEqual(auth("Managing Director", {"authority": yes(0.1)}).verdict, "fail")
 
     def test_a_good_fit_and_one_pass_is_warm(self):
         d = D.to_dossier(lead(), NEWS, {"fit": {"type": "score", "score": 1.6, "confidence": 0.8},

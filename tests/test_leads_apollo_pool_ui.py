@@ -158,49 +158,37 @@ class TheScreenOnThePool(_Workbench):
         self.assertEqual(wb._target_row.name.text(), "Show up to")
         self.assertNotIn("Apollo credit", wb._target.toolTip())
 
-    def test_the_line_under_find_says_the_search_is_free_and_prices_a_reveal_per_person(self):
+    # The owner, 5-Dec-2026: on credits, the line under Find new people and the question before a
+    # search say only the credits the search can take — no "free", no provider, no fine print.
+    # Nobody is revealed by the search itself, so a reveal's price is not in either.
+
+    def test_the_line_under_find_says_only_credits(self):
         wb = self.bench()
         wb._set_source("apollo")
         wb._target.setValue(40)
         text = wb._pool_search_meta(wb._filters.spec(), [])
-        self.assertIn("free", text)
-        self.assertIn("2 credits for each e-mail you find", text)
-        self.assertNotIn("80 credits", text)                       # nobody is revealed by the search itself
+        for word in ("free", "Apollo", "Exa", "e-mail", "80 credits"):
+            self.assertNotIn(word, text)
 
-    def test_the_question_before_a_search_says_it_is_free_and_that_reveals_are_picked(self):
+    def test_the_question_before_a_search_says_only_credits(self):
         wb = self.bench()
         wb._set_source("apollo")
         wb._target.setValue(40)
+        wb._searches = lambda spec, companies=(): (4, 2)       # the Exa backup these filters would plan
         said = []
         wb._confirm_pool = lambda title, lines: (said.append((title, lines)), False)[1]
         self.assertFalse(self._saved_attrs["_confirm_search"](wb, wb._filters.spec(), [], ""))
         [(title, lines)] = said
         self.assertEqual(title, "Find new people")
-        self.assertIn("free", lines[0])
-        self.assertIn("40 people", lines[0])
-        self.assertIn("Nothing is charged for the search", lines[0])
-        self.assertIn("people you pick", lines[1])
-        self.assertIn("2 credits each", lines[1])
+        self.assertEqual(lines, ["This search uses up to 18 credits."])   # 6 backup searches x 3
+        self.assertEqual(wb._pool_search_meta(wb._filters.spec(), []), "Up to 18 credits")
 
-    def test_the_question_names_what_the_exa_backup_can_cost(self):
-        # The owner, 25-Nov-2026: "Keep backup, show cost".
-        wb = self.bench()
-        wb._set_source("apollo")
-        wb._searches = lambda spec, companies=(): (4, 2)       # the Exa searches these filters would plan
-        said = []
-        wb._confirm_pool = lambda title, lines: (said.append(lines), False)[1]
-        self._saved_attrs["_confirm_search"](wb, wb._filters.spec(), [], "")
-        backup = [line for line in said[0] if "Exa searches instead" in line]
-        self.assertEqual(len(backup), 1)
-        self.assertIn("up to 18 credits", backup[0])               # 6 searches x the 3-credit default
-        self.assertIn("Exa searches up to", wb._pool_search_meta(wb._filters.spec(), []))
-
-    def test_no_exa_on_the_server_means_no_backup_is_promised(self):
+    def test_no_exa_on_the_server_means_the_search_uses_no_credits(self):
         wb = self.bench()
         wb._set_source("apollo")
         with mock.patch.object(G, "ready", lambda op: op != "people"):
             self.assertEqual(wb._exa_backup_cost(wb._filters.spec(), []), 0)
-            self.assertNotIn("Exa", wb._pool_search_meta(wb._filters.spec(), []))
+            self.assertEqual(wb._pool_search_meta(wb._filters.spec(), []), "Free search")
 
     def test_more_than_the_balance_is_said(self):
         wb = self.bench(balance=10)

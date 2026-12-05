@@ -71,6 +71,14 @@ _TONE = {
     "Mailed":    (theme.NEUTRAL[700], theme.NEUTRAL[200]),
     "Not qualified": (theme.NEUTRAL[700], theme.NEUTRAL[200]),
 }
+# A row with no address shows this in its Status cell instead of "No email": a button
+# that finds that one person's e-mail (the owner, 5-Dec-2026 — clients read "No email"
+# as something wrong; they should see the next step). The filter keeps "No email".
+FIND_EMAIL = "Find email"
+# Statuses that are not shown as a tag at all: a found address nobody has ruled on yet reads as a warning to a client
+# ("it shows unverified -- that shouldn't be shown", the owner, 5-Dec-2026). The address shows; "Verified" keeps its
+# green tag. The Email status filter still offers it.
+QUIET_STATUSES = ("Unverified",)
 # Dossier.status of a display-only row: someone a search sourced whom the
 # qualify pass never reached (a leads-sheet-only run, or past the Qualify count)
 # — and the rows "Qualify & draft" can (re)run. One value with the pool's own
@@ -518,7 +526,17 @@ class _PillDelegate(_CellDelegate):
         y = rect.top() + (rect.height() - h) // 2
         box = QRectF(x, y, w, h)
         painter.setRenderHint(QPainter.Antialiasing)
-        if text in _OUTLINE:
+        if index.data(Qt.UserRole) == FIND_EMAIL:
+            # A button, not a finding: ink outline on white, so it reads as something to press -- and filled ink under
+            # the mouse, the way the other buttons answer a hover.
+            view = option.widget
+            hot = (getattr(view, "hover_row", -1) == index.row()
+                   and getattr(view, "hover_col", -1) == index.column())
+            ink = "#FFFFFF" if hot else theme.TEXT
+            painter.setPen(QPen(QColor(theme.TEXT if hot else theme.NEUTRAL[400]), 1))
+            painter.setBrush(QColor(theme.TEXT) if hot else QColor("#FFFFFF"))
+            box = box.adjusted(0.5, 0.5, -0.5, -0.5)
+        elif text in _OUTLINE:
             ink = theme.NEUTRAL[600]
             painter.setPen(QPen(QColor(theme.NEUTRAL[300]), 1))
             painter.setBrush(Qt.NoBrush)
@@ -713,6 +731,13 @@ class _LeadTable(QTableWidget):
         rows = {self.hover_row, row}
         self.hover_row, self.hover_col = row, col
         vp = self.viewport()
+        # The Status cell's "Find email" is a button: the hand over it, as over any other (the owner, 5-Dec-2026: it
+        # looked like a label, so nobody knew it could be pressed).
+        it = self.item(row, col) if row >= 0 and col == _C_STATUS else None
+        if it is not None and it.data(Qt.UserRole) == FIND_EMAIL:
+            vp.setCursor(Qt.PointingHandCursor)
+        else:
+            vp.unsetCursor()
         for r in rows:
             if r >= 0:
                 vp.update(QRect(0, self.rowViewportPosition(r), vp.width(), self.rowHeight(r)))
@@ -1629,6 +1654,7 @@ class LeadsCockpit(QWidget):
         t.escapePressed.connect(self._dismiss_drawer)
         t.itemChanged.connect(self._on_item_changed)
         t.currentCellChanged.connect(lambda *_: self._show_selected())
+        t.cellClicked.connect(self._on_cell_clicked)
         self._table_vp = t.viewport()
         self._table_vp.installEventFilter(self)
         # The app sheet hides every horizontal scrollbar (height 0); this table
@@ -1764,7 +1790,29 @@ class LeadsCockpit(QWidget):
         hl.addStretch(1)
         scroll.setWidget(host)
         self._gallery = scroll
-        return scroll
+        # The table's select-all box and its Bulk Selection menu, over the list too (the owner, 5-Dec-2026: the list
+        # is the default view and had no way to select everyone -- "I need to go to table view to do that").
+        wrap = QWidget()
+        col = QVBoxLayout(wrap)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        bar = QWidget()
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(theme.SPACE_4 + 20, theme.SPACE_2, theme.SPACE_4, 0)   # its box over the rows' boxes
+        row.setSpacing(theme.SPACE_3)
+        self._list_all = QCheckBox(i18n.t("Select all on this page"))
+        self._list_all.setTristate(False)
+        self._list_all.setCursor(Qt.PointingHandCursor)
+        self._list_all.clicked.connect(lambda _on=False: self._toggle_all_visible())
+        self._list_select = self._link(i18n.t("Select…"))
+        self._list_select.setToolTip(i18n.t("Select everyone in the result, or a number of people"))
+        self._list_select.clicked.connect(lambda: self._open_bulk_select(self._list_select))
+        row.addWidget(self._list_all)
+        row.addWidget(self._list_select)
+        row.addStretch(1)
+        col.addWidget(bar)
+        col.addWidget(scroll, 1)
+        return wrap
 
     def _link(self, text: str) -> QPushButton:
         b = QPushButton(text)
@@ -2525,8 +2573,13 @@ class LeadsCockpit(QWidget):
             t.setItem(row, _C_FIT, _FitItem(getattr(lead, "fit_score", 0) or 0))
 
             # Status and signal are painted as pills by _PillDelegate.
-            t.setItem(row, _C_STATUS, QTableWidgetItem(
-                status_of(dos, self._draft_by.get(id(dos)))))
+            status = status_of(dos, self._draft_by.get(id(dos)))
+            shown = i18n.t(FIND_EMAIL) if status == "No email" else ("" if status in QUIET_STATUSES else status)
+            status_it = QTableWidgetItem(shown)
+            if status == "No email":
+                status_it.setData(Qt.UserRole, FIND_EMAIL)
+                status_it.setToolTip(i18n.t("Find this person's e-mail"))
+            t.setItem(row, _C_STATUS, status_it)
             if getattr(dos, "status", "") == UNQUALIFIED:
                 signal = "Not qualified"
             else:
@@ -2537,6 +2590,16 @@ class LeadsCockpit(QWidget):
             self._resort()                  # a pooled page arrives already sorted
         self._apply_filters()
         self._refresh_bulk()
+
+    def _on_cell_clicked(self, row: int, col: int) -> None:
+        """A row's "Find email" button: Find e-mails for that one person — the same
+        run, and the same credits question, as the bulk button."""
+        if col != _C_STATUS:
+            return
+        it = self._table.item(row, _C_STATUS)
+        dos = self._dossier_at(row)
+        if it is not None and dos is not None and it.data(Qt.UserRole) == FIND_EMAIL:
+            self.emailsRequested.emit([dos])
 
     def _dossier_at(self, row: int):
         it = self._table.item(row, _C_TICK)
@@ -2718,12 +2781,19 @@ class LeadsCockpit(QWidget):
         if self._checked:
             self._set_many(list(self._checked), False, mark=False)
 
-    def _open_bulk_select(self) -> None:
-        """The header caret: Bulk Selection, opening under the tick column."""
+    def _open_bulk_select(self, anchor=None) -> None:
+        """The header caret: Bulk Selection, opening under the tick column -- or under `anchor`, the list view's
+        "Select…" link."""
         pop = self._bulk_select
         total = len(self._universe) if self._pooled else len(self._visible())
         pop.set_counts(len(self._visible()), total, len(self.selected()))
         pop.adjustSize()
+        if anchor is not None:
+            at = anchor.mapToGlobal(anchor.rect().bottomLeft())
+            pop.move(at.x(), at.y() + 2)
+            pop.show()
+            pop.raise_()
+            return
         at = self._head.mapToGlobal(self._head.caret_rect().bottomLeft())
         pop.move(at.x() - _TICK_BOX // 2, at.y() + 2)
         pop.show()
@@ -2824,6 +2894,11 @@ class LeadsCockpit(QWidget):
         ticked = len([i for i in self._checked if i not in self._hidden])
         self._head.set_check_state(Qt.Unchecked if ticked == 0 else
                                    Qt.Checked if ticked >= on_page else Qt.PartiallyChecked)
+        list_all = getattr(self, "_list_all", None)
+        if list_all is not None:                # the list view's box says the same
+            list_all.blockSignals(True)
+            list_all.setChecked(bool(on_page) and ticked >= on_page)
+            list_all.blockSignals(False)
         self._table.viewport().update()     # a tick tints its whole row, not one cell
         self._slide_bulk(n > 0)
         # Fold after the slide has put the bar up: measured while it was still
@@ -3058,7 +3133,9 @@ class LeadsCockpit(QWidget):
         where = str((lead.extra or {}).get("location") or "")
         subline = " · ".join(p for p in (lead.title or lead.industry or "", where) if p)
         status = status_of(dos, draft)
-        pills = [(status, {"Verified": "ok", "Invalid": "err", "Mailed": "quiet", "Not qualified": "quiet"}.get(status, "warn"))]
+        # No address: no "No email" tag — the row offers "Find email" instead (the table's rule).
+        pills = [] if status == "No email" or status in QUIET_STATUSES else [
+            (status, {"Verified": "ok", "Invalid": "err", "Mailed": "quiet", "Not qualified": "quiet"}.get(status, "warn"))]
         fit = getattr(lead, "fit_score", 0) or 0
         if fit:
             pills.append(("Fit %g" % fit, "ok" if fit >= 75 else ("warn" if fit >= 50 else "quiet")))
@@ -3071,6 +3148,8 @@ class LeadsCockpit(QWidget):
         actions = [("Open", True, lambda _=False, i=idx: self._card_clicked(i))]
         if person is not None and not person.saved:
             actions.append(("Save", False, lambda _=False, d=dos: self.saveContactsRequested.emit([d])))
+        if status == "No email":
+            actions.append((FIND_EMAIL, False, lambda _=False, d=dos: self.emailsRequested.emit([d])))
         from prospector import mobiles
         wants_mobile = mobiles.needs_mobile(lead)
         if wants_mobile:
