@@ -79,6 +79,56 @@ class TheCodesInAMail(unittest.TestCase):
         self.assertEqual(self._codes("T55 x 3 and t-55 again"),
                          [("T-55", Decimal("3"), True)])
 
+    def test_a_table_rows_serial_number_is_not_its_quantity(self):
+        # 5-Dec-2026: an RFQ PDF ("Sr | Item code | Description | Qty") was quoted for 1 and 2 pieces --
+        # the row numbers -- instead of 250 and 600. With auto-send on, that quotation would have gone out.
+        rfq = ("Sr    Item code    Description              Qty      Unit\n"
+               "1     1128K        Office chair mesh back   250 nos\n"
+               "2     T-55         Meeting table, 6 seat    6 nos\n")
+        self.assertEqual(self._codes(rfq), [("1128K", Decimal("250"), True), ("T-55", Decimal("6"), True)])
+        self.assertEqual(self._codes("Sr 3  1129K  leather   1,200 pcs"), [("1129K", Decimal("1200"), True)])
+        self.assertEqual(self._codes("1   1128K  rate Rs 250   40 nos"), [("1128K", Decimal("40"), True)])
+
+    def test_a_row_number_with_no_quantity_asks_a_person(self):
+        # "1." / "1)" opens a numbered list: it is not 1 piece, so the line is held for a person.
+        self.assertEqual(self._codes("1. 1128K office chair"), [("1128K", None, False)])
+        self.assertEqual(self._codes("2) T-55"), [("T-55", None, False)])
+
+    def test_a_bare_number_before_the_code_is_still_a_quantity(self):
+        # Without a row-numbered layout, "40 1128K" is how people write 40 of them.
+        self.assertEqual(self._codes("40 1128K"), [("1128K", Decimal("40"), True)])
+
+    def test_the_codes_in_an_attached_pdf_are_read(self):
+        # 5-Dec-2026: an RFQ whose codes were all in the attached PDF reached the quote window as "details in attached
+        # RFQ". The words of a PDF / Word / text attachment are part of what the customer wrote.
+        folder = tempfile.mkdtemp()
+        with open(os.path.join(folder, "INQ-0005 rfq.txt"), "w", encoding="utf-8") as f:
+            f.write("Sr  Item code  Description      Qty\n1   1128K      Office chair     250 nos\n")
+        with open(os.path.join(folder, "INQ-0005 photo.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n")
+        row = {"Folder": folder, "Drawing": "INQ-0005 rfq.txt, INQ-0005 photo.png, gone.pdf",
+               "Product asked": "Chairs (details in attached RFQ)"}
+        text = autoquote.inquiry_text(row)
+        self.assertIn("1128K", text)
+        self.assertEqual(self._codes(text), [("1128K", Decimal("250"), True)])
+        self.assertEqual(autoquote.document_text({"Folder": folder, "Drawing": ""}), "")
+
+    def test_an_item_with_no_code_is_named_not_dropped(self):
+        # 5-Dec-2026: an RFQ's third line -- a custom spring, sizes and "Qty 3000 nos", no code -- vanished from a quote
+        # built from the other two codes. It is listed (with the line it carries on from), once, and coded rows are not.
+        text = ("Sr  Item code  Description                 Qty\n"
+                "1   1128K      Office chair mesh back      250 nos\n"
+                "3   -          Custom bench, 1800 mm long, SS 304,\n"
+                "               powder coated   Qty 12 nos\n"
+                "Mob: +91 94430 66666\n"
+                "3   -          Custom bench, 1800 mm long, SS 304,\n"
+                "               powder coated   Qty 12 nos\n")
+        reqs = quoting.find_requests(text, self.items)
+        self.assertEqual([(r.item.code, r.quantity) for r in reqs], [("1128K", Decimal("250"))])
+        self.assertEqual(autoquote.uncoded_items(text, reqs),
+                         ["3 - Custom bench, 1800 mm long, SS 304, powder coated Qty 12 nos"])
+        self.assertEqual(autoquote.uncoded_items("1128K - 40 nos\nthanks", reqs), [])
+
     def test_a_code_with_no_quantity_is_not_confident(self):
         self.assertEqual(self._codes("please quote 1128K"),
                          [("1128K", None, False)])
