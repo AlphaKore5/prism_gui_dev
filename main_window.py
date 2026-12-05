@@ -334,6 +334,31 @@ class DashboardCentral(QWidget):
         self.update()
 
 
+def update_reason_text(code: str, detail: str) -> str:
+    """One sentence per updater.NONE_REASONS code: why Download found nothing
+    it could install."""
+    if code == "unreachable":
+        return i18n.t("Prism couldn't reach the update server ({why}). Check the "
+                      "internet connection and press Download again.").format(why=detail)
+    if code == "up_to_date":
+        return i18n.t("This copy of Prism is already up to date (the newest "
+                      "release is {version}).").format(version=detail)
+    if code == "already_failed":
+        return i18n.t("Prism {version} failed to start on this computer before "
+                      "and was undone, so it is not offered again. Install it "
+                      "from the download page.").format(version=detail)
+    if code == "revoked":
+        return i18n.t("Prism {version} was withdrawn by AlphaKore. Wait for the "
+                      "next release.").format(version=detail)
+    if code == "not_newer_than_seen":
+        return i18n.t("This computer has already run a version at least as new "
+                      "as {version}.").format(version=detail)
+    if code == "not_in_rollout":
+        return i18n.t("Prism {version} is not offered to this computer yet. "
+                      "Try again later.").format(version=detail)
+    return i18n.t("No update could be installed from inside Prism.")
+
+
 class MainWindow(QMainWindow):
     # From the reel layout editor's local server (its own thread — Qt queues
     # these onto the UI thread): the browser pressed Save / Save & render.
@@ -1136,18 +1161,23 @@ class MainWindow(QMainWindow):
                 return
             QApplication.instance().quit()
 
-        def none_available():
+        def none_available(code: str, detail: str):
             # The banner said a newer version exists (Phase 0's advisory,
             # unsigned string from the licence lease); Phase 1's own signed
             # manifest disagreed, is missing, or is for a version this
-            # machine already has — any of those means "nothing this flow
-            # can safely act on", not "something is wrong".
+            # machine already has. Say which, here in the app, and report it:
+            # this used to open a browser with no word of why (ISS-045).
             self._download_progress.close()
-            self._open_download_fallback()
+            version = detail if code != "unreachable" else ""
+            updater.note_outcome("failed", version or updater.target() or "unknown",
+                                 reason=code or "none")
+            updater.report_async()
+            self._show_update_problem(update_reason_text(code, detail))
 
-        def broke(_message: str):
+        def broke(message: str):
             self._download_progress.close()
-            self._open_download_fallback()
+            self._show_update_problem(i18n.t(
+                "The update could not be downloaded: {why}").format(why=message))
 
         worker = UpdateWorker()
         worker.progress.connect(moved)
@@ -1157,6 +1187,19 @@ class MainWindow(QMainWindow):
         self._workers.append(worker)
         self._download_progress.show()
         worker.start()
+
+    def _show_update_problem(self, text: str):
+        """Why the in-app update did not happen, with the download page one
+        click away -- never opened without that click."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle(i18n.t("Update"))
+        box.setText(text)
+        page = box.addButton(i18n.t("Open download page"), QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Close)
+        box.exec()
+        if box.clickedButton() is page:
+            self._open_download_fallback()
 
     def _open_download_fallback(self):
         """Phase 0's original behaviour: send them to the fixed download

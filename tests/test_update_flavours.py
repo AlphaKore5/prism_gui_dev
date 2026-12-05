@@ -169,7 +169,9 @@ class OnlyItsOwnManifestIsAccepted(OnWindows):
             with built_as(build):
                 self.assertIsNone(updater.check_for_update(
                     running="1.0.0", fetch=self.serve(completes)))
-            self.assertEqual(len(self.asked), len(updater._repos()))
+            # Each host is tried up to three times (ISS-045); what matters is
+            # that the only thing ever asked for is this build's own manifest.
+            self.assertEqual(len(set(self.asked)), len(updater._repos()))
             for url in self.asked:
                 self.assertTrue(url.endswith(f"/manifest.windows-x64-{build}.signed"), url)
 

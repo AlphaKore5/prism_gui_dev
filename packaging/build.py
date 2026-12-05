@@ -261,11 +261,21 @@ def patch_channel(channel_src: str, updater_src: str, repo: str) -> tuple[str, s
         sys.exit("packaging: updater.py no longer contains the UPDATE_REPO "
                  "literal -- refusing to build a dev channel that would "
                  "update from the production repository.")
+    # A dev build has NO fallback host: the production mirror never holds a dev
+    # release, so falling back to it only replaced the dev repo's real error
+    # with the mirror's 404 (ISS-045).
+    fallback_old = 'UPDATE_FALLBACK_REPOS: tuple[str, ...] = ("HitarthTrivedi/prism_gui",)'
+    if fallback_old not in updater_src:
+        sys.exit("packaging: updater.py no longer contains the "
+                 "UPDATE_FALLBACK_REPOS literal -- refusing to build a dev "
+                 "channel that would fall back to the production mirror.")
     if "/" not in repo or repo.count("/") != 1 or " " in repo or '"' in repo:
         sys.exit(f"packaging: PRISM_UPDATE_REPO must look like owner/name, "
                  f"got {repo!r}")
-    return (channel_src.replace(channel_old, 'CHANNEL = "dev"', 1),
-            updater_src.replace(repo_old, f'UPDATE_REPO = "{repo}"', 1))
+    updater_src = updater_src.replace(repo_old, f'UPDATE_REPO = "{repo}"', 1)
+    updater_src = updater_src.replace(
+        fallback_old, "UPDATE_FALLBACK_REPOS: tuple[str, ...] = ()", 1)
+    return (channel_src.replace(channel_old, 'CHANNEL = "dev"', 1), updater_src)
 
 
 def patch_download_url(meta_src: str, repo: str) -> str:

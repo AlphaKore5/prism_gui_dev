@@ -155,6 +155,28 @@ something you did not run.
 
 ## Issue log (newest first)
 
+### ISS-045 — Dev 2.0.0 on Windows: Download update failed silently and opened the production 1.7.0 page (2026-12-05) — FIXED in code (branch fix/update-retry-and-reason), not in a build
+- **Seen:** a Windows dev 2.0.0 user (installed from the .exe) pressed Download for 2.0.1 at about 15:15 IST. The progress
+  closed and the browser opened AlphaKore5/prism_gui's latest release (v1.7.0). No message in the app said why.
+- **Cause (CONFIRMED from code by Harsh's and our reading; the first error itself is UNKNOWN, because it was thrown away):**
+  `_fetch_file` tried each host once. Any error on the dev repo went straight to the next host, which in a dev build was the
+  PRODUCTION mirror `HitarthTrivedi/prism_gui` (`patch_channel` baked `UPDATE_REPO` but not `UPDATE_FALLBACK_REPOS`). The
+  mirror has no dev release, so its 404 became the only error kept. `stage_update` then deleted every file it had already
+  verified, and the Download button opened the download page for both "no update" and "failed" without saying anything.
+  The page went to production because that build predates PR #63 (`patch_download_url`).
+- **Fix:** each host is tried 3 times (waits `RETRY_DELAYS` = 2 s, 5 s; a 4xx other than 408/429 is final), for the manifest
+  and for each file. The error names every host's own cause, dev repo first, and its reason code comes from the dev repo's
+  error. A failed stage keeps its verified files; a retry fetches only what is missing or does not match the signed sha256
+  (older versions' stage folders of the same flavour are removed). Dev builds bake `UPDATE_FALLBACK_REPOS = ()`.
+  `check_for_update` records why it found nothing (`updater.NONE_REASONS`); the Download button shows that reason, or the
+  download error, in the app with an "Open download page" button, and queues `note_outcome("failed", reason=<code>)`.
+- **Tests:** `tests/test_update_retry.py`; `test_update_hosts`, `test_update_flavours` and `test_e2e_update` changed where
+  they asserted one try per host or "no stage folder left after a failure" (the folder now stays, never marked ready).
+- **Not proven:** no Windows machine has run it yet; dev 2.0.0 and 2.0.1 clients keep the old behaviour until they install
+  a build with this fix (2.0.2).
+- **Rule:** an updater error must keep the primary host's own cause; a dev build must never ask a production host for
+  anything; the app never opens a browser in place of saying what went wrong.
+
 ### ISS-044 — Two STEP tests wrote to the owner's real files: ~/.prism/step_ai_log.jsonl and ~/Desktop/Prism Step (2026-12-04) — FIXED (AlphaKore5/prism_gui_dev#60)
 - **Seen:** while checking STEP's AI log, all 58 entries in the real `~/.prism/step_ai_log.jsonl` were for a file named
   `a.step`, written on exactly the two days the suite ran (30 Nov, 3 Dec); `step_ai_usage.json` counted it against the

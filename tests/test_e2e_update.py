@@ -171,7 +171,7 @@ class WhenHostsMisbehave(E2E):
         self.assertIn("update_failed", app.names())
         self.assertNotIn("apply_started", app.names())
         self.assertEqual(H.tree_digest(app.install), before)
-        self.assertEqual(app.leftovers(), [], "a failed stage must not be left behind")
+        self.assert_no_debris_but_a_resumable_stage(app)
 
     def test_connection_dropped_mid_file_everywhere_leaves_nothing_changed(self):
         app = self.new_client("1.6.11")
@@ -182,7 +182,16 @@ class WhenHostsMisbehave(E2E):
         app.run("--update")
         self.assertIn("update_failed", app.names())
         self.assertEqual(H.tree_digest(app.install), before)
-        self.assertEqual(app.leftovers(), [])
+        self.assert_no_debris_but_a_resumable_stage(app)
+
+    def assert_no_debris_but_a_resumable_stage(self, app):
+        """A failed stage keeps its verified files so Download again resumes
+        (ISS-045). It must never look ready, and nothing else may be left."""
+        self.assertEqual([n for n in app.leftovers() if "staging" not in n], [])
+        staging = os.path.join(os.path.dirname(app.install), ".prism-update-staging")
+        if os.path.isdir(staging):
+            self.assertEqual([n for n in os.listdir(staging)
+                              if n.endswith((".VERSION", ".token"))], [])
 
     def test_forged_manifest_is_ignored(self):
         app = self.new_client("1.6.11")
