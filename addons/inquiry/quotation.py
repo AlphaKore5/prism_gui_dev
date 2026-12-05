@@ -416,6 +416,10 @@ class QuotationDialog(PrismDialog):
                 self.requests = free_requests
                 self._unmatched_free_text = unmatched
                 self._lines_from_free_text = True
+        if self.requests and not self._lines_from_free_text:
+            # Priced from codes: an item the mail asks for WITHOUT a code is not in this quotation -- say so, never
+            # leave it quietly short (5-Dec-2026: an RFQ's custom spring, 3000 nos, vanished).
+            self._unmatched_free_text = autoquote.uncoded_items(autoquote.inquiry_text(row), self.requests)
         self._lines_mode = len(self.requests) >= 2 or self._ai_pending
 
         layout = self.body
@@ -774,9 +778,13 @@ class QuotationDialog(PrismDialog):
         # (self.preview included) exists at this point.
         self._populate_lines_table()
         self.lines_table.itemChanged.connect(self._recalculate)
-        if self.spec_box is not None:                 # a pack prices from their own Excel, else the cost sheet: start there
-            cost = self.source.findData("excel")
-            if cost < 0:
+        # A pack prices from their own Excel, else the cost sheet: start there -- unless the mail names codes on the rate
+        # list. Those are priced off the list (5-Dec-2026: "SPR-C-0216: 500 nos" opened on "My own costing Excel", which
+        # asked for a wire size the customer never had to give).
+        named_codes = any(r.item.code and getattr(r, "match_confident", True) for r in self.requests)
+        if self.spec_box is not None:
+            cost = -1 if named_codes else self.source.findData("excel")
+            if cost < 0 and not named_codes:
                 cost = self.source.findData("cost")
             if cost >= 0:
                 self.source.blockSignals(True)
