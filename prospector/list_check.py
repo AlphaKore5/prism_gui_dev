@@ -139,8 +139,9 @@ def write_report(rows: list, path: str) -> None:
     ws.append([label for _key, label in COLUMNS])
     for cell in ws[1]:
         cell.font = Font(bold=True)
+    from .exports import safe_cell      # a name or employer is a stranger's text: never a formula (issue #23)
     for r in rows:
-        ws.append([str(r.get(key) or "") for key, _label in COLUMNS])
+        ws.append([safe_cell(str(r.get(key) or "")) for key, _label in COLUMNS])
     for i, (key, label) in enumerate(COLUMNS, start=1):
         width = max([len(label)] + [len(str(r.get(key) or "")) for r in rows[:200]])
         ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = min(48, max(10, width + 2))
