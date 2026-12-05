@@ -155,6 +155,25 @@ something you did not run.
 
 ## Issue log (newest first)
 
+### ISS-052 — Production 2.0.1 upload: CI throttled for hours, then "complete" flavours had 8 broken files (2026-12-05/06) — SHIPPED, code fix pending (PR #64)
+- **Seen:** the `stage=finish` CI runs on AlphaKore5/prism_gui uploaded ~1,400 files in the first run (13:41 UTC), then only
+  ~400 per hourly retry; GitHub's 403 ("secondary rate limit", once "API rate limit exceeded for installation") came within
+  1–2 minutes of each run. Engineering would have needed 7+ more hours. After switching to a paced upload from the owner's
+  machine, the full file check found 8 files missing in Studio and Sales, which CI had reported as finished.
+- **Cause, throttling (CONFIRMED from run logs; the "it tightens" part is INFERRED):** Windows and Linux jobs upload in
+  parallel on the same token, 40 files per `gh release upload` as fast as possible (>80/min), and keep going after the
+  first 403 (attempt 2, the other job). Each run collected several refusals, and the per-run allowance kept shrinking.
+- **Cause, 8 broken files (CONFIRMED):** uploads cut off by the 403 leave assets in state `starter`. Production's
+  `release_all._list_assets` still counts every name as present (the ISS-049 fix is only on PR #64), so the finish runs
+  said Studio and Sales were complete.
+- **Fix (this release):** `~/prism-test-logs/prod-2-0-1/paced_upload.py` — one file per request, 1 s apart, on the owner's
+  gh login; waits on 403/5xx, retries network errors, deletes `starter` leftovers and re-sends. 1,031 files sent with no
+  403. File check PASS on all 6 channels, Latest = v2.0.1-engineering (Studio + Sales manifests carried), outside check
+  PASS at 23:25 UTC (04:55 IST, 6 Dec; Latest set 23:22 UTC).
+- **Still to do:** merge PR #64 (ISS-049) before the next production release; make the CI upload one file at a time with a
+  pause, one platform at a time, and stop on the first 403 instead of retrying into it.
+- **Rule:** a "finished" upload is proven only by the state-aware file check, never by the CI run's own success.
+
 ### ISS-051 — Production 2.0.1 signing failed on every platform; nothing was signed (2026-12-05) — script FIXED, signing NOT done
 - **Seen:** the owner ran `artifacts/sign-prod-2.0.1.sh` (pasting the u1 key) and got `signed and uploaded: (none)  failed:
   ['windows-x64', 'linux-x64', 'macos-arm64-app']` for studio; the script stopped there (`set -e`), so sales and engineering
