@@ -55,10 +55,30 @@ class TheTable(unittest.TestCase):
         self.c._on_cell_clicked(_row_of(self.c, self.none), CK._C_STATUS)
         self.assertEqual(self.asked, [[self.none]])
 
+    def test_the_mouse_over_it_shows_a_hand_like_any_button(self):
+        # 5-Dec-2026: "it's not clickable" -- it was, but nothing said so.
+        t = self.c._table
+        t._hover(_row_of(self.c, self.none), CK._C_STATUS)
+        self.assertEqual(t.viewport().cursor().shape(), Qt.PointingHandCursor)
+        t._hover(_row_of(self.c, self.good), CK._C_STATUS)              # "Verified" is a finding, not a button
+        self.assertNotEqual(t.viewport().cursor().shape(), Qt.PointingHandCursor)
+
     def test_only_the_button_asks(self):
         self.c._on_cell_clicked(_row_of(self.c, self.none), CK._C_LEAD)          # another column of that row
         self.c._on_cell_clicked(_row_of(self.c, self.good), CK._C_STATUS)        # a verified address
         self.assertEqual(self.asked, [])
+
+
+class AnUnverifiedAddress(unittest.TestCase):
+    # 5-Dec-2026: "it shows unverified -- that shouldn't be shown". The address is shown; no tag; the filter keeps it.
+    def test_shows_no_tag_in_the_table_or_the_list(self):
+        c = CK.LeadsCockpit()
+        guess = _dos("Vaibhav", "v@x.com", "")
+        c.set_dossiers([guess])
+        self.assertEqual(CK.status_of(guess), "Unverified")                   # what the filter reads is unchanged
+        self.assertEqual(c._table.item(_row_of(c, guess), CK._C_STATUS).text(), "")
+        self.assertNotIn("Unverified", [p.text() for p in c._grid.rows()[0].pills])
+        self.assertNotIn(CK.FIND_EMAIL, [b.text() for b in c._grid.rows()[0].buttons])
 
 
 class TheListRow(unittest.TestCase):

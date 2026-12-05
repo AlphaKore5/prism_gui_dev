@@ -64,9 +64,27 @@ class TheCaseFile(unittest.TestCase):
         self.assertEqual((d.verdict, d.status), ("hot", "ok"))
         self.assertEqual((by["Fit"].verdict, by["Need"].verdict, by["Timing"].verdict), ("pass", "pass", "pass"))
         self.assertEqual(by["Need"].source, "S1")
-        self.assertIn("91%", by["Need"].evidence)
-        self.assertIn("mid-market", d.summary)
+        # 5-Dec-2026: every line gives its reason in plain words -- the headline behind it, quoted -- and no
+        # provider's name or bare percentage ("Exa: 91% yes" was all a customer saw).
+        self.assertIn("“Acme Works opens a new plant in Pune”", by["Need"].evidence)
+        self.assertIn("Acme Works opens a new plant", by["Timing"].evidence)
+        self.assertIn("As Head of Digital Transformation", by["Authority"].evidence)
+        for x in d.dimensions:
+            self.assertTrue(x.evidence, x.name)
+            self.assertNotIn("Exa", x.evidence)
+            self.assertNotIn("%", x.evidence)
+        self.assertTrue(d.summary.startswith("Mid-sized company · a clear fit for what you sell"), d.summary)
         self.assertEqual(d.opener, "")                       # Groq writes the e-mail, when one is drafted
+
+    def test_an_unknown_line_says_why(self):
+        d = D.to_dossier(lead(), NEWS, {"need": yes(0.55)})
+        by = {x.name: x for x in d.dimensions}
+        self.assertEqual(by["Need"].evidence, "The news found doesn't say either way.")
+        bare = D.to_dossier(lead(title=""), [], {})
+        bby = {x.name: x for x in bare.dimensions}
+        self.assertEqual(bby["Timing"].evidence, "No recent news found about Acme Works.")
+        self.assertEqual(bby["Authority"].evidence, "No job title to judge from.")
+        self.assertEqual(bare.summary, "No recent news found about Acme Works.")
 
     def test_an_unsure_answer_is_unknown_never_a_pass(self):
         d = D.to_dossier(lead(), NEWS, {"need": yes(0.55), "timing": yes(0.4)})

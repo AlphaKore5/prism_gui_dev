@@ -2597,7 +2597,6 @@
   "Look the companies up": "कंपनियाँ खोजें",
   "Look up the mobile number for {n} people — up to {c}.": "{n} लोगों के मोबाइल नंबर खोजें — अधिकतम {c}।",
   "Look up the phone number each selected person's company publishes on its own website or a business directory. It is the company's number, not a direct dial, and Prism has not called it.": "हर चुने गए व्यक्ति की कंपनी का फ़ोन नंबर उसकी अपनी वेबसाइट या बिज़नेस डायरेक्टरी पर खोजें। यह कंपनी का नंबर है, सीधा डायल नंबर नहीं, और Prism ने इस पर कॉल नहीं किया है।",
-  "Look up the phone number for {n} companies — up to {c}.": "{n} कंपनियों के फ़ोन नंबर खोजें — अधिकतम {c}।",
   "Look up the published phone number of {n} companies with your Exa key? It is the company's number, not a direct dial, and Prism has not called it.": "आपकी Exa key से {n} कंपनियों के प्रकाशित फ़ोन नंबर खोजें? यह कंपनी का नंबर है, सीधा डायल नंबर नहीं, और Prism ने इस पर कॉल नहीं किया है।",
   "Look up website, size and HQ…": "वेबसाइट, आकार और मुख्यालय खोजें…",
   "Look up where an order is, from its number": "नंबर से देखें कि ऑर्डर कहाँ है",
@@ -6435,7 +6434,6 @@
   "Prism AI is writing your BOQ from the figures. Only the numbers are sent.": "Prism AI आंकड़ों से आपका BOQ लिख रहा है। सिर्फ़ नंबर भेजे जाते हैं।",
   "Prism AI read the drawing and wrote the BOQ.{cost}": "Prism AI ने ड्रॉइंग पढ़ी और BOQ लिख दिया।{cost}",
   "Prism AI was used.": "Prism AI का इस्तेमाल हुआ।",
-  "Prism asks for the number each company publishes on its own website or a business directory. A credit is used only for a number found. It is the company's number, published — not a direct dial, and not called or checked.": "Prism हर कंपनी का वह नंबर माँगता है जो वह अपनी वेबसाइट या बिज़नेस डायरेक्टरी पर छापती है। क्रेडिट सिर्फ़ तब इस्तेमाल होता है जब नंबर मिल जाए। यह कंपनी का प्रकाशित नंबर है — सीधा डायल नंबर नहीं, और इस पर कॉल या जाँच नहीं होती।",
   "Prism can measure the ducts straight off the PDF. You set the scale, map the line colours, then extract.": "Prism PDF से सीधे डक्ट नाप सकता है। आप स्केल सेट करते हैं, लाइन के रंग मैप करते हैं, फिर निकालते हैं।",
   "Prism can read .txt, .md, .csv, .docx and .pdf files here. For anything else, paste the text.": "Prism यहाँ .txt, .md, .csv, .docx और .pdf फ़ाइलें पढ़ सकता है। बाकी के लिए टेक्स्ट पेस्ट करें।",
   "Prism can read the labels and symbols on it. It asks before anything is sent to AI.": "Prism इस पर लिखे लेबल और चिह्न पढ़ सकता है। AI को कुछ भेजने से पहले यह पूछता है।",
@@ -6462,9 +6460,7 @@
   "Prism could not verify an AI answer against the measurements of this file, so it is not shown and no change is proposed. Sizes, hole counts and part names can still be asked directly.": "Prism इस फ़ाइल के माप से AI के जवाब की पुष्टि नहीं कर सका, इसलिए वह दिखाया नहीं गया है और कोई बदलाव नहीं सुझाया गया है। आकार, छेदों की गिनती और पार्ट के नाम अब भी सीधे पूछे जा सकते हैं।",
   "Could not be verified: this answer did not pass Prism's checks against the measurements of this file. Check every figure before using it. No change is proposed.": "पुष्टि नहीं हो सकी: यह जवाब इस फ़ाइल के माप से Prism की जाँच में पास नहीं हुआ। इस्तेमाल करने से पहले हर आँकड़ा जाँच लें। कोई बदलाव नहीं सुझाया गया है।",
   "This search uses up to {c}.": "यह सर्च {c} तक इस्तेमाल करेगी।",
-  "This search uses no credits.": "इस सर्च में कोई क्रेडिट नहीं लगेगा।",
   "Up to {c}": "{c} तक",
-  "Uses no credits": "कोई क्रेडिट नहीं लगेगा",
   "Find this person's e-mail": "इस व्यक्ति का ईमेल खोजें"
  },
  "count": 6470

@@ -134,6 +134,31 @@ class ExaFirstOnThePool(unittest.TestCase):
         self.assertEqual(self.server.ops("mobile-batch-start"), [])
         self.assertEqual(self.server.ops("mobile-find"), [])
 
+    def test_the_same_person_twice_is_asked_and_charged_once(self):
+        # 5-Dec-2026: "Yogendra Kumar" and "Yogendra Kumar PMP" at CNH were two rows of one list, and the same mobile
+        # was bought twice. One is asked; both get the number.
+        self.server.exa = {"Yogendra": MOBILE}
+        one = lead(name="Yogendra Kumar", company="CNH", domain="cnh.com")
+        two = lead(name="Yogendra Kumar PMP", company="CNH Industrial Pvt Ltd", domain="cnh.com")
+        two.company = "CNH"
+        out = self.find([one, two])
+        self.assertEqual(sum(len(b["people"]) for b in self.server.ops("mobile-batch-start")), 1)
+        self.assertEqual((one.phone, two.phone), (MOBILE, MOBILE))
+        self.assertEqual((out["found"], out["given"]), (1, 2))
+        self.assertEqual(M.same_person_key(lead(name="Dr. Arvind A R", company="Ashok Leyland Ltd")),
+                         M.same_person_key(lead(name="Arvind A R", company="Ashok Leyland")))
+
+    def test_the_follow_on_to_find_phones_says_so_to_the_server(self):
+        self.server.exa = {"Asha": MOBILE}
+        ravi = lead(name="Ravi Shah", domain="beta.com", company="Beta")
+        with mock.patch.object(X.time, "sleep", lambda s: None):
+            M.find([lead(), ravi], {}, follow_on=True)
+        self.assertTrue(all(b.get("follow_on") is True for b in self.server.ops("mobile-batch-start")))
+        self.assertTrue(all(b.get("follow_on") is True for b in self.server.ops("mobile-batch-read")))
+        self.assertTrue(all(b.get("follow_on") is True for b in self.server.ops("mobile-find")))
+        self.find([lead(name="Ana Ruiz", domain="g.com", company="G")])       # an ordinary lookup sends no flag
+        self.assertNotIn("follow_on", self.server.ops("mobile-batch-start")[-1])
+
     def test_an_older_server_is_never_asked_the_exa_route(self):
         G.forget()
         self.server.exa_ready = False

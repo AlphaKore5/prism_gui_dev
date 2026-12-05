@@ -188,7 +188,7 @@ class TheScreenOnThePool(_Workbench):
         wb._set_source("apollo")
         with mock.patch.object(G, "ready", lambda op: op != "people"):
             self.assertEqual(wb._exa_backup_cost(wb._filters.spec(), []), 0)
-            self.assertEqual(wb._pool_search_meta(wb._filters.spec(), []), "Uses no credits")
+            self.assertEqual(wb._pool_search_meta(wb._filters.spec(), []), "Free search")
 
     def test_more_than_the_balance_is_said(self):
         wb = self.bench(balance=10)

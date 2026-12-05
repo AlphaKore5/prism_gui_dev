@@ -669,6 +669,17 @@ class TheScreenOnThePool(_PooledScreen):
         for word in ("Exa", "Apollo", "Groq", "free", "not charged", "searches"):
             self.assertNotIn(word, text)
 
+    def test_a_free_search_asks_nothing_and_just_runs(self):
+        # The owner, 5-Dec-2026: "don't charge on searching" -- with the search priced at 0 in the console there is
+        # nothing to ask: no box, the search runs.
+        wb = self._bench()
+        asked_before = len(self.asked_box)
+        with mock.patch.object(wb, "_searches", return_value=(12, 0)), \
+                mock.patch.object(G, "rate", lambda op, default=0: 0 if op == "people_search" else default):
+            self.assertTrue(wb._confirm_pool_search(wb._filters.spec(), [], ""))
+            self.assertEqual(wb._pool_search_meta(wb._filters.spec(), []), "Free search")
+        self.assertEqual(len(self.asked_box), asked_before)
+
     def test_a_search_dearer_than_the_balance_is_flagged(self):
         wb = self._bench(balance=20)
         with mock.patch.object(wb, "_searches", return_value=(12, 0)):
@@ -686,7 +697,7 @@ class TheScreenOnThePool(_PooledScreen):
         with mock.patch.object(wb, "_searches", return_value=(10, 2)):       # the top-up searches count too
             self.assertEqual(wb._pool_search_meta(wb._filters.spec(), []), "Up to 36 credits")
         with mock.patch.object(wb, "_searches", return_value=(0, 0)):
-            self.assertEqual(wb._pool_search_meta(wb._filters.spec(), []), "Uses no credits")
+            self.assertEqual(wb._pool_search_meta(wb._filters.spec(), []), "Free search")
 
     def test_a_runs_spend_ends_its_line_and_an_empty_pool_says_why_it_stopped(self):
         wb = self._bench()

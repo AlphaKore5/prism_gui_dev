@@ -546,8 +546,15 @@ def apollo_reveal(details: list) -> list:
     return [m if isinstance(m, dict) else {} for m in matches] if isinstance(matches, list) else []
 
 
+def _follow(follow_on: bool) -> dict:
+    """{"follow_on": True} on a mobile lookup Find phones makes after it found only an office line: the server
+    prices it as the free follow-on while the licence has those left (5-Dec-2026). Sent only when set, so a
+    request is unchanged otherwise."""
+    return {"follow_on": True} if follow_on else {}
+
+
 def find_mobile(first_name: str, last_name: str, domain: str, company: str = "", title: str = "",
-                why: list | None = None) -> dict | None:
+                why: list | None = None, follow_on: bool = False) -> dict | None:
     """One person's own mobile number, asked of three sources in turn by the server
     (/v1/leads/mobile-find): {"phone": "+91...", "kind": "mobile", "provider": "ai_ark"}, with
     "phone" "" when none of them had one — or None when the lookup could not be made. One
@@ -555,7 +562,8 @@ def find_mobile(first_name: str, last_name: str, domain: str, company: str = "",
     landline cost nothing). `why`, when a list, gets the server's own sentence for a failure."""
     try:
         out = _call("mobile-find", first_name=str(first_name or "")[:60], last_name=str(last_name or "")[:60],
-                    domain=str(domain or "")[:120], company=str(company or "")[:120], title=str(title or "")[:120])
+                    domain=str(domain or "")[:120], company=str(company or "")[:120], title=str(title or "")[:120],
+                    **_follow(follow_on))
     except GatewayError as e:
         if why is not None:
             why.append(e.message)
@@ -564,7 +572,7 @@ def find_mobile(first_name: str, last_name: str, domain: str, company: str = "",
     return res if isinstance(res, dict) and "phone" in res else None
 
 
-def mobile_batch_start(people: list, why: list | None = None) -> dict | None:
+def mobile_batch_start(people: list, why: list | None = None, follow_on: bool = False) -> dict | None:
     """Send up to ten people to Exa for their own mobiles (/v1/leads/mobile-batch-start):
     {"run_id", "refs"} — the people taken, the batch cut to what the balance and the month
     cover; run_id "" when the server already knew all of them — or None when it could not
@@ -576,7 +584,8 @@ def mobile_batch_start(people: list, why: list | None = None) -> dict | None:
             why.append(stopped)
         return None
     try:
-        out = _raw_call("/v1/leads/mobile-batch-start", _auth_body(people=list(people or [])[:10]))
+        out = _raw_call("/v1/leads/mobile-batch-start", _auth_body(people=list(people or [])[:10],
+                                                                   **_follow(follow_on)))
     except GatewayError as e:
         if isinstance(e, OutOfCredits):
             _note_exhausted(e)
@@ -588,7 +597,8 @@ def mobile_batch_start(people: list, why: list | None = None) -> dict | None:
     return {"run_id": str(out.get("run_id") or ""), "refs": [str(r) for r in out["refs"]]}
 
 
-def mobile_batch_read(run_id: str, people: list, idem: str, why: list | None = None) -> dict | None:
+def mobile_batch_read(run_id: str, people: list, idem: str, why: list | None = None,
+                      follow_on: bool = False) -> dict | None:
     """One read of a batch mobile_batch_start() began: {"state": "pending" | "done",
     "results": [{ref, phone, kind, provider}]}, or None when the read failed. Every read of one
     batch carries the same `idem` and people, so a number is charged once."""
@@ -600,7 +610,8 @@ def mobile_batch_read(run_id: str, people: list, idem: str, why: list | None = N
         return None
     try:
         out = _raw_call("/v1/leads/mobile-batch-read",
-                        _auth_body(idem_key=idem, run_id=str(run_id or ""), people=list(people or [])[:10]))
+                        _auth_body(idem_key=idem, run_id=str(run_id or ""), people=list(people or [])[:10],
+                                   **_follow(follow_on)))
     except GatewayError as e:
         if isinstance(e, OutOfCredits):
             _note_exhausted(e)

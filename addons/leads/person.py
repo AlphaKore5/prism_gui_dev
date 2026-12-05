@@ -732,9 +732,9 @@ class PersonPanel(QWidget):
         email_row.addWidget(self._icon("mail"))
         email_row.addWidget(_label(_text(lead.email) or i18n.t("No e-mail yet"),
                                    "pVal" if lead.email else "pMuted", select=True), 1)
-        if tone[3] != "no_email":
-            # No address yet: no warning tag — "Find their e-mail…" just below is the way on
-            # (the owner, 5-Dec-2026: clients read "No email" as something wrong).
+        if tone[3] not in ("no_email", "guessed"):
+            # No address yet, or one nobody has ruled on: no warning tag -- "Find their e-mail…" just below is the way
+            # on (the owner, 5-Dec-2026: clients read "No email" and "Unverified" as something wrong).
             email_row.addWidget(_pill(tone[0], tone[1], tone[2]), 0, Qt.AlignVCenter)
         col.addLayout(email_row)
         if lead.email:
@@ -803,6 +803,11 @@ class PersonPanel(QWidget):
                         who=phones.provider_label(mobile)),
                     "pMuted")
                 col.addWidget(self.mobile_source)
+        elif mobiles.checked_on(lead):
+            # Every source was asked and none had one: said, not offered again (5-Dec-2026).
+            self.mobile_checked = _label(i18n.t("No mobile found · checked {when}").format(
+                when=evidence.when(mobiles.checked_on(lead)) or i18n.t("recently")), "pMuted")
+            col.addWidget(self.mobile_checked)
         elif mobiles.needs_mobile(lead):
             self.find_mobile = _link(i18n.t("Get mobile number…"),
                                      lambda: self.enrichRequested.emit(self.view.row, ["mobile"]))
@@ -838,6 +843,10 @@ class PersonPanel(QWidget):
         elif job and job.get("still_at") == "yes":
             col.addWidget(_label(i18n.t("Still at {company} · checked {when}").format(
                 company=_text(lead.company), when=checked), "pMuted"))
+        elif job and _moved.checked_recently(lead):
+            # Asked, and the answer was not sure enough to call: said, not offered (and charged) again this month.
+            col.addWidget(_label(i18n.t("Couldn't confirm where they work now · checked {when}").format(
+                when=checked), "pMuted"))
         elif _moved.can_check(lead):
             self.check_moved = _link(i18n.t("Check if they've moved…"),
                                      lambda: self.enrichRequested.emit(self.view.row, ["moved"]))

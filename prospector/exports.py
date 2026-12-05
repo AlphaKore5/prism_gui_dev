@@ -198,6 +198,11 @@ def leads_xlsx(leads, path: str) -> str:
     for l in leads:
         ind = (l.industry or "Leads").strip() or "Leads"
         by_ind.setdefault(ind, defaultdict(list))[(l.company or "").strip()].append(l)
+    if not by_ind:
+        # No leads still makes a workbook with its headings: a workbook with no tab cannot be saved, and the sheet
+        # rewritten after "Find e-mails" on a session holding none failed with "At least one sheet must be visible"
+        # (5-Dec-2026).
+        by_ind["Leads"] = defaultdict(list)
 
     wb = openpyxl.Workbook()
     wb.remove(wb.active)

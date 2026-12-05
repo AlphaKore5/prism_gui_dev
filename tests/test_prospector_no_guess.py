@@ -500,6 +500,18 @@ class TheSheetSaysWhereEachAddressCameFrom(unittest.TestCase):
         self.assertEqual(rows["Cy Ng"][at("Profile link")], "https://exa.ai/library/person/x2")
 
 
+    def test_no_leads_still_saves_a_sheet_with_its_headings(self):
+        # 5-Dec-2026: the sheet rewritten after "Find e-mails" on a session holding no leads failed with "At least one
+        # sheet must be visible" -- a workbook with no tab cannot be saved.
+        import openpyxl
+        path = os.path.join(self.dir, "Prism leads.xlsx")
+        with mock.patch.object(X, "build_email_checks", return_value={}):
+            X.leads_xlsx([], path)
+        book = openpyxl.load_workbook(path)
+        self.assertEqual(book.sheetnames, ["Leads"])
+        self.assertIn("E-mail", [c.value for c in book.active[1]])
+
+
 class LinkedInIsLinkedInOnly(unittest.TestCase):
 
     def test_an_exa_page_is_moved_off_linkedin_and_keeps_who_they_are(self):

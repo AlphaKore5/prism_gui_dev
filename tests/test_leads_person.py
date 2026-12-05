@@ -93,6 +93,15 @@ class ASavedContact(unittest.TestCase):
         self.rec = _Recorder(self.p)
         self.p.show_person(self.view)
 
+    def test_a_mobile_every_source_had_nothing_for_is_said_not_offered(self):
+        # 5-Dec-2026: "now it again suggests the client to get a mobile number -- I want to avoid this".
+        from prospector import mobiles
+        mobiles.mark_checked(self.lead)
+        self.p.show_person(self.view)
+        texts = _texts(self.p._left)
+        self.assertTrue(any(t.startswith("No mobile found · checked") for t in texts), texts)
+        self.assertNotIn("Get mobile number…", texts)
+
     def test_the_header_is_who_they_are(self):
         self.assertEqual(self.p.name.text(), "Asha Rao")
         self.assertEqual(self.p.role.text(), "Owner at Rao Precision Works · Pune, India")
@@ -152,7 +161,7 @@ class ASavedContact(unittest.TestCase):
     def test_contact_information_and_record_details(self):
         texts = _texts(self.p._left)
         self.assertIn("asha@raoprecision.example", texts)
-        self.assertIn("Unverified", texts)                      # never verified
+        self.assertNotIn("Unverified", texts)                   # never verified: no tag shown (the owner, 5-Dec-2026)
         self.assertIn(PP._PHONE_NOTE, texts)                    # no phone: says why
         self.assertEqual(self.p.stage.currentData(), "Interested")
         self.assertIn("Expo leads", texts)
