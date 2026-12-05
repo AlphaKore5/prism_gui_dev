@@ -88,10 +88,12 @@ if __name__ == "__main__":
             pass
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import update_manifest as UM  # noqa: E402
 import licensing.keys as K  # noqa: E402
 import flavour as FL  # noqa: E402
+import verify_release_files as VRF  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BATCH_SIZE = 40
@@ -174,11 +176,12 @@ def _list_assets(repo: str, release_id: int) -> set[str]:
     `gh release view --json assets` for this: it silently returns an
     incomplete list once a release has hundreds of assets, which is
     exactly how 863 missing linux-x64 files went unnoticed the first
-    time this shipped."""
+    time this shipped. Only finished uploads count: an interrupted one stays
+    listed by name (state "starter") and cannot be downloaded."""
     out = subprocess.run(
         ["gh", "api", "--paginate",
          f"repos/{repo}/releases/{release_id}/assets?per_page=100",
-         "-q", ".[].name"],
+         "-q", '.[] | select(.state=="uploaded") | .name'],
         check=True, capture_output=True, text=True).stdout
     return {line for line in out.splitlines() if line}
 
@@ -664,6 +667,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.stage == "sign":
         print(f"signed and uploaded: {done or '(none)'}  failed: {failed or '(none)'}")
         return 1 if failed else 0
+    # The gate: what is published must match the SIGNED manifest, file by file
+    # (name, size, fully uploaded), before anything is carried or made latest.
+    # The upload step above only knows what it was handed; this reads the
+    # manifest. A platform that fails here is a failed platform.
+    base_tag = flavour_tags(args.tag, args.flavour)[1]
+    for platform_tag in list(done):
+        channel = FL.update_channel(platform_tag, args.flavour)
+        try:
+            problems = VRF.verify_channel(
+                args.repo, args.tag, base_tag, channel, keys_for(kid),
+                required=args.flavour != "complete")
+        except RuntimeError as e:
+            problems = [f"{channel}: {e}"]
+        if problems:
+            print(f"✗ {platform_tag}: published files do not match the signed "
+                  f"manifest ({len(problems)} problems):", file=sys.stderr)
+            for line in problems:
+                print("    " + line, file=sys.stderr)
+            done.remove(platform_tag)
+            failed.append(platform_tag)
+
     if done and not failed and args.carry_from:
         carry_signed_manifests(
             args.repo, args.tag, args.carry_from, work,
