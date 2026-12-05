@@ -3876,10 +3876,24 @@ class LeadsWorkbench(QWidget):
             return
         self._start_export(folder, announce=True)
 
-    def _start_export(self, folder: str, announce: bool):
+    def _start_export(self, folder: str, announce: bool, people=None, leads_name: str = ""):
         """Write the two xlsx (live MX check per row → worker thread) plus the
         drafts CSV. `announce=False` is the automatic save after a run — quiet,
-        opens the folder once; `announce=True` is the button — confirms loudly."""
+        opens the folder once; `announce=True` is the button — confirms loudly.
+        `people` + `leads_name`: the leads sheet alone, of just these people, in its own file (the people a lookup
+        ran on that the open session does not hold -- _save_after_lookup). Every export goes through here, so a
+        test that replaces this method keeps every one of them off the network."""
+        if people is not None:
+            self._announce_export = announce
+            self._set_running(True)
+            self._status.setText(i18n.t("Verifying e-mails and writing the sheets…"))
+            self._export_worker = LeadsExportWorker(list(people), [], folder, leads_name=leads_name, hot_name=None)
+            self._export_worker.progress.connect(self._status.setText)
+            self._export_worker.done.connect(self._on_exported)
+            self._export_worker.failed.connect(self._on_failed)
+            self._job_started()
+            self._export_worker.start()
+            return
         if not self._res or not (self._res.dossiers
                                  or getattr(self._res, "all_leads", None)):
             return
@@ -3937,15 +3951,7 @@ class LeadsWorkbench(QWidget):
         if not leads:
             return
         name = "Prism leads looked up {}.xlsx".format(datetime.datetime.now().strftime("%d-%b %H%M%S"))
-        self._announce_export = False
-        self._set_running(True)
-        self._status.setText(i18n.t("Verifying e-mails and writing the sheets…"))
-        self._export_worker = LeadsExportWorker(leads, [], self._autosave_dir(), leads_name=name, hot_name=None)
-        self._export_worker.progress.connect(self._status.setText)
-        self._export_worker.done.connect(self._on_exported)
-        self._export_worker.failed.connect(self._on_failed)
-        self._job_started()
-        self._export_worker.start()
+        self._start_export(self._autosave_dir(), announce=False, people=leads, leads_name=name)
 
     def _on_exported(self, paths):
         if self._job_done():

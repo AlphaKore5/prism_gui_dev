@@ -3101,7 +3101,9 @@ class RemoveTakesThemOffTheList(_Workbench):
             def start(self):
                 pass
         self._WB.LeadsExportWorker = _Export
-        wb._start_export = lambda folder, announce: sessions.append(announce)
+        real = wb._start_export
+        wb._start_export = lambda folder, announce, people=None, leads_name="": (
+            sessions.append(announce) if people is None else real(folder, announce, people, leads_name))
         try:
             wb._acted = [res.dossiers[0].lead]                       # someone of the open session
             wb._save_after_lookup()
@@ -3915,6 +3917,8 @@ class FindEmailsOnTheRowsYouPick(_Workbench):
         lead = Lead(name="Asha Rao", title="Owner", company="Rao Works")
         wb._run_import(_contacts_result(self._tmp, [lead]))
         wb._confirm_emails = lambda n: True
+        # 5-Dec-2026: a lookup now saves the people it looked up (_save_after_lookup); no MX lookups, no files here.
+        wb._start_export = lambda *a, **k: None
         self._patched_worker()
         cockpit = wb._cockpit.leads
         cockpit._table.item(0, 0).setCheckState(Qt.Checked)
