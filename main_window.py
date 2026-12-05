@@ -334,15 +334,21 @@ class DashboardCentral(QWidget):
         self.update()
 
 
+#: The no-update reasons worth a "failed" outcome report. The rest are normal
+#: answers, and the console counts every "failed" as a failed update.
+REPORTED_NONE_REASONS = ("unreachable", "already_failed")
+
+
 def update_reason_text(code: str, detail: str) -> str:
     """One sentence per updater.NONE_REASONS code: why Download found nothing
-    it could install."""
+    it could install. Technical detail (host errors) goes in the dialog's
+    details, never in this sentence."""
     if code == "unreachable":
-        return i18n.t("Prism couldn't reach the update server ({why}). Check the "
-                      "internet connection and press Download again.").format(why=detail)
+        return i18n.t("Prism couldn't reach the update server. Check the "
+                      "internet connection and press Download again.")
     if code == "up_to_date":
-        return i18n.t("This copy of Prism is already up to date (the newest "
-                      "release is {version}).").format(version=detail)
+        return i18n.t("You already have the newest version of Prism ({version}). "
+                      "The update notice will go away on its own.").format(version=detail)
     if code == "already_failed":
         return i18n.t("Prism {version} failed to start on this computer before "
                       "and was undone, so it is not offered again. Install it "
@@ -351,8 +357,8 @@ def update_reason_text(code: str, detail: str) -> str:
         return i18n.t("Prism {version} was withdrawn by AlphaKore. Wait for the "
                       "next release.").format(version=detail)
     if code == "not_newer_than_seen":
-        return i18n.t("This computer has already run a version at least as new "
-                      "as {version}.").format(version=detail)
+        return i18n.t("This computer already has Prism {version} or newer. The "
+                      "update notice will go away on its own.").format(version=detail)
     if code == "not_in_rollout":
         return i18n.t("Prism {version} is not offered to this computer yet. "
                       "Try again later.").format(version=detail)
@@ -561,12 +567,15 @@ class MainWindow(QMainWindow):
             return
         try:
             updater.apply_ready()
-        except Exception:                           # noqa: BLE001
+        except Exception as e:                      # noqa: BLE001
             # It failed its re-check (changed, withdrawn, overtaken): forget
-            # it and use the download page, as the manual path always has.
+            # it and say so, with the download page one click away.
             self._ready_update = None
             self.refresh_licence_ui()
-            self._open_download_fallback()
+            self._show_update_problem(i18n.t(
+                "The update that was waiting can no longer be installed: it "
+                "changed or was withdrawn. Press Download to get the latest "
+                "one."), str(e))
             return
         QApplication.instance().quit()
 
@@ -738,6 +747,7 @@ class MainWindow(QMainWindow):
         # they have to be told rather than waiting for the ten-minute timer to
         # notice the licence has gone.
         self.settings_panel.licence_changed.connect(self.refresh_licence_ui)
+        self.settings_panel.download_requested.connect(self._open_download)
         self.settings_panel.wallpaper_changed.connect(self.set_wallpaper)
         self.history_panel.open_run.connect(self._open_run_record)
         # Deleting runs changes what Home's activity list and its counters
@@ -1168,16 +1178,22 @@ class MainWindow(QMainWindow):
             # machine already has. Say which, here in the app, and report it:
             # this used to open a browser with no word of why (ISS-045).
             self._download_progress.close()
-            version = detail if code != "unreachable" else ""
-            updater.note_outcome("failed", version or updater.target() or "unknown",
-                                 reason=code or "none")
-            updater.report_async()
-            self._show_update_problem(update_reason_text(code, detail))
+            if code in REPORTED_NONE_REASONS:
+                version = detail if code != "unreachable" else ""
+                updater.note_outcome("failed", version or updater.target() or "unknown",
+                                     reason=code)
+                updater.report_async()
+            self._show_update_problem(update_reason_text(code, detail),
+                                      detail if code == "unreachable" else "")
 
         def broke(message: str):
             self._download_progress.close()
-            self._show_update_problem(i18n.t(
-                "The update could not be downloaded: {why}").format(why=message))
+            if updater.reason_code(Exception(message)) in ("disk_full", "updater_too_old"):
+                text = message           # already says what to do
+            else:
+                text = i18n.t("The update stopped part-way. Press Download "
+                              "again — it carries on from where it stopped.")
+            self._show_update_problem(text, message)
 
         worker = UpdateWorker()
         worker.progress.connect(moved)
@@ -1188,13 +1204,16 @@ class MainWindow(QMainWindow):
         self._download_progress.show()
         worker.start()
 
-    def _show_update_problem(self, text: str):
+    def _show_update_problem(self, text: str, detail: str = ""):
         """Why the in-app update did not happen, with the download page one
-        click away -- never opened without that click."""
+        click away -- never opened without that click. `detail` (host errors,
+        file names) goes behind "Show Details", not in the sentence."""
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Information)
         box.setWindowTitle(i18n.t("Update"))
         box.setText(text)
+        if detail:
+            box.setDetailedText(detail)
         page = box.addButton(i18n.t("Open download page"), QMessageBox.ActionRole)
         box.addButton(QMessageBox.Close)
         box.exec()

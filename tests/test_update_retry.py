@@ -168,6 +168,83 @@ class Retry(Harness):
         self.assertEqual(sorted(os.listdir(root)),
                          ["1.9.0-studio", "2.0.0", "2.0.0.VERSION", "notes"])
 
+    def test_pre_releases_and_the_profile_folder_are_cleaned_too(self):
+        root = updater.stage_root(self.install_dir)
+        home = updater.updates_root()
+        self.assertNotEqual(root, home)
+        for where, name in ((root, "2.0.0rc1"), (home, "1.9.0"), (home, "1.9.0-sales")):
+            os.makedirs(os.path.join(where, name))
+        fetch = self.serve(self.everything())
+        check = updater.check_for_update(running="1.0.0", fetch=fetch)
+        updater.stage_update(check, self.install_dir, fetch=fetch)
+        self.assertNotIn("2.0.0rc1", os.listdir(root))
+        self.assertEqual(os.listdir(home), ["1.9.0-sales"])
+
+    def test_the_update_waiting_for_a_restart_is_not_cleaned(self):
+        waiting = os.path.join(updater.updates_root(), "1.9.0")
+        os.makedirs(waiting)
+        updater._save({**updater._load(), "ready": {"version": "1.9.0", "stage_dir": waiting}})
+        fetch = self.serve(self.everything())
+        check = updater.check_for_update(running="1.0.0", fetch=fetch)
+        updater.stage_update(check, self.install_dir, fetch=fetch)
+        self.assertTrue(os.path.isdir(waiting))
+
+    # ── a kept stage holds only what the manifest lists (Harsh's review, finding 1)
+    def _fail_at_f3(self):
+        table = self.everything()
+        table[self.url("f3")] = ConnectionResetError("reset")
+        fetch = self.serve(table)
+        check = updater.check_for_update(running="1.0.0", fetch=fetch)
+        with self.assertRaises(updater.UpdateError):
+            updater.stage_update(check, self.install_dir, fetch=fetch)
+        return check, os.path.join(updater.stage_root(self.install_dir), "2.0.0")
+
+    def test_a_republished_version_that_dropped_a_file_does_not_stage_the_old_file(self):
+        self._fail_at_f3()
+        files = [f for f in self.files if f["path"] != "f1"]
+        token = self._sign({"version": "2.0.0", "files": files})
+        table = self.everything()
+        table[updater._manifest_url(DEV)] = token.encode()
+        fetch = self.serve(table)
+        check = updater.check_for_update(running="1.0.0", fetch=fetch)
+        staged = updater.stage_update(check, self.install_dir, fetch=fetch)
+        updater._verify_tree(staged.stage_dir, check.manifest["files"])
+        self.assertFalse(os.path.exists(os.path.join(staged.stage_dir, "f1")))
+
+    def test_a_file_dropped_into_a_kept_stage_is_not_installed(self):
+        check, stage_dir = self._fail_at_f3()
+        os.makedirs(os.path.join(stage_dir, "sub"))
+        for rel in ("planted.dll", os.path.join("sub", "x.dll")):
+            with open(os.path.join(stage_dir, rel), "w") as f:
+                f.write("not from the manifest")
+        staged = updater.stage_update(check, self.install_dir,
+                                      fetch=self.serve(self.everything()))
+        self.assertFalse(os.path.exists(os.path.join(staged.stage_dir, "planted.dll")))
+        self.assertFalse(os.path.exists(os.path.join(staged.stage_dir, "sub")))
+
+    def test_verify_tree_refuses_a_file_the_manifest_does_not_list(self):
+        fetch = self.serve(self.everything())
+        check = updater.check_for_update(running="1.0.0", fetch=fetch)
+        staged = updater.stage_update(check, self.install_dir, fetch=fetch)
+        with open(os.path.join(staged.stage_dir, "planted.dll"), "w") as f:
+            f.write("added after staging")
+        with self.assertRaises(updater.UpdateError):
+            updater._verify_tree(staged.stage_dir, check.manifest["files"])
+
+    def test_restart_now_asks_each_host_once(self):
+        def down(url, *, timeout):
+            self.calls.append(url)
+            raise ConnectionResetError("reset")
+        self.calls = []
+        self.assertIsNone(updater.check_for_update(running="1.0.0", fetch=down,
+                                                   retries=False))
+        self.assertEqual(len(self.calls), 2)          # dev repo, mirror: once each
+        with mock.patch.object(updater, "check_for_update") as checked, \
+                mock.patch.object(updater, "ready_update", return_value=None):
+            with self.assertRaises(updater.UpdateError):
+                updater.apply_ready()
+        checked.assert_called_once_with(retries=False)
+
 
 class NoUpdateReasons(Harness):
     def setUp(self):
@@ -207,6 +284,14 @@ class NoUpdateReasons(Harness):
         self.assertIsNone(self.check())
         self.assertEqual(updater.no_update_reason(), ("not_newer_than_seen", "2.0.0"))
 
+    def test_the_reason_belongs_to_the_thread_that_checked(self):
+        import threading
+        self.check(running="2.0.0")
+        other = threading.Thread(target=lambda: self.check(revoked=["2.0.0"]))
+        other.start()
+        other.join()
+        self.assertEqual(updater.no_update_reason(), ("up_to_date", "2.0.0"))
+
     def test_a_found_update_clears_the_last_reason(self):
         self.check(running="2.0.0")
         self.assertIsNotNone(self.check())
@@ -219,8 +304,8 @@ class NoUpdateReasons(Harness):
         self.assertEqual(len(set(texts.values())), len(updater.NONE_REASONS))
         fallback = update_reason_text("", "")
         self.assertNotIn(fallback, texts.values())
-        self.assertIn("org/x: HTTP 404",
-                      update_reason_text("unreachable", "org/x: HTTP 404"))
+        self.assertNotIn("org/x", update_reason_text("unreachable", "org/x: HTTP 404"),
+                         "host errors belong in the details, not the sentence")
 
 
 class DownloadButton(Harness):
@@ -243,7 +328,7 @@ class DownloadButton(Harness):
         shown = []
         window = types.SimpleNamespace(
             _workers=[], _ready_update=None,
-            _show_update_problem=shown.append,
+            _show_update_problem=lambda *a: shown.append(a),
             _open_download_fallback=mock.Mock())
         with mock.patch.object(main_window.paths, "is_frozen", return_value=True), \
                 mock.patch.object(main_window, "LoadingDialog"), \
@@ -258,19 +343,80 @@ class DownloadButton(Harness):
     def test_none_shows_the_reason_and_queues_an_outcome(self):
         shown = self.run_download(lambda w: w._none("unreachable", f"{DEV}: HTTP 404"))
         self.assertEqual(len(shown), 1)
-        self.assertIn(f"{DEV}: HTTP 404", shown[0])
+        text, detail = shown[0]
+        self.assertNotIn(DEV, text)
+        self.assertEqual(detail, f"{DEV}: HTTP 404")
         last = updater._load()["outbox"][-1]
         self.assertEqual((last["result"], last["reason"]), ("failed", "unreachable"))
+
+    def test_harmless_answers_are_not_reported_as_failed_updates(self):
+        for code in ("up_to_date", "not_newer_than_seen", "not_in_rollout", "revoked"):
+            with self.subTest(code=code):
+                shown = self.run_download(lambda w, c=code: w._none(c, "2.0.0"))
+                self.assertEqual(len(shown), 1)
+                self.assertFalse(updater._load().get("outbox"))
 
     def test_none_with_a_version_reports_that_version(self):
         self.run_download(lambda w: w._none("already_failed", "2.0.0"))
         last = updater._load()["outbox"][-1]
         self.assertEqual((last["to_version"], last["reason"]), ("2.0.0", "already_failed"))
 
-    def test_failure_shows_the_message(self):
-        shown = self.run_download(lambda w: w._failed("f2: could not be downloaded (x)"))
-        self.assertIn("f2: could not be downloaded (x)", shown[0])
+    def test_failure_shows_a_plain_sentence_with_the_error_in_details(self):
+        error = f"_internal/x.dll: could not be downloaded ({DEV}: reset)."
+        shown = self.run_download(lambda w: w._failed(error))
+        text, detail = shown[0]
+        self.assertNotIn("_internal", text)
+        self.assertIn("carries on", text)
+        self.assertEqual(detail, error)
 
+    def test_a_full_disk_says_so_in_the_sentence(self):
+        error = "not enough disk space to prepare the update: it needs about 900 MB"
+        shown = self.run_download(lambda w: w._failed(error))
+        self.assertEqual(shown[0][0], error)
+
+
+class RestartNowAndSettings(Harness):
+    def test_restart_now_failing_its_recheck_explains_and_opens_no_browser(self):
+        import main_window
+        shown = []
+        window = types.SimpleNamespace(
+            _active_run=None, _ready_update=object(),
+            refresh_licence_ui=mock.Mock(),
+            _show_update_problem=lambda *a: shown.append(a),
+            _open_download_fallback=mock.Mock())
+        with mock.patch.object(updater, "apply_ready",
+                               side_effect=updater.UpdateError("stage is no longer current")), \
+                mock.patch.object(main_window.QDesktopServices, "openUrl") as opened:
+            main_window.MainWindow._apply_ready_update(window)
+        self.assertFalse(opened.called)
+        window._open_download_fallback.assert_not_called()
+        self.assertIsNone(window._ready_update)
+        self.assertEqual(shown[0][1], "stage is no longer current")
+
+    def test_settings_download_goes_through_the_in_app_update(self):
+        """Settings' Download opened the browser directly, never the in-app
+        update (Harsh's review, finding 2). Clicked on the real panel."""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QPushButton
+        app = QApplication.instance() or QApplication([])
+        from widgets import settings_panel as SP
+        panel = SP.SettingsPanel({})
+        self.addCleanup(panel.deleteLater)
+        asked = []
+        panel.download_requested.connect(lambda: asked.append(True))
+        card = panel._action_card("Update available", "Prism 9.9.9 is available.",
+                                  download=True)
+        self.addCleanup(card.deleteLater)
+        button = [b for b in card.findChildren(QPushButton) if b.text() == "Download"]
+        self.assertEqual(len(button), 1)
+        with mock.patch.object(SP.QDesktopServices, "openUrl") as opened:
+            button[0].click()
+        self.assertEqual(asked, [True])
+        self.assertFalse(opened.called, "Settings must not open the browser itself")
+        with open(os.path.join(ROOT, "main_window.py"), encoding="utf-8") as f:
+            self.assertIn("settings_panel.download_requested.connect(self._open_download)",
+                          f.read())
+        del app
 
 class DevBuildHasNoMirror(unittest.TestCase):
     def test_patched_dev_updater_lists_only_the_dev_repo(self):

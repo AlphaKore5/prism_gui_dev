@@ -170,6 +170,15 @@ something you did not run.
   (older versions' stage folders of the same flavour are removed). Dev builds bake `UPDATE_FALLBACK_REPOS = ()`.
   `check_for_update` records why it found nothing (`updater.NONE_REASONS`); the Download button shows that reason, or the
   download error, in the app with an "Open download page" button, and queues `note_outcome("failed", reason=<code>)`.
+- **Review (Harsh, PR #66, 2026-12-05) found, now fixed in the same PR:** (1) a kept stage could install files the signed
+  manifest does not list: `_verify_tree` checked only listed files and the swap moves the whole folder. Now
+  `stage_update` deletes anything unlisted and `_verify_tree` refuses extras (also guards a waiting stage). (2) Settings'
+  Download button opened the browser directly and never tried the in-app update; it now goes through
+  `MainWindow._open_download`. **Which Download the tester pressed is UNKNOWN**: Settings' button alone would also
+  explain the production page. (3) "Restart now" re-check is one try per host (`retries=False`) so it cannot freeze the
+  window for ~30 s. (4) "Restart now" no longer opens the browser silently. (5) Only `unreachable` / `already_failed` are
+  reported as failed; the console counts every failed. (6-8) Plain sentences, host errors behind "Show Details".
+  (9) The no-update reason is per thread. (10) Stage cleanup covers pre-release names and the profile folder.
 - **Tests:** `tests/test_update_retry.py`; `test_update_hosts`, `test_update_flavours` and `test_e2e_update` changed where
   they asserted one try per host or "no stage folder left after a failure" (the folder now stays, never marked ready).
 - **Not proven:** no Windows machine has run it yet; dev 2.0.0 and 2.0.1 clients keep the old behaviour until they install

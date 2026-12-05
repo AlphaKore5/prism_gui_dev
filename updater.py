@@ -48,6 +48,7 @@ import os
 import platform
 import sys
 import sysconfig
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -460,10 +461,10 @@ def _final_answer(exc: BaseException) -> bool:
     return isinstance(status, int) and 400 <= status < 500 and status not in (408, 429)
 
 
-def _tries():
+def _tries(retries: bool = True):
     """Yield once per try of one host, sleeping RETRY_DELAYS between tries."""
     yield
-    for wait in RETRY_DELAYS:
+    for wait in (RETRY_DELAYS if retries else ()):
         time.sleep(wait)
         yield
 
@@ -619,23 +620,26 @@ def _device_fingerprint() -> str:
 #: report's reason; main_window turns each into its own sentence.
 NONE_REASONS = ("unreachable", "up_to_date", "already_failed", "revoked",
                 "not_newer_than_seen", "not_in_rollout")
-_last_none: tuple[str, str] = ("", "")
+# Per thread: the quiet background check and the Download button run on
+# different threads, and each must read its OWN check's reason.
+_last_none = threading.local()
 
 
 def _set_none(code: str, detail: str) -> None:
-    global _last_none
-    _last_none = (code, detail)
+    _last_none.value = (code, detail)
 
 
 def no_update_reason() -> tuple[str, str]:
-    """(code, detail) for the last check that found nothing to offer: detail is
-    the version the manifest offered, or for "unreachable" each host's error."""
-    return _last_none
+    """(code, detail) for this thread's last check that found nothing to offer:
+    detail is the version the manifest offered, or for "unreachable" each
+    host's error."""
+    return getattr(_last_none, "value", ("", ""))
 
 
 def check_for_update(*, running: str | None = None,
                      fetch: Callable[..., Any] | None = None,
-                     honour_rollout: bool = False) -> UpdateCheck | None:
+                     honour_rollout: bool = False,
+                     retries: bool = True) -> UpdateCheck | None:
     """Fetch and verify the manifest; return it if it describes a version
     newer than what's running AND newer than anything this machine has ever
     accepted. Cheap and safe to call at every launch or on a timer — this
@@ -650,6 +654,9 @@ def check_for_update(*, running: str | None = None,
     `honour_rollout` is for AUTOMATIC offers: a release published at 5% is
     then offered only to the devices inside that 5%. A customer who presses
     Download has asked for the update, so the manual path leaves it False.
+
+    `retries=False` asks each host once: for callers on the UI thread
+    (apply_ready), where three tries per host would freeze the window.
     """
     running = app_meta.VERSION if running is None else running
     failed = str(_load().get("failed_version") or "")
@@ -689,7 +696,7 @@ def check_for_update(*, running: str | None = None,
     _set_none("", "")
     for repo in _repos():
         raw = None
-        for _ in _tries():
+        for _ in _tries(retries):
             try:
                 raw = _get(_manifest_url(repo), timeout=MANIFEST_TIMEOUT,
                            fetch=fetch, max_bytes=MANIFEST_MAX_BYTES)
@@ -759,10 +766,47 @@ def _files_to_fetch(manifest: dict[str, Any], install_dir: str) -> list[dict[str
            if not _local_file_matches(install_dir, entry)]
 
 
+def _tree_paths(root: str) -> list[str]:
+    """Every file and symlink under `root`, as manifest-style "/" paths.
+    Symlinked folders are listed, never followed."""
+    out = []
+    for here, dirs, names in os.walk(root):
+        for name in names + [d for d in dirs if os.path.islink(os.path.join(here, d))]:
+            rel = os.path.relpath(os.path.join(here, name), root)
+            out.append(rel.replace(os.sep, "/"))
+    return out
+
+
+def _prune_extras(stage_dir: str, files: list[dict[str, Any]]) -> None:
+    """Delete what a kept stage holds that this manifest does not list (a
+    file of an earlier publish of the same version, or one put there by
+    anything else), then the folders left empty."""
+    import shutil
+    wanted = {e["path"] for e in files}
+    for rel in _tree_paths(stage_dir):
+        if rel not in wanted:
+            full = os.path.join(stage_dir, *rel.split("/"))
+            if os.path.isdir(full) and not os.path.islink(full):
+                shutil.rmtree(full, ignore_errors=True)
+            else:
+                os.remove(full)
+    for here, dirs, names in os.walk(stage_dir, topdown=False):
+        if here != stage_dir and not os.listdir(here):
+            os.rmdir(here)
+
+
 def _verify_tree(stage_dir: str, files: list[dict[str, Any]]) -> None:
     """Every file in the manifest is present in `stage_dir` with the exact
     size and sha256 it declares. Raises UpdateError otherwise. Used when a
-    stage is built AND again before a stage that has been waiting is applied."""
+    stage is built AND again before a stage that has been waiting is applied.
+
+    Anything in `stage_dir` the manifest does not list fails it too: the swap
+    moves the WHOLE folder into the install, so an extra file would be
+    installed unchecked (a kept stage from an earlier try, ISS-045 review)."""
+    extra = sorted(set(_tree_paths(stage_dir)) - {e["path"] for e in files})
+    if extra:
+        raise UpdateError(f"{extra[0]}: staged file not in the manifest "
+                          "(failed final verification).")
     for entry in files:
         full = os.path.join(stage_dir, entry["path"])
         if "symlink" in entry:
@@ -862,23 +906,29 @@ def _drop_other_stages(stage_dir: str) -> None:
     update waiting for a restart is left alone; other flavours' are not ours."""
     import re
     import shutil
-    root, mine = os.path.split(stage_dir)
-    pattern = re.compile(r"\d+(\.\d+)+" + re.escape(flavour.file_suffix()))
-    waiting = os.path.basename(str((_load().get("ready") or {}).get("stage_dir") or ""))
-    try:
-        names = os.listdir(root)
-    except OSError:
-        return
-    for name in names:
-        if (name in (mine, waiting) or not pattern.fullmatch(name)
-                or not os.path.isdir(os.path.join(root, name))):
+    # A version never holds "-" ("2.0.1", "2.0.1rc1"), so the complete Prism's
+    # pattern cannot take a flavour's "2.0.1-sales".
+    pattern = re.compile(r"\d+(\.\d+)+[0-9A-Za-z.]*" + re.escape(flavour.file_suffix()))
+    keep = {os.path.normcase(os.path.abspath(p)) for p in
+            (stage_dir, str((_load().get("ready") or {}).get("stage_dir") or "")) if p}
+    # Both places a stage can be built: beside the install, and the profile
+    # folder used when the install folder cannot be written.
+    for root in dict.fromkeys((os.path.dirname(stage_dir), updates_root())):
+        try:
+            names = os.listdir(root)
+        except OSError:
             continue
-        shutil.rmtree(os.path.join(root, name), ignore_errors=True)
-        for suffix in (".VERSION", ".token"):
-            try:
-                os.remove(os.path.join(root, name + suffix))
-            except OSError:
-                pass
+        for name in names:
+            full = os.path.join(root, name)
+            if (os.path.normcase(os.path.abspath(full)) in keep
+                    or not pattern.fullmatch(name) or not os.path.isdir(full)):
+                continue
+            shutil.rmtree(full, ignore_errors=True)
+            for suffix in (".VERSION", ".token"):
+                try:
+                    os.remove(full + suffix)
+                except OSError:
+                    pass
 
 
 def stage_update(check: UpdateCheck, install_dir: str, *,
@@ -985,6 +1035,7 @@ def stage_update(check: UpdateCheck, install_dir: str, *,
         # catches a corrupted local copy that happened to match on size
         # alone, or a manifest/build mismatch, before this is ever handed to
         # apply_update.py as "safe to swap in".
+        _prune_extras(stage_dir, files)
         _verify_tree(stage_dir, files)
     except Exception as e:
         # Not removed: verified files stay for the next try (see above). The
@@ -1219,7 +1270,8 @@ def apply_ready() -> None:
     (or it failed its re-check); the caller then falls back to the download
     page, as the manual path always has."""
     try:
-        check_for_update()          # learn of any revocation since staging; offline is fine
+        # One try per host: this runs on the UI thread ("Restart now").
+        check_for_update(retries=False)   # learn of any revocation since staging; offline is fine
     except Exception:                                # noqa: BLE001
         pass
     staged = ready_update()
