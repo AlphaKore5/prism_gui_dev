@@ -39,7 +39,11 @@ class HostFailover(Harness):
         for x in (p, q, r):
             x.start()
             self.addCleanup(x.stop)
-        self.install_dir = tempfile.mkdtemp(prefix="prism-install-")
+        # Its own parent: staging happens BESIDE the install, and since a
+        # failed stage keeps its verified files for a resume (ISS-050), a
+        # shared /tmp/.prism-update-staging would hand one test's files to the next.
+        self.install_dir = os.path.join(tempfile.mkdtemp(prefix="prism-hosts-"), "install")
+        os.makedirs(self.install_dir)
 
     def serve(self, table):
         """fetch() answering from {url: bytes | Exception}, recording calls."""
@@ -144,6 +148,8 @@ class HostFailover(Harness):
         updater.stage_update(check, self.install_dir, fetch=fetch)
 
     def test_damaged_everywhere_fails_and_leaves_nothing_staged(self):
+        # Since ISS-050 the stage FOLDER stays so a retry can resume, but no
+        # damaged byte is ever written into it and it is never marked ready.
         content = "new-binary-contents"
         bad = "NEW-BINARY-CONTENTS".encode()
         check, fetch = self._stage({
@@ -151,8 +157,9 @@ class HostFailover(Harness):
             updater._file_url("2.0.0", "Prism", 1, OLD): bad}, content)
         with self.assertRaises(updater.UpdateError):
             updater.stage_update(check, self.install_dir, fetch=fetch)
-        self.assertFalse(os.path.isdir(os.path.join(
-            updater.stage_root(self.install_dir), "2.0.0")))
+        stage = os.path.join(updater.stage_root(self.install_dir), "2.0.0")
+        self.assertFalse(os.path.exists(os.path.join(stage, "Prism")))
+        self.assertFalse(os.path.exists(stage + ".VERSION"))
 
     def test_unreachable_everywhere_is_an_update_error_not_a_raw_exception(self):
         check, fetch = self._stage({}, "new-binary-contents")

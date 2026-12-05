@@ -155,6 +155,51 @@ something you did not run.
 
 ## Issue log (newest first)
 
+### ISS-051 — Production 2.0.1 signing failed on every platform; nothing was signed (2026-12-05) — script FIXED, signing NOT done
+- **Seen:** the owner ran `artifacts/sign-prod-2.0.1.sh` (pasting the u1 key) and got `signed and uploaded: (none)  failed:
+  ['windows-x64', 'linux-x64', 'macos-arm64-app']` for studio; the script stopped there (`set -e`), so sales and engineering
+  were not tried. The releases still hold only the unsigned Windows and Linux manifests.
+- **Cause, macOS (CONFIRMED, my mistake):** production 2.0.1 has no Mac build, and the script I wrote did not pass
+  `--only windows-x64 --only linux-x64`, so macOS could only fail.
+- **Cause, Windows and Linux (LIKELY, not seen):** the error text is only on the owner's terminal. The signer works here on
+  the real downloaded manifest and refuses a key that is not u1 with "this signing key is not the one published as 'u1'".
+  So the pasted text was most likely not the u1 key, or was not plain 64-character hex.
+- **Fix:** the script removes whitespace from the key, prints its length, checks it against production u1 BEFORE signing
+  (stops with nothing signed if wrong), and signs only Windows and Linux.
+- **Rule:** a signing script checks the key first and lists exactly the platforms the release was built for.
+
+### ISS-050 — Dev 2.0.0 on Windows: Download update failed silently and opened the production 1.7.0 page (2026-12-05) — FIXED in code (branch fix/update-retry-and-reason), not in a build
+- **Numbering:** first logged as ISS-045 in PR #66 (commit messages say so); ISS-045 to ISS-049 were already taken on PR #64.
+- **Seen:** a Windows dev 2.0.0 user (installed from the .exe) pressed Download for 2.0.1 at about 15:15 IST. The progress
+  closed and the browser opened AlphaKore5/prism_gui's latest release (v1.7.0). No message in the app said why.
+- **Cause (CONFIRMED from code by Harsh's and our reading; the first error itself is UNKNOWN, because it was thrown away):**
+  `_fetch_file` tried each host once. Any error on the dev repo went straight to the next host, which in a dev build was the
+  PRODUCTION mirror `HitarthTrivedi/prism_gui` (`patch_channel` baked `UPDATE_REPO` but not `UPDATE_FALLBACK_REPOS`). The
+  mirror has no dev release, so its 404 became the only error kept. `stage_update` then deleted every file it had already
+  verified, and the Download button opened the download page for both "no update" and "failed" without saying anything.
+  The page went to production because that build predates PR #63 (`patch_download_url`, ISS-046).
+- **Fix:** each host is tried 3 times (waits `RETRY_DELAYS` = 2 s, 5 s; a 4xx other than 408/429 is final), for the manifest
+  and for each file. The error names every host's own cause, dev repo first, and its reason code comes from the dev repo's
+  error. A failed stage keeps its verified files; a retry fetches only what is missing or does not match the signed sha256
+  (older versions' stage folders of the same flavour are removed). Dev builds bake `UPDATE_FALLBACK_REPOS = ()`.
+  `check_for_update` records why it found nothing (`updater.NONE_REASONS`); the Download button shows that reason, or the
+  download error, in the app with an "Open download page" button, and queues `note_outcome("failed", reason=<code>)`.
+- **Review (Harsh, PR #66, 2026-12-05) found, now fixed in the same PR:** (1) a kept stage could install files the signed
+  manifest does not list: `_verify_tree` checked only listed files and the swap moves the whole folder. Now
+  `stage_update` deletes anything unlisted and `_verify_tree` refuses extras (also guards a waiting stage). (2) Settings'
+  Download button opened the browser directly and never tried the in-app update; it now goes through
+  `MainWindow._open_download`. **Which Download the tester pressed is UNKNOWN**: Settings' button alone would also
+  explain the production page. (3) "Restart now" re-check is one try per host (`retries=False`) so it cannot freeze the
+  window for ~30 s. (4) "Restart now" no longer opens the browser silently. (5) Only `unreachable` / `already_failed` are
+  reported as failed; the console counts every failed. (6-8) Plain sentences, host errors behind "Show Details".
+  (9) The no-update reason is per thread. (10) Stage cleanup covers pre-release names and the profile folder.
+- **Tests:** `tests/test_update_retry.py`; `test_update_hosts`, `test_update_flavours` and `test_e2e_update` changed where
+  they asserted one try per host or "no stage folder left after a failure" (the folder now stays, never marked ready).
+- **Not proven:** no Windows machine has run it yet; dev 2.0.0 and 2.0.1 clients keep the old behaviour until they install
+  a build with this fix (2.0.2).
+- **Rule:** an updater error must keep the primary host's own cause; a dev build must never ask a production host for
+  anything; the app never opens a browser in place of saying what went wrong.
+
 ### ISS-044 — Two STEP tests wrote to the owner's real files: ~/.prism/step_ai_log.jsonl and ~/Desktop/Prism Step (2026-12-04) — FIXED (AlphaKore5/prism_gui_dev#60)
 - **Seen:** while checking STEP's AI log, all 58 entries in the real `~/.prism/step_ai_log.jsonl` were for a file named
   `a.step`, written on exactly the two days the suite ran (30 Nov, 3 Dec); `step_ai_usage.json` counted it against the
