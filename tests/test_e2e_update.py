@@ -186,7 +186,7 @@ class WhenHostsMisbehave(E2E):
 
     def assert_no_debris_but_a_resumable_stage(self, app):
         """A failed stage keeps its verified files so Download again resumes
-        (ISS-045). It must never look ready, and nothing else may be left."""
+        (ISS-050). It must never look ready, and nothing else may be left."""
         self.assertEqual([n for n in app.leftovers() if "staging" not in n], [])
         staging = os.path.join(os.path.dirname(app.install), ".prism-update-staging")
         if os.path.isdir(staging):

@@ -40,7 +40,7 @@ class HostFailover(Harness):
             x.start()
             self.addCleanup(x.stop)
         # Its own parent: staging happens BESIDE the install, and since a
-        # failed stage keeps its verified files for a resume (ISS-045), a
+        # failed stage keeps its verified files for a resume (ISS-050), a
         # shared /tmp/.prism-update-staging would hand one test's files to the next.
         self.install_dir = os.path.join(tempfile.mkdtemp(prefix="prism-hosts-"), "install")
         os.makedirs(self.install_dir)
@@ -148,7 +148,7 @@ class HostFailover(Harness):
         updater.stage_update(check, self.install_dir, fetch=fetch)
 
     def test_damaged_everywhere_fails_and_leaves_nothing_staged(self):
-        # Since ISS-045 the stage FOLDER stays so a retry can resume, but no
+        # Since ISS-050 the stage FOLDER stays so a retry can resume, but no
         # damaged byte is ever written into it and it is never marked ready.
         content = "new-binary-contents"
         bad = "NEW-BINARY-CONTENTS".encode()

@@ -159,7 +159,7 @@ FILE_TIMEOUT = 60
 # Seconds to wait before the 2nd and 3rd try of the SAME host. Before this, one
 # connection reset on one file sent the whole update to the next host and, when
 # that was a mirror without the release, failed it with the mirror's 404 (a
-# Windows dev 2.0.0 customer, 2026-12-05; ISS-045). A 4xx other than 408/429
+# Windows dev 2.0.0 customer, 2026-12-05; ISS-050). A 4xx other than 408/429
 # is an answer, not a hiccup, and is not retried.
 RETRY_DELAYS: tuple[float, ...] = (2, 5)
 
@@ -802,7 +802,7 @@ def _verify_tree(stage_dir: str, files: list[dict[str, Any]]) -> None:
 
     Anything in `stage_dir` the manifest does not list fails it too: the swap
     moves the WHOLE folder into the install, so an extra file would be
-    installed unchecked (a kept stage from an earlier try, ISS-045 review)."""
+    installed unchecked (a kept stage from an earlier try, ISS-050 review)."""
     extra = sorted(set(_tree_paths(stage_dir)) - {e["path"] for e in files})
     if extra:
         raise UpdateError(f"{extra[0]}: staged file not in the manifest "
@@ -953,7 +953,7 @@ def stage_update(check: UpdateCheck, install_dir: str, *,
                              check.version + flavour.file_suffix())
     # A folder left by an earlier, failed try of the SAME version is kept: each
     # file in it that already matches the signed size and sha256 is used as is,
-    # so pressing Download again resumes instead of starting over (ISS-045).
+    # so pressing Download again resumes instead of starting over (ISS-050).
     # Anything that does not match is fetched or copied again below. Folders
     # of OTHER versions of this flavour are of no further use: removed.
     _drop_other_stages(stage_dir)

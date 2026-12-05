@@ -301,7 +301,7 @@ class SettingsPanel(QDialog):
     rename_requested = Signal()      # set the display name on a solo copy
     tour_requested = Signal()
     licence_changed = Signal()       # seat released, or a version check landed
-    download_requested = Signal()    # Download: the main window's in-app update (ISS-045)
+    download_requested = Signal()    # Download: the main window's in-app update (ISS-050)
     wallpaper_changed = Signal(str)  # emitted when custom background changes
     # "Check for updates" finished its round trip. Emitted FROM the licensing
     # worker thread (licensing.refresh's on_done); Qt queues it back to this

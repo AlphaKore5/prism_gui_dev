@@ -263,7 +263,7 @@ def patch_channel(channel_src: str, updater_src: str, repo: str) -> tuple[str, s
                  "update from the production repository.")
     # A dev build has NO fallback host: the production mirror never holds a dev
     # release, so falling back to it only replaced the dev repo's real error
-    # with the mirror's 404 (ISS-045).
+    # with the mirror's 404 (ISS-050).
     fallback_old = 'UPDATE_FALLBACK_REPOS: tuple[str, ...] = ("HitarthTrivedi/prism_gui",)'
     if fallback_old not in updater_src:
         sys.exit("packaging: updater.py no longer contains the "

@@ -155,7 +155,7 @@ something you did not run.
 
 ## Issue log (newest first)
 
-### ISS-046 — Production 2.0.1 signing failed on every platform; nothing was signed (2026-12-05) — script FIXED, signing NOT done
+### ISS-051 — Production 2.0.1 signing failed on every platform; nothing was signed (2026-12-05) — script FIXED, signing NOT done
 - **Seen:** the owner ran `artifacts/sign-prod-2.0.1.sh` (pasting the u1 key) and got `signed and uploaded: (none)  failed:
   ['windows-x64', 'linux-x64', 'macos-arm64-app']` for studio; the script stopped there (`set -e`), so sales and engineering
   were not tried. The releases still hold only the unsigned Windows and Linux manifests.
@@ -168,7 +168,8 @@ something you did not run.
   (stops with nothing signed if wrong), and signs only Windows and Linux.
 - **Rule:** a signing script checks the key first and lists exactly the platforms the release was built for.
 
-### ISS-045 — Dev 2.0.0 on Windows: Download update failed silently and opened the production 1.7.0 page (2026-12-05) — FIXED in code (branch fix/update-retry-and-reason), not in a build
+### ISS-050 — Dev 2.0.0 on Windows: Download update failed silently and opened the production 1.7.0 page (2026-12-05) — FIXED in code (branch fix/update-retry-and-reason), not in a build
+- **Numbering:** first logged as ISS-045 in PR #66 (commit messages say so); ISS-045 to ISS-049 were already taken on PR #64.
 - **Seen:** a Windows dev 2.0.0 user (installed from the .exe) pressed Download for 2.0.1 at about 15:15 IST. The progress
   closed and the browser opened AlphaKore5/prism_gui's latest release (v1.7.0). No message in the app said why.
 - **Cause (CONFIRMED from code by Harsh's and our reading; the first error itself is UNKNOWN, because it was thrown away):**
@@ -176,7 +177,7 @@ something you did not run.
   PRODUCTION mirror `HitarthTrivedi/prism_gui` (`patch_channel` baked `UPDATE_REPO` but not `UPDATE_FALLBACK_REPOS`). The
   mirror has no dev release, so its 404 became the only error kept. `stage_update` then deleted every file it had already
   verified, and the Download button opened the download page for both "no update" and "failed" without saying anything.
-  The page went to production because that build predates PR #63 (`patch_download_url`).
+  The page went to production because that build predates PR #63 (`patch_download_url`, ISS-046).
 - **Fix:** each host is tried 3 times (waits `RETRY_DELAYS` = 2 s, 5 s; a 4xx other than 408/429 is final), for the manifest
   and for each file. The error names every host's own cause, dev repo first, and its reason code comes from the dev repo's
   error. A failed stage keeps its verified files; a retry fetches only what is missing or does not match the signed sha256

@@ -1176,7 +1176,7 @@ class MainWindow(QMainWindow):
             # unsigned string from the licence lease); Phase 1's own signed
             # manifest disagreed, is missing, or is for a version this
             # machine already has. Say which, here in the app, and report it:
-            # this used to open a browser with no word of why (ISS-045).
+            # this used to open a browser with no word of why (ISS-050).
             self._download_progress.close()
             if code in REPORTED_NONE_REASONS:
                 version = detail if code != "unreachable" else ""

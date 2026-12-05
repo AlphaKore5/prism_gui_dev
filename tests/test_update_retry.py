@@ -1,4 +1,4 @@
-"""Retry, resume and an honest reason when the in-app update cannot run (ISS-045).
+"""Retry, resume and an honest reason when the in-app update cannot run (ISS-050).
 
 A Windows dev 2.0.0 customer pressed Download on 2026-12-05: one file's
 connection reset on the dev repo, the updater went straight to the production
