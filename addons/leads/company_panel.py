@@ -130,7 +130,7 @@ def all_fields(view: CompanyView) -> list:
     c, account = view.company, view.account
     rows = [(i18n.t("Company"), c.name), (i18n.t("Website"), c.website),
             (i18n.t("Domain"), c.domain), (i18n.t("Industry"), c.industry),
-            (i18n.t("Employees"), c.headcount), (i18n.t("Annual revenue"), c.revenue),
+            (i18n.t("Employees"), c.headcount), (i18n.t("Annual revenue"), evidence.revenue(c.revenue)),
             (i18n.t("Headquarters"), c.location), (i18n.t("Phone"), c.phone),
             (i18n.t("LinkedIn"), c.linkedin), (i18n.t("Description"), c.description)]
     if account is not None:
@@ -452,6 +452,8 @@ class CompanyPanel(QWidget):
                            ("revenue", "Annual revenue"), ("location", "Headquarters"),
                            ("phone", "Phone")):
             value = PN._text(getattr(c, key, ""))
+            if key == "revenue":
+                value = evidence.revenue(value)
             grid.addWidget(PN._label(i18n.t(label), "pKey", wrap=False), r, 0, Qt.AlignTop)
             grid.addWidget(PN._label(value or i18n.t("Not on record"),
                                      "pVal" if value else "pMuted", select=True), r, 1)
@@ -773,6 +775,8 @@ class CompanyPanel(QWidget):
             value = PN._text(c.website or c.domain if key == "website" else getattr(c, key, ""))
             if not value:
                 missing.append(key)
+            elif key == "revenue":
+                value = evidence.revenue(value)
             grid.addWidget(PN._label(i18n.t(label), "pKey", wrap=False), r, 0, Qt.AlignTop)
             grid.addWidget(PN._label(value or i18n.t("Not on record"),
                                      "pVal" if value else "pMuted", select=True), r, 1)

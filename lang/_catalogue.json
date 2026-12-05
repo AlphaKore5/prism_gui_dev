@@ -9948,7 +9948,7 @@
    "addons/whatsapp/filter_model.py",
    "addons/whatsapp/import_dialog.py"
   ],
-  "Mobile — their own mobile number (Apollo; takes a few minutes; a credit only for a number found)": [
+  "Mobile — their own mobile number (Exa first, then other sources; a credit only for a number found)": [
    "addons/leads/person.py"
   ],
   "Mode": [

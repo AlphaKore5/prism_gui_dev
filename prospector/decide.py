@@ -20,6 +20,7 @@ qualify.py): with no results they stay unknown. A negative signal still fails Ti
 """
 from __future__ import annotations
 
+from .filters import seniority_of
 from .models import COLD, HOT, WARM, Dimension, Dossier, FAIL, OK, PASS, UNKNOWN, WARN
 from .qualify import DIMENSIONS, _MUST_CITE, _derive_score, _negative
 
@@ -135,6 +136,27 @@ _SAYS = {
 }
 
 
+# 5-Dec-2026: all three leads qualified that day had Authority "unknown" -- Exa wasn't sure -- though one was a
+# Managing Director. When the answer is unsure, the title's own level decides it.
+_DECIDES = frozenset({"owner", "founder", "c_suite", "partner", "vp", "head", "director"})
+_JUNIOR = frozenset({"entry", "intern"})
+
+
+def _authority_from_title(title: str) -> Dimension:
+    levels = seniority_of(title)
+    if levels & _DECIDES:
+        return Dimension("Authority", PASS, f"As {title}, a senior role, they likely decide on or strongly "
+                                            "influence a purchase like this.", "")
+    if "manager" in levels:
+        return Dimension("Authority", WARN, f"As {title}, they likely influence a purchase like this but may "
+                                            "not sign it off.", "")
+    if levels & _JUNIOR:
+        return Dimension("Authority", FAIL, f"As {title}, they are unlikely to decide on a purchase like "
+                                            "this.", "")
+    return Dimension("Authority", UNKNOWN, f"Can't tell from the title “{title}” whether they decide on a "
+                                           "purchase like this.", "")
+
+
 def to_dossier(lead, signals: list, answers: dict) -> Dossier:
     """The case file from Exa's answers. `answers` is the search's `decisions.answers`.
 
@@ -188,8 +210,7 @@ def to_dossier(lead, signals: list, answers: dict) -> Dossier:
         dims["Authority"] = Dimension("Authority", FAIL, f"As {title}, they are unlikely to decide on a purchase "
                                                          "like this.", "")
     else:
-        dims["Authority"] = Dimension("Authority", UNKNOWN, f"Can't tell from the title “{title}” whether they "
-                                                            "decide on a purchase like this.", "")
+        dims["Authority"] = _authority_from_title(title)
 
     neg = _negative(signals or [])
     if neg:

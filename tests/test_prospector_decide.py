@@ -106,6 +106,21 @@ class TheCaseFile(unittest.TestCase):
         self.assertEqual((by["Competition"].verdict, by["Timing"].verdict), ("fail", "fail"))
         self.assertNotEqual(d.verdict, "hot")
 
+    def test_an_unsure_authority_is_read_from_the_title(self):
+        # 5-Dec-2026: all three leads qualified that day had Authority unknown, a Managing Director among them.
+        def auth(title, answers=None):
+            d = D.to_dossier(lead(title=title), NEWS, answers if answers is not None else {"authority": yes(0.5)})
+            return next(x for x in d.dimensions if x.name == "Authority")
+        self.assertEqual(auth("Managing Director").verdict, "pass")
+        self.assertEqual(auth("Plant Head").verdict, "pass")
+        self.assertEqual(auth("Purchase Manager").verdict, "warn")
+        self.assertEqual(auth("Graduate Engineer Trainee").verdict, "fail")
+        self.assertEqual(auth("Consultant").verdict, "fail")
+        self.assertEqual(auth("Quality").verdict, "unknown")
+        self.assertIn("“Quality”", auth("Quality").evidence)
+        # A sure answer from the news wins over the title.
+        self.assertEqual(auth("Managing Director", {"authority": yes(0.1)}).verdict, "fail")
+
     def test_a_good_fit_and_one_pass_is_warm(self):
         d = D.to_dossier(lead(), NEWS, {"fit": {"type": "score", "score": 1.6, "confidence": 0.8},
                                         "budget": yes(0.8)})

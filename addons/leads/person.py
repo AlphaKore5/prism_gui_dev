@@ -242,7 +242,7 @@ def all_fields(view: PersonView, side: str = "people") -> list:
         for key, label in names:
             value = _text(getattr(account, key, "") if account is not None else "") \
                 or _text(company.get(key, "")) or own.get(key, "")
-            rows.append((i18n.t(label), value))
+            rows.append((i18n.t(label), evidence.revenue(value) if key == "revenue" else value))
         if account is not None:
             rows.append((i18n.t("Account stage"), account.stage))
             rows.append((i18n.t("Company lists"), ", ".join(account.lists)))
@@ -1253,7 +1253,7 @@ class PersonPanel(QWidget):
                              "lookup; a credit only for a number found)"),
              phones.needs_phone(lead)),
             ("mobile", _mobile_why_not() or i18n.t(
-                "Mobile — their own mobile number (Apollo; takes a few minutes; "
+                "Mobile — their own mobile number (Exa first, then other sources; "
                 "a credit only for a number found)"),
              mobiles.needs_mobile(lead) and not _mobile_why_not()),
             ("company", i18n.t("Company — website, size, revenue and HQ (one Exa search)"),

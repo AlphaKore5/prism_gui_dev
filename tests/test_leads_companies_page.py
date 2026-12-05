@@ -242,6 +242,15 @@ class TheProfilePanel(unittest.TestCase):
         self.panel.field_search.setText("vadodara")
         self.assertEqual([k for k, _v in self.panel.field_rows], ["Headquarters"])
 
+    def test_a_looked_up_revenue_reads_as_money(self):
+        # 5-Dec-2026: a lookup stores the bare dollar figure, and Ather's revenue read as 405123310.
+        from addons.leads import evidence
+        self.company.revenue = "405123310"
+        self._show()
+        self.assertIn(("Annual revenue", "$405.1M"), self.panel.field_rows)
+        self.assertEqual([evidence.revenue(v) for v in ("1000000000", "12500", "999", "", "₹120 Cr", "$5M")],
+                         ["$1B", "$12.5K", "$999", "", "₹120 Cr", "$5M"])
+
     def test_people_here_are_links_that_pick_a_person(self):
         from addons.leads import pool as P
         run = [Lead(name="Asha Rao", title="Owner", company="Acme Tooling")]
