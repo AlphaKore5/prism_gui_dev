@@ -155,6 +155,19 @@ something you did not run.
 
 ## Issue log (newest first)
 
+### ISS-046 — Production 2.0.1 signing failed on every platform; nothing was signed (2026-12-05) — script FIXED, signing NOT done
+- **Seen:** the owner ran `artifacts/sign-prod-2.0.1.sh` (pasting the u1 key) and got `signed and uploaded: (none)  failed:
+  ['windows-x64', 'linux-x64', 'macos-arm64-app']` for studio; the script stopped there (`set -e`), so sales and engineering
+  were not tried. The releases still hold only the unsigned Windows and Linux manifests.
+- **Cause, macOS (CONFIRMED, my mistake):** production 2.0.1 has no Mac build, and the script I wrote did not pass
+  `--only windows-x64 --only linux-x64`, so macOS could only fail.
+- **Cause, Windows and Linux (LIKELY, not seen):** the error text is only on the owner's terminal. The signer works here on
+  the real downloaded manifest and refuses a key that is not u1 with "this signing key is not the one published as 'u1'".
+  So the pasted text was most likely not the u1 key, or was not plain 64-character hex.
+- **Fix:** the script removes whitespace from the key, prints its length, checks it against production u1 BEFORE signing
+  (stops with nothing signed if wrong), and signs only Windows and Linux.
+- **Rule:** a signing script checks the key first and lists exactly the platforms the release was built for.
+
 ### ISS-045 — Dev 2.0.0 on Windows: Download update failed silently and opened the production 1.7.0 page (2026-12-05) — FIXED in code (branch fix/update-retry-and-reason), not in a build
 - **Seen:** a Windows dev 2.0.0 user (installed from the .exe) pressed Download for 2.0.1 at about 15:15 IST. The progress
   closed and the browser opened AlphaKore5/prism_gui's latest release (v1.7.0). No message in the app said why.
