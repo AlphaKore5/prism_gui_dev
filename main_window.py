@@ -1910,7 +1910,9 @@ class MainWindow(QMainWindow):
         cls = self._need_addon("boq", "addons.boq.dialog:BoqDialog")
         if cls is None:
             return
-        dlg = cls(self.cfg, [{"path": p} for p in (paths or [])], self)
+        # They were given to "Drop your drawing here", so they ARE the
+        # drawing: a text-heavy drawing PDF must not be sorted as a sample.
+        dlg = cls(self.cfg, [{"path": p, "as_drawing": True} for p in (paths or [])], self)
         dlg.exec()
         if getattr(dlg, "owns_followup", False):
             return

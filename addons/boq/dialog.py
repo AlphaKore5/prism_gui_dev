@@ -1262,7 +1262,15 @@ class BoqDialog(PrismDialog):
 
         # Files already attached on the home screen come along automatically.
         if attachments:
-            self._absorb([a["path"] for a in attachments])
+            # The BOQ front page's "Drop your drawing here" marks its files
+            # as the drawing; anything else (a hand-off from another screen)
+            # is sorted by content as before.
+            drawing = [a["path"] for a in attachments if a.get("as_drawing")]
+            other = [a["path"] for a in attachments if not a.get("as_drawing")]
+            if other:
+                self._absorb(other)
+            if drawing:
+                self._add_as_drawing(drawing)
         self._sync_reference()
 
     # ── what do you have / what kind of job ─────────────────────────────

@@ -2894,3 +2894,26 @@ class TheDrawingBoxAlwaysMeansTheDrawing(unittest.TestCase):
         with mock.patch.object(self.d, "_add_as_drawing") as add:
             self.d.drawing_card.files_dropped.emit(["/x/a.pdf"])
         add.assert_called_once_with(["/x/a.pdf"])
+
+    def test_a_file_from_the_front_pages_drop_zone_is_the_drawing(self):
+        """The BOQ front page ("Drop your drawing here") opens the dialog with
+        the file already attached; that was still sorted by content, so the
+        owner's 01-33 SIDE PANEL ASSEMBLY PDF (title block reads QTY /
+        DESCRIPTION) became a sample BOQ."""
+        from unittest import mock
+        from addons.boq import dialog as BD
+        rec = self._record("01-33 SIDE PANEL ASSEMBLY-15_2 OF 2.pdf")
+        with mock.patch.object(BD.CB.files, "attach", return_value=rec), \
+             mock.patch.object(BD.BoqDialog, "_measure"):
+            d = BD.BoqDialog({"api_key": "k"}, [{"path": rec["path"], "as_drawing": True}], None)
+        self.assertEqual(d.cad_path, rec["path"])
+        self.assertEqual(d.templates, [])
+
+    def test_a_hand_off_without_the_mark_is_still_sorted_by_content(self):
+        from unittest import mock
+        from addons.boq import dialog as BD
+        rec = self._record("their_boq.pdf")
+        with mock.patch.object(BD.CB.files, "attach", return_value=rec), \
+             mock.patch.object(BD.BoqDialog, "_measure"):
+            d = BD.BoqDialog({"api_key": "k"}, [{"path": rec["path"]}], None)
+        self.assertEqual([a["path"] for a in d.templates], [rec["path"]])
