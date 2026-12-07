@@ -661,9 +661,13 @@ class BoqDialog(PrismDialog):
                    "Describe the job above and Prism lists the items.") if self.mode == "bom" else
             i18n.t("DXF, DWG, PDF or picture. Measured on this computer. Sent to AI only if you say yes."),
             i18n.t("Drawing added"), i18n.t("Choose drawing"),
-            i18n.t("Change drawing"), on_click=self.ask._pick_file,
+            i18n.t("Change drawing"), on_click=self._pick_drawing,
             button_kind="secondary", accept_drops=True)
-        self.drawing_card.files_dropped.connect(self.ask.add_paths)
+        # A file put in THIS box is the drawing, whatever its text looks
+        # like: the engine sorts a text-heavy PDF (title block, notes, a
+        # schedule on the sheet) as a sample BOQ, which greyed out "Make with
+        # drawing" on a drawing the person had put in the drawing box.
+        self.drawing_card.files_dropped.connect(self._add_as_drawing)
         if self.mode == "boq":
             self.drawing_card.layout().setContentsMargins(theme.SPACE_4, theme.SPACE_2, theme.SPACE_4, theme.SPACE_2)
         root.addWidget(self.drawing_card)
@@ -1926,6 +1930,34 @@ class BoqDialog(PrismDialog):
         self._sync_takeoff_block()
         self._refresh_primary()
 
+    def _pick_drawing(self):
+        from widgets import file_pick
+        paths = file_pick.open_files(self.ask, "Choose drawing", self.ask.pick_kind,
+                                     self.ask.pick_filters, self.cfg)
+        if paths:
+            self._add_as_drawing(paths)
+
+    def _add_as_drawing(self, paths: list):
+        """Files given to the drawing box: the person said what they are.
+        A file already attached through the general box (and filed as a
+        sample) is taken back out of the samples first, so the same file is
+        never both."""
+        keys = {os.path.normcase(os.path.abspath(p)) for p in paths if p}
+        if not keys:
+            return
+        def mine(a):
+            return os.path.normcase(os.path.abspath(a.get("path", ""))) in keys
+        self.templates = [a for a in self.templates if not mine(a)]
+        self.images = [a for a in self.images if not mine(a)]
+        self._as_drawing = True
+        try:
+            self.ask.add_paths(list(paths), emit=False)
+            self._absorb(list(paths))
+            if self.templates:
+                self._update_template_hint()
+        finally:
+            self._as_drawing = False
+
     def _absorb_files(self, paths: list):
         """Work out what each file IS. The user should never be asked which
         box a file belongs in — a .dwg is the drawing, a .docx is the sample,
@@ -1939,6 +1971,13 @@ class BoqDialog(PrismDialog):
         if not atts:
             return
         cad, templates, images, notes = self.boq.classify_inputs(atts)
+        if getattr(self, "_as_drawing", False):
+            # From the drawing box: a PDF or a picture there IS the drawing.
+            mine = [a for a in templates + images
+                    if a["path"].lower().endswith(".pdf") or route.is_picture(a["path"])]
+            templates = [a for a in templates if a not in mine]
+            images = [a for a in images if a not in mine]
+            cad = mine + cad
         if self.mode == "boq" and industries.has_takeoff(self.industry_combo.currentText()):
             # HVAC / ELV was chosen: a PDF here IS the drawing for that trade's own tool. The
             # engine files a text-heavy tender PDF as a sample BOQ; the person's choice decides.

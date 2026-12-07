@@ -371,6 +371,32 @@ class StepDialog(PrismDialog):
                              " border: none;")
         opt_v.addWidget(k_note)
 
+        # Which metal (or plastic) the weight is worked out in, beside the
+        # K-factor because a shop sets both per job. Picking one fills its
+        # density; the box can be overwritten for an alloy not in the list.
+        # Nothing picked, the sheet lists the usual ones as before.
+        dens_row = QHBoxLayout()
+        dens_row.addWidget(QLabel(i18n.t("Grade")))
+        self.grade_combo = QComboBox()
+        dens_row.addWidget(self.grade_combo, stretch=1)
+        self.density_edit = QLineEdit()
+        self.density_edit.setPlaceholderText("g/cm³")
+        self.density_edit.setMaximumWidth(80)
+        dens_row.addWidget(self.density_edit)
+        opt_v.addLayout(dens_row)
+        self._fill_grades(self.cfg.get("step_material") or "",
+                          str(self.cfg.get("step_density") or ""))
+        self.grade_combo.currentIndexChanged.connect(lambda _i: self._on_grade())
+        self.mode_combo.currentTextChanged.connect(
+            lambda _t: self._fill_grades("", ""))
+        dens_note = QLabel(i18n.t("The weight on the sheet and in Excel uses this "
+                                  "density (g/cm³). Leave it on \"Not chosen\" to "
+                                  "see the usual materials side by side."))
+        dens_note.setWordWrap(True)
+        dens_note.setStyleSheet(f"color: {theme.NEUTRAL[600]}; font-size: 12px;"
+                                " border: none;")
+        opt_v.addWidget(dens_note)
+
         # Where everything for a model goes. Asked ONCE, the first time
         # Generate is pressed (see _ensure_root), and shown here so the
         # answer is never a mystery and can be changed at any time.
@@ -1859,6 +1885,48 @@ class StepDialog(PrismDialog):
         self.meas_view.setPlainText(
             self.meas_view.toPlainText() + "\n\n" + note)
 
+    _OTHER_GRADE = "__other__"
+
+    def _fill_grades(self, chosen: str, density: str):
+        """The grade list for the current metal/plastic choice, with
+        `chosen` (a name, or _OTHER_GRADE) selected and `density` in the box."""
+        self.grade_combo.blockSignals(True)
+        self.grade_combo.clear()
+        self.grade_combo.addItem(i18n.t("Not chosen"), "")
+        for name, dens in getattr(self.sf, "MATERIALS", {}).get(self._mode(), []):
+            self.grade_combo.addItem(f"{name} — {dens:g}", name)
+        self.grade_combo.addItem(i18n.t("Other (type the density)"), self._OTHER_GRADE)
+        i = self.grade_combo.findData(chosen) if chosen else 0
+        self.grade_combo.setCurrentIndex(max(i, 0))
+        self.grade_combo.blockSignals(False)
+        self.density_edit.setText(density if i > 0 else "")
+        self.density_edit.setEnabled(self.grade_combo.currentIndex() > 0)
+
+    def _on_grade(self):
+        name = self.grade_combo.currentData() or ""
+        dens = dict(getattr(self.sf, "MATERIALS", {}).get(self._mode(), [])).get(name)
+        self.density_edit.setEnabled(bool(name))
+        if not name:
+            self.density_edit.clear()
+        elif dens is not None:
+            self.density_edit.setText(f"{dens:g}")
+        else:
+            self.density_edit.clear()
+            self.density_edit.setFocus()
+
+    def _material(self) -> tuple[str, float]:
+        """(name, density g/cm3) for the engine's material_for; ("", 0.0)
+        is "not chosen". A density that does not parse is 0 and the
+        engine falls back to the named grade's own figure."""
+        name = self.grade_combo.currentData() or ""
+        if not name:
+            return "", 0.0
+        try:
+            dens = float(self.density_edit.text().strip().replace(",", "."))
+        except ValueError:
+            dens = 0.0
+        return ("" if name == self._OTHER_GRADE else name), dens
+
     def _k_factor(self) -> float:
         """0.0 means "use Prism's default" — a blank box, or anything
         that doesn't parse as a plausible K-factor (0 to 1; it is a
@@ -1911,6 +1979,8 @@ class StepDialog(PrismDialog):
             self._session_key = uuid.uuid4().hex[:10]
         self.cfg["step_mode"] = self._mode()
         self.cfg["step_k_factor"] = self.k_edit.text().strip()
+        self.cfg["step_material"] = self.grade_combo.currentData() or ""
+        self.cfg["step_density"] = self.density_edit.text().strip()
         self.cfg["step_ai_draft"] = self.ai_draft_cb.isChecked()
         self.cfg["step_ask_model"] = self._chosen_model()
         try:
@@ -1934,7 +2004,8 @@ class StepDialog(PrismDialog):
         self._set_busy(True, i18n.t(
             "Measuring — the model never leaves this machine…"), 0)
         self._worker = StepMeasureWorker(list(self.paths), self._mode(),
-                                         self._root(), self._k_factor())
+                                         self._root(), self._k_factor(),
+                                         *self._material())
         self._worker.progress.connect(self._on_progress)
         self._worker.done.connect(self._on_measured)
         self._worker.failed.connect(self._on_failed)
@@ -2561,7 +2632,7 @@ class StepDialog(PrismDialog):
         self._set_busy(True, i18n.t("Building a copy and re-measuring it…"), 2)
         self._apply_worker = StepApplyWorker(
             m["path"], plan, report, self._mode(), pend["out_dir"],
-            pend["question"], self._k_factor())
+            pend["question"], self._k_factor(), *self._material())
         self._apply_worker.done.connect(
             lambda result, m=m, popup=popup: self._on_applied(result, m, popup))
         self._apply_worker.failed.connect(

@@ -2140,3 +2140,46 @@ def test_ai_names_on_screen_say_haiku_and_prism_ai():
     labels = [label for _key, label in SD2.MODEL_CHOICES]
     assert labels == ["Haiku 5.5 (fast, in-house)"]                  # no Sonnet since 2026-12-04
     assert "Claude Haiku 5.5" in SD2.MODEL_IDS            # saved settings still match
+
+
+class TheGradeAndDensityPicker(unittest.TestCase):
+    """7 Dec 2026 (customer meeting): pick the metal, and so its density,
+    beside the K-factor; the weight uses it."""
+
+    def setUp(self):
+        self.dlg = _dialog()
+
+    def test_nothing_is_chosen_at_first_and_the_engine_is_called_as_before(self):
+        self.assertEqual(self.dlg._material(), ("", 0.0))
+        self.assertFalse(self.dlg.density_edit.isEnabled())
+        from addons.step import workers as SW
+        self.assertEqual(SW._material_kw("", 0.0), {})
+
+    def test_picking_a_grade_fills_its_density(self):
+        i = self.dlg.grade_combo.findData("SS 304")
+        self.assertGreater(i, 0)
+        self.dlg.grade_combo.setCurrentIndex(i)
+        self.assertEqual(self.dlg.density_edit.text(), "8")
+        self.assertEqual(self.dlg._material(), ("SS 304", 8.0))
+
+    def test_other_takes_the_typed_density(self):
+        self.dlg.grade_combo.setCurrentIndex(
+            self.dlg.grade_combo.findData(self.dlg._OTHER_GRADE))
+        self.dlg.density_edit.setText("2,71")
+        self.assertEqual(self.dlg._material(), ("", 2.71))
+
+    def test_plastic_offers_plastics(self):
+        self.dlg.mode_combo.setCurrentText("plastic")
+        self.assertGreater(self.dlg.grade_combo.findData("ABS"), 0)
+        self.assertEqual(self.dlg.grade_combo.findData("SS 304"), -1)
+
+    def test_the_choice_is_remembered(self):
+        dlg = _dialog({"agents": {}, "step_out_dir": tempfile.mkdtemp(),
+                       "step_material": "brass", "step_density": "8.5"})
+        self.assertEqual(dlg._material(), ("brass", 8.5))
+
+    def test_the_measuring_worker_passes_it_to_the_engine(self):
+        from addons.step import workers as SW
+        w = SW.StepMeasureWorker(["/x/a.step"], "metal", "/tmp", 0.0, "SS 304", 8.0)
+        self.assertEqual(SW._material_kw(w.material, w.density),
+                         {"material": "SS 304", "density": 8.0})
