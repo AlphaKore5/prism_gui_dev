@@ -190,6 +190,9 @@ class TemplatesPage(QWidget):
         self.sync_btn = C.button(i18n.t("Update from Meta"), "secondary", on_click=self._sync)
         self.sync_btn.setToolTip(i18n.t("Ask Meta for the latest decision on every template"))
         head.addWidget(self.sync_btn)
+        self.copy_btn = C.button(i18n.t("Copy from old account"), "secondary", on_click=self._copy_from_old)
+        self.copy_btn.setToolTip(i18n.t("Bring the approved templates you used with another provider"))
+        head.addWidget(self.copy_btn)
         self.library_btn = C.button(i18n.t("Library"), "secondary", "book", on_click=self._library)
         self.library_btn.setToolTip(i18n.t("Ready-made templates by industry"))
         head.addWidget(self.library_btn)
@@ -384,6 +387,13 @@ class TemplatesPage(QWidget):
         dlg = TemplateLibraryDialog(parent=self)
         if dlg.exec() and dlg.chosen:
             self._open_editor(dlg.chosen, "new")
+
+    def _copy_from_old(self):
+        from addons.whatsapp.copy_dialog import CopyTemplatesDialog
+        dlg = CopyTemplatesDialog(parent=self)
+        dlg.exec()
+        if dlg.copied:
+            self._load()
 
     def _write_with_ai(self):
         from addons.whatsapp.template_dialogs import TemplateAIDialog
