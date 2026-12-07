@@ -2178,6 +2178,11 @@ class TheGradeAndDensityPicker(unittest.TestCase):
                        "step_material": "brass", "step_density": "8.5"})
         self.assertEqual(dlg._material(), ("brass", 8.5))
 
+    def test_the_dialog_passes_it_only_when_chosen(self):
+        self.assertEqual(self.dlg._material_kw(), {})
+        self.dlg.grade_combo.setCurrentIndex(self.dlg.grade_combo.findData("copper"))
+        self.assertEqual(self.dlg._material_kw(), {"material": "copper", "density": 8.96})
+
     def test_the_measuring_worker_passes_it_to_the_engine(self):
         from addons.step import workers as SW
         w = SW.StepMeasureWorker(["/x/a.step"], "metal", "/tmp", 0.0, "SS 304", 8.0)

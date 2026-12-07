@@ -1927,6 +1927,14 @@ class StepDialog(PrismDialog):
             dens = 0.0
         return ("" if name == self._OTHER_GRADE else name), dens
 
+    def _material_kw(self) -> dict:
+        """The workers' material arguments, only when a grade is chosen --
+        "Not chosen" calls them exactly as before."""
+        name, dens = self._material()
+        if not (name or dens):
+            return {}
+        return {"material": name, "density": dens}
+
     def _k_factor(self) -> float:
         """0.0 means "use Prism's default" — a blank box, or anything
         that doesn't parse as a plausible K-factor (0 to 1; it is a
@@ -2005,7 +2013,7 @@ class StepDialog(PrismDialog):
             "Measuring — the model never leaves this machine…"), 0)
         self._worker = StepMeasureWorker(list(self.paths), self._mode(),
                                          self._root(), self._k_factor(),
-                                         *self._material())
+                                         **self._material_kw())
         self._worker.progress.connect(self._on_progress)
         self._worker.done.connect(self._on_measured)
         self._worker.failed.connect(self._on_failed)
@@ -2632,7 +2640,7 @@ class StepDialog(PrismDialog):
         self._set_busy(True, i18n.t("Building a copy and re-measuring it…"), 2)
         self._apply_worker = StepApplyWorker(
             m["path"], plan, report, self._mode(), pend["out_dir"],
-            pend["question"], self._k_factor(), *self._material())
+            pend["question"], self._k_factor(), **self._material_kw())
         self._apply_worker.done.connect(
             lambda result, m=m, popup=popup: self._on_applied(result, m, popup))
         self._apply_worker.failed.connect(
