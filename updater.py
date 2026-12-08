@@ -48,6 +48,7 @@ import os
 import platform
 import sys
 import sysconfig
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -155,6 +156,12 @@ MANIFEST_MAX_BYTES = 4 * 1024 * 1024
 # the way an authorize call is; it has a progress indicator. Generous, but
 # still bounded — a hung connection must eventually give up.
 FILE_TIMEOUT = 60
+# Seconds to wait before the 2nd and 3rd try of the SAME host. Before this, one
+# connection reset on one file sent the whole update to the next host and, when
+# that was a mirror without the release, failed it with the mirror's 404 (a
+# Windows dev 2.0.0 customer, 2026-12-05; ISS-050). A 4xx other than 408/429
+# is an answer, not a hiccup, and is not retried.
+RETRY_DELAYS: tuple[float, ...] = (2, 5)
 
 
 # ── the state file (unchanged shape, Phase 1 fields added to _DEFAULT) ──────
@@ -445,6 +452,32 @@ def _get(url: str, *, timeout: int, fetch: Callable[..., Any] | None = None,
     return b"".join(chunks)
 
 
+def _final_answer(exc: BaseException) -> bool:
+    """True for an error that another try of the same host will not change:
+    an HTTP 4xx (other than timeout / rate limit), or our own size cap."""
+    if isinstance(exc, UpdateError):
+        return True
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return isinstance(status, int) and 400 <= status < 500 and status not in (408, 429)
+
+
+def _tries(retries: bool = True):
+    """Yield once per try of one host, sleeping RETRY_DELAYS between tries."""
+    yield
+    for wait in (RETRY_DELAYS if retries else ()):
+        time.sleep(wait)
+        yield
+
+
+def _short(exc: BaseException) -> str:
+    """One line a person can read: HTTP status, or the error's own words."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return f"HTTP {status}"
+    text = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+    return text[:160]
+
+
 def _arch_tag() -> str:
     """x64 / arm64 for the channel name: the architecture of THIS BUILD.
 
@@ -583,9 +616,30 @@ def _device_fingerprint() -> str:
         return ""
 
 
+#: Why the last check_for_update() returned None. Codes, sent as the outcome
+#: report's reason; main_window turns each into its own sentence.
+NONE_REASONS = ("unreachable", "up_to_date", "already_failed", "revoked",
+                "not_newer_than_seen", "not_in_rollout")
+# Per thread: the quiet background check and the Download button run on
+# different threads, and each must read its OWN check's reason.
+_last_none = threading.local()
+
+
+def _set_none(code: str, detail: str) -> None:
+    _last_none.value = (code, detail)
+
+
+def no_update_reason() -> tuple[str, str]:
+    """(code, detail) for this thread's last check that found nothing to offer:
+    detail is the version the manifest offered, or for "unreachable" each
+    host's error."""
+    return getattr(_last_none, "value", ("", ""))
+
+
 def check_for_update(*, running: str | None = None,
                      fetch: Callable[..., Any] | None = None,
-                     honour_rollout: bool = False) -> UpdateCheck | None:
+                     honour_rollout: bool = False,
+                     retries: bool = True) -> UpdateCheck | None:
     """Fetch and verify the manifest; return it if it describes a version
     newer than what's running AND newer than anything this machine has ever
     accepted. Cheap and safe to call at every launch or on a timer — this
@@ -600,12 +654,16 @@ def check_for_update(*, running: str | None = None,
     `honour_rollout` is for AUTOMATIC offers: a release published at 5% is
     then offered only to the devices inside that 5%. A customer who presses
     Download has asked for the update, so the manual path leaves it False.
+
+    `retries=False` asks each host once: for callers on the UI thread
+    (apply_ready), where three tries per host would freeze the window.
     """
     running = app_meta.VERSION if running is None else running
     failed = str(_load().get("failed_version") or "")
     highest = _highest_seen_version()
 
-    def acceptable(version: str, revoked: list | None = None) -> bool:
+    def refusal(version: str, revoked: list | None = None) -> str:
+        """"" when `version` is worth offering, else the NONE_REASONS code."""
         # A build that already failed its first launch on this machine, and
         # was rolled back, is not offered again. Now that a version counts as
         # accepted only once it has STARTED (note_installed), nothing else
@@ -613,12 +671,17 @@ def check_for_update(*, running: str | None = None,
         # crashing and rolling back on every check. A newer build is offered
         # as normal.
         if version and version == failed:
-            return False
+            return "already_failed"
         if version in (revoked or ()):
-            return False     # withdrawn by the publisher (signed `revoked` list)
+            return "revoked"     # withdrawn by the publisher (signed `revoked` list)
+        if not newer(version, running):
+            return "up_to_date"
         if highest and not newer(version, highest):
-            return False     # not newer than something we've already accepted
-        return newer(version, running)
+            return "not_newer_than_seen"   # something as new was already accepted here
+        return ""
+
+    def acceptable(version: str, revoked: list | None = None) -> bool:
+        return not refusal(version, revoked)
 
     # Ask each repository in turn. A host that is down is skipped; one whose
     # manifest does not verify is skipped but remembered, so if NOTHING
@@ -629,11 +692,21 @@ def check_for_update(*, running: str | None = None,
     payload = None
     payload_token = ""
     bad: update_manifest.ManifestError | None = None
+    unreachable: list[str] = []
+    _set_none("", "")
     for repo in _repos():
-        try:
-            raw = _get(_manifest_url(repo), timeout=MANIFEST_TIMEOUT,
-                       fetch=fetch, max_bytes=MANIFEST_MAX_BYTES)
-        except Exception:                            # noqa: BLE001 — no network is routine
+        raw = None
+        for _ in _tries(retries):
+            try:
+                raw = _get(_manifest_url(repo), timeout=MANIFEST_TIMEOUT,
+                           fetch=fetch, max_bytes=MANIFEST_MAX_BYTES)
+                break
+            except Exception as e:                   # noqa: BLE001 — no network is routine
+                problem = e
+                if _final_answer(e):
+                    break
+        if raw is None:
+            unreachable.append(f"{repo}: {_short(problem)}")
             continue
         try:
             token = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
@@ -651,9 +724,12 @@ def check_for_update(*, running: str | None = None,
     if payload is None:
         if bad is not None:
             raise UpdateError(f"Update manifest failed verification: {bad}") from bad
+        _set_none("unreachable", "; ".join(unreachable))
         return None
     version = payload["version"]
-    if not acceptable(version, payload.get("revoked")):
+    why = refusal(version, payload.get("revoked"))
+    if why:
+        _set_none(why, version)
         return None
     if int(payload.get("min_updater", 0)) > UPDATER_LEVEL:
         raise UpdaterTooOld(
@@ -661,6 +737,7 @@ def check_for_update(*, running: str | None = None,
             "Download it once from the Prism download page.")
     if honour_rollout and not update_manifest.in_rollout(
             payload, _device_fingerprint()):
+        _set_none("not_in_rollout", version)
         return None
 
     return UpdateCheck(version=version, manifest=payload, token=payload_token)
@@ -689,10 +766,47 @@ def _files_to_fetch(manifest: dict[str, Any], install_dir: str) -> list[dict[str
            if not _local_file_matches(install_dir, entry)]
 
 
+def _tree_paths(root: str) -> list[str]:
+    """Every file and symlink under `root`, as manifest-style "/" paths.
+    Symlinked folders are listed, never followed."""
+    out = []
+    for here, dirs, names in os.walk(root):
+        for name in names + [d for d in dirs if os.path.islink(os.path.join(here, d))]:
+            rel = os.path.relpath(os.path.join(here, name), root)
+            out.append(rel.replace(os.sep, "/"))
+    return out
+
+
+def _prune_extras(stage_dir: str, files: list[dict[str, Any]]) -> None:
+    """Delete what a kept stage holds that this manifest does not list (a
+    file of an earlier publish of the same version, or one put there by
+    anything else), then the folders left empty."""
+    import shutil
+    wanted = {e["path"] for e in files}
+    for rel in _tree_paths(stage_dir):
+        if rel not in wanted:
+            full = os.path.join(stage_dir, *rel.split("/"))
+            if os.path.isdir(full) and not os.path.islink(full):
+                shutil.rmtree(full, ignore_errors=True)
+            else:
+                os.remove(full)
+    for here, dirs, names in os.walk(stage_dir, topdown=False):
+        if here != stage_dir and not os.listdir(here):
+            os.rmdir(here)
+
+
 def _verify_tree(stage_dir: str, files: list[dict[str, Any]]) -> None:
     """Every file in the manifest is present in `stage_dir` with the exact
     size and sha256 it declares. Raises UpdateError otherwise. Used when a
-    stage is built AND again before a stage that has been waiting is applied."""
+    stage is built AND again before a stage that has been waiting is applied.
+
+    Anything in `stage_dir` the manifest does not list fails it too: the swap
+    moves the WHOLE folder into the install, so an extra file would be
+    installed unchecked (a kept stage from an earlier try, ISS-050 review)."""
+    extra = sorted(set(_tree_paths(stage_dir)) - {e["path"] for e in files})
+    if extra:
+        raise UpdateError(f"{extra[0]}: staged file not in the manifest "
+                          "(failed final verification).")
     for entry in files:
         full = os.path.join(stage_dir, entry["path"])
         if "symlink" in entry:
@@ -744,35 +858,77 @@ def _fetch_file(version: str, entry: dict[str, Any],
     Only bytes whose size and sha256 match the signed manifest are returned.
     """
     import hashlib
-    problem: Exception | None = None
+    problems: list[tuple[str, Exception]] = []    # the LAST error of each host
     for repo in _repos():
         url = _file_url(version, entry["path"], update_manifest.part_of(entry), repo)
+        problem: Exception | None = None
+        for _ in _tries():
+            try:
+                # max_bytes cuts the stream off the instant more than the
+                # manifest's declared size has arrived — see _get()'s docstring
+                # for why this is done during the read, not afterwards.
+                data = _get(url, timeout=FILE_TIMEOUT, fetch=fetch,
+                            max_bytes=entry["size"])
+            except Exception as e:                   # noqa: BLE001
+                problem = e
+                if _final_answer(e):
+                    break
+                continue
+            # Exact-size check BEFORE trusting anything else about the payload —
+            # never rely on a Content-Length header alone; this checks the bytes
+            # actually received (max_bytes only rejects TOO MANY; a short or
+            # truncated download still needs catching here).
+            if len(data) != entry["size"]:
+                problem = UpdateError(f"downloaded {len(data)} "
+                                      f"bytes, manifest says {entry['size']}")
+                continue
+            if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                problem = UpdateError("hash mismatch after download")
+                continue
+            if repo not in _served_by:
+                _served_by.append(repo)
+            return data
+        problems.append((repo, problem))
+    # Every host's own error, primary first: the primary's is the real cause,
+    # and a mirror's 404 must not be the only thing the customer is told.
+    error = UpdateError(f"{entry['path']}: could not be downloaded ("
+                        + "; ".join(f"{r}: {_short(p)}" for r, p in problems) + ").")
+    first = problems[0][1] if problems else None
+    error.reason = (reason_code(first) if isinstance(first, UpdateError)
+                    else "download_failed")
+    raise error
+
+
+def _drop_other_stages(stage_dir: str) -> None:
+    """Remove stage folders (and their .VERSION/.token) of other versions of
+    THIS flavour beside `stage_dir`: a failed stage is kept for a resume, and
+    without this it would stay for good once a newer version replaced it. The
+    update waiting for a restart is left alone; other flavours' are not ours."""
+    import re
+    import shutil
+    # A version never holds "-" ("2.0.1", "2.0.1rc1"), so the complete Prism's
+    # pattern cannot take a flavour's "2.0.1-sales".
+    pattern = re.compile(r"\d+(\.\d+)+[0-9A-Za-z.]*" + re.escape(flavour.file_suffix()))
+    keep = {os.path.normcase(os.path.abspath(p)) for p in
+            (stage_dir, str((_load().get("ready") or {}).get("stage_dir") or "")) if p}
+    # Both places a stage can be built: beside the install, and the profile
+    # folder used when the install folder cannot be written.
+    for root in dict.fromkeys((os.path.dirname(stage_dir), updates_root())):
         try:
-            # max_bytes cuts the stream off the instant more than the
-            # manifest's declared size has arrived — see _get()'s docstring
-            # for why this is done during the read, not afterwards.
-            data = _get(url, timeout=FILE_TIMEOUT, fetch=fetch,
-                        max_bytes=entry["size"])
-        except Exception as e:                       # noqa: BLE001
-            problem = e
+            names = os.listdir(root)
+        except OSError:
             continue
-        # Exact-size check BEFORE trusting anything else about the payload —
-        # never rely on a Content-Length header alone; this checks the bytes
-        # actually received (max_bytes only rejects TOO MANY; a short or
-        # truncated download still needs catching here).
-        if len(data) != entry["size"]:
-            problem = UpdateError(f"{entry['path']}: downloaded {len(data)} "
-                                  f"bytes, manifest says {entry['size']}.")
-            continue
-        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
-            problem = UpdateError(f"{entry['path']}: hash mismatch after download.")
-            continue
-        if repo not in _served_by:
-            _served_by.append(repo)
-        return data
-    if isinstance(problem, UpdateError):
-        raise problem
-    raise UpdateError(f"{entry['path']}: could not be downloaded ({problem}).")
+        for name in names:
+            full = os.path.join(root, name)
+            if (os.path.normcase(os.path.abspath(full)) in keep
+                    or not pattern.fullmatch(name) or not os.path.isdir(full)):
+                continue
+            shutil.rmtree(full, ignore_errors=True)
+            for suffix in (".VERSION", ".token"):
+                try:
+                    os.remove(full + suffix)
+                except OSError:
+                    pass
 
 
 def stage_update(check: UpdateCheck, install_dir: str, *,
@@ -782,7 +938,7 @@ def stage_update(check: UpdateCheck, install_dir: str, *,
     and verify the WHOLE staged tree against the manifest before returning —
     only a StagedUpdate this function itself has fully re-checked is ever
     handed back. Nothing under `install_dir` is modified; everything happens
-    under a fresh directory in updates_root().
+    under stage_root(install_dir).
 
     Raises UpdateError on any verification failure, including partway
     through a download — a half-verified stage is never left "armed" for
@@ -795,8 +951,12 @@ def stage_update(check: UpdateCheck, install_dir: str, *,
     # Flavours installed side by side stage in the same folder (stage_root).
     stage_dir = os.path.join(stage_root(install_dir),
                              check.version + flavour.file_suffix())
-    if os.path.isdir(stage_dir):
-        shutil.rmtree(stage_dir, ignore_errors=True)
+    # A folder left by an earlier, failed try of the SAME version is kept: each
+    # file in it that already matches the signed size and sha256 is used as is,
+    # so pressing Download again resumes instead of starting over (ISS-050).
+    # Anything that does not match is fetched or copied again below. Folders
+    # of OTHER versions of this flavour are of no further use: removed.
+    _drop_other_stages(stage_dir)
     try:
         _check_free_space(os.path.dirname(stage_dir), manifest["files"])
     except UpdateError as e:
@@ -850,6 +1010,12 @@ def stage_update(check: UpdateCheck, install_dir: str, *,
                 if entry.get("mode"):
                     os.chmod(dest, 0o644 | entry["mode"])
             elif entry["path"] in to_fetch:
+                if _local_file_matches(stage_dir, entry):
+                    if on_progress:
+                        on_progress(i + 1, total)
+                    continue                 # verified in an earlier try
+                if os.path.islink(dest):
+                    os.remove(dest)
                 data = _fetch_file(check.version, entry, fetch)
                 with open(dest, "wb") as f:
                     f.write(data)
@@ -869,9 +1035,12 @@ def stage_update(check: UpdateCheck, install_dir: str, *,
         # catches a corrupted local copy that happened to match on size
         # alone, or a manifest/build mismatch, before this is ever handed to
         # apply_update.py as "safe to swap in".
+        _prune_extras(stage_dir, files)
         _verify_tree(stage_dir, files)
     except Exception as e:
-        shutil.rmtree(stage_dir, ignore_errors=True)
+        # Not removed: verified files stay for the next try (see above). The
+        # folder is never "ready" -- no .VERSION or token is written -- and the
+        # whole tree is verified again before it ever can be.
         note_outcome("failed", check.version, reason=reason_code(e),
                      host=_host_label())
         raise
@@ -912,6 +1081,8 @@ OUTBOX_MAX_AGE = 14 * 24 * 3600      # a report older than this is no use to any
 def reason_code(exc: BaseException) -> str:
     """A short, fixed code for why an update failed. Codes, never the message:
     messages can carry file paths, and the server stores shapes only."""
+    if getattr(exc, "reason", ""):
+        return exc.reason            # set by _fetch_file from the primary host's error
     text = str(exc).lower()
     for needle, code in (("hash mismatch", "hash_mismatch"),
                          ("manifest says", "size_mismatch"),
@@ -1099,7 +1270,8 @@ def apply_ready() -> None:
     (or it failed its re-check); the caller then falls back to the download
     page, as the manual path always has."""
     try:
-        check_for_update()          # learn of any revocation since staging; offline is fine
+        # One try per host: this runs on the UI thread ("Restart now").
+        check_for_update(retries=False)   # learn of any revocation since staging; offline is fine
     except Exception:                                # noqa: BLE001
         pass
     staged = ready_update()

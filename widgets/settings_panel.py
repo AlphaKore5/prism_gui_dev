@@ -301,6 +301,7 @@ class SettingsPanel(QDialog):
     rename_requested = Signal()      # set the display name on a solo copy
     tour_requested = Signal()
     licence_changed = Signal()       # seat released, or a version check landed
+    download_requested = Signal()    # Download: the main window's in-app update (ISS-050)
     wallpaper_changed = Signal(str)  # emitted when custom background changes
     # "Check for updates" finished its round trip. Emitted FROM the licensing
     # worker thread (licensing.refresh's on_done); Qt queues it back to this
@@ -2375,7 +2376,7 @@ class SettingsPanel(QDialog):
             col.addSpacing(theme.SPACE_3)
             col.addWidget(self._buttons([
                 C.button(i18n.t("Download"), "primary",
-                         on_click=self._open_download)]))
+                         on_click=self.download_requested.emit)]))
         return card
 
     def _check_for_updates(self):
@@ -2399,13 +2400,6 @@ class SettingsPanel(QDialog):
         # answer shows in both places at once.
         self.licence_changed.emit()
         self.refresh()
-
-    @staticmethod
-    def _open_download():
-        try:
-            QDesktopServices.openUrl(QUrl(updater.download_url()))
-        except Exception:                            # noqa: BLE001
-            pass
 
 
 

@@ -1015,7 +1015,7 @@ class UpdateWorker(_Worker):
     """
     progress = Signal(int, int)      # files done, files total
     staged = Signal(object)          # updater.StagedUpdate
-    none = Signal()                  # no verified update newer than running
+    none = Signal(str, str)          # nothing to install: updater.no_update_reason()
     failed = Signal(str)
 
     def run(self):
@@ -1023,7 +1023,7 @@ class UpdateWorker(_Worker):
         try:
             check = updater.check_for_update()
             if check is None:
-                self.none.emit()
+                self.none.emit(*updater.no_update_reason())
                 return
             staged = updater.stage_update(
                 check, updater.install_dir(),

@@ -360,6 +360,16 @@ def _no_real_library_imports_on_background_threads(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _update_retries_do_not_sleep(monkeypatch):
+    """updater retries each host with real back-off (RETRY_DELAYS, seconds).
+    Tests keep the three tries and skip the waiting, or every test that serves
+    a failing host would sleep 7 s per file per host."""
+    import updater
+    monkeypatch.setattr(updater, "RETRY_DELAYS", (0, 0))
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _the_os_keyring_is_never_the_real_one(monkeypatch):
     """No test reads or writes the developer's real Keychain / Credential
     Manager / Secret Service. The licence key lives there, and the start-up
