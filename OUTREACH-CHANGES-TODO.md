@@ -121,7 +121,7 @@ Assumes ₹85 = $1; prices + 18 % GST. Competitor = a well-known email-outreach 
 
 | Plan | Price | Sending addresses | Deep checks / month | Users | Competitor's nearest |
 |---|---|---|---|---|---|
-| Starter | ₹1,299 ($15) | 3, with rotation | 100 | 1 | Basic $29 (no rotation) |
+| Starter | ₹999 ($12) | 2, with rotation; 2 AI versions; 1 follow-up | 50 | 1 | Basic $29 (no rotation) |
 | Growth | ₹3,999 ($47) | 15 + Gmail/Outlook matching | 750 | 3 | Plus $89 |
 | Pro | ₹8,999 ($106) | Unlimited | 2,000 | Unlimited | Pro $199 |
 | Agency | ₹19,999 ($235) | Unlimited + 10 client workspaces (when built) | 5,000 | Unlimited | Scale $499 |
@@ -136,3 +136,17 @@ server ≈ ₹100–400, AI ≈ ₹30–100, payment fee ≈ 2 %.
 Gross margin: Starter ≈ 75 %, Growth ≈ 67 % (worst) / 90 % (bulk), Pro ≈ 58 % / 90 %, Agency ≈ 50 % / 88 %.
 Buy the 1M pack once ~20 paying customers use deep checks.
 Don't advertise what we don't have yet: warm-up, buying domains/mailboxes, integrations, client dashboards.
+
+## 7. Handling the plans from the Prism console — minimum change (10 Dec 2026)
+
+Reuse what the licence server already has; no new console screen.
+
+| Plan difference | Where it lives | Change needed |
+|---|---|---|
+| Which plan (Starter/Growth/Pro/Agency) | licence `features`: `email` = Starter, plus ONE of `email_growth` / `email_pro` / `email_agency` | 3 new keys + 4 presets in `plans.py` (copied to server `catalogue.py`) |
+| Sending addresses, AI versions, follow-ups, Gmail/Outlook matching | one small table in the app, keyed by that plan key | app only |
+| Users | licence `seats` (exists) | none |
+| Deep checks per month | the existing credit pool: a plan allowance that renews every 30 days, top-up packs | 1 new rate-card action `email_verify` (e.g. 1 credit) + 1 new `/v1/outreach` route |
+| Extra deep checks (1,000 for ₹499) | existing top-up packs | add one pack in the console |
+
+Server-side guard later: refuse `email/mailboxes/connect` beyond the plan's address limit (~15 lines in `routes/outreach.py`).
