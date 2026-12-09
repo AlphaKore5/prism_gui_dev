@@ -121,13 +121,14 @@ Assumes ₹85 = $1; prices + 18 % GST. Competitor = a well-known email-outreach 
 
 | Plan | Price | Sending addresses | Deep checks / month | Users | Competitor's nearest |
 |---|---|---|---|---|---|
-| Starter | ₹999 ($12) | 2, with rotation; 2 AI versions; 1 follow-up | 50 | 1 | Basic $29 (no rotation) |
+| Starter | ₹1,299 ($15) | 2, with rotation; 2 AI versions; 1 follow-up | 50 | 1 | Basic $29 (no rotation) |
 | Growth | ₹3,999 ($47) | 15 + Gmail/Outlook matching | 750 | 3 | Plus $89 |
 | Pro | ₹8,999 ($106) | Unlimited | 2,000 | Unlimited | Pro $199 |
 | Agency | ₹19,999 ($235) | Unlimited + 10 client workspaces (when built) | 5,000 | Unlimited | Scale $499 |
 
 Every plan: unlimited emails (customer's own mailboxes), AI write-up, 5 versions, follow-ups, free basic
 list check (unlimited), Check my domain, one-click unsubscribe, sending from our server.
+Yearly = 10 months' price for 12 (2 months free): Starter ₹12,990, Growth ₹39,990, Pro ₹89,990, Agency ₹1,99,990.
 Extra deep checks: 1,000 for ₹499. Pro shown as ₹8,999 (was ₹11,999).
 PDF: ~/Documents/Prism/Prism-Email-Outreach-Plans.pdf
 
