@@ -114,3 +114,24 @@ the basic check is free for everyone.
 3. Domain health check (item 3).
 4. Basic check (free) + deep check (paid variant); ESP matching.
 5. Unified inbox.
+
+## 6. Pricing proposal (10 Dec 2026, draft — owner to decide)
+
+Assumes ₹85 = $1; prices + 18 % GST. Competitor = a well-known email-outreach tool's public plans.
+
+| Plan | Price | Sending addresses | Deep checks / month | Users | Competitor's nearest |
+|---|---|---|---|---|---|
+| Starter | ₹1,299 ($15) | 3, with rotation | 500 | 1 | Basic $29 (no rotation) |
+| Growth | ₹3,999 ($47) | 15 + Gmail/Outlook matching | 3,000 | 3 | Plus $89 |
+| Pro | ₹8,999 ($106) | Unlimited | 10,000 | Unlimited | Pro $199 |
+| Agency | ₹19,999 ($235) | Unlimited + 10 client workspaces (when built) | 30,000 | Unlimited | Scale $499 |
+
+Every plan: unlimited emails (customer's own mailboxes), AI write-up, 5 versions, follow-ups, free basic
+list check (unlimited), Check my domain, one-click unsubscribe, sending from our server.
+Extra deep checks: 10,000 for ₹999.
+
+Our cost per customer (worst case = MillionVerifier's small $39 / 10k pack; bulk = $449 / 1M pack):
+server ≈ ₹100–400, AI ≈ ₹30–100, payment fee ≈ 2 %.
+Gross margin: Starter ≈ 75 %, Growth ≈ 67 % (worst) / 90 % (bulk), Pro ≈ 58 % / 90 %, Agency ≈ 50 % / 88 %.
+Buy the 1M pack once ~20 paying customers use deep checks.
+Don't advertise what we don't have yet: warm-up, buying domains/mailboxes, integrations, client dashboards.
