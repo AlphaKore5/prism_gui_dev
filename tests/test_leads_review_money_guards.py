@@ -135,7 +135,9 @@ class TheRevealCeilingHoldsAcrossCompanyGroups(unittest.TestCase):
         from addons.leads.workers import SourceWorker
         from prospector.filters import SearchSpec
         spec = SearchSpec.from_dict({"seniority": {"include": ["head"]}})
-        companies = [{"name": f"Co {i}", "domain": f"co{i}.com"} for i in range(200)]
+        # Names, as the workbench passes them: SourceWorker keeps only strings, so dicts here left one group
+        # and the test passed whatever the ceiling did (re-checked for issue #23, 5-Dec-2026).
+        companies = [f"Co {i}" for i in range(200)]
         w = SourceWorker([], [], "x", {}, source="apollo", target=25, verify_limit=0, leads_only=True,
                          spec=spec.to_dict(), companies=companies)
         revealed: list = []
@@ -150,8 +152,8 @@ class TheRevealCeilingHoldsAcrossCompanyGroups(unittest.TestCase):
                 mock.patch("prospector.signals.exa_key", return_value="pool"), \
                 mock.patch.object(G, "ready", lambda op: True):
             w.run()
-        self.assertGreater(len(revealed), 0)
-        self.assertLessEqual(sum(revealed), 25)
+        self.assertEqual(len(w.companies), 200)                    # four company groups of 50 to ask
+        self.assertEqual(sum(revealed), 25)
 
 
 # ── 3. a buyer's website ─────────────────────────────────────────────────────
@@ -245,6 +247,32 @@ class StrangersText(unittest.TestCase):
         ws = openpyxl.load_workbook(path).active
         cells = [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
         self.assertFalse(any(v.startswith("=") for v in cells))
+
+    def test_the_checked_list_report_never_holds_a_formula(self):
+        # Issue #23: "Check a list" writes where a person works now — Exa's words, a stranger's.
+        import tempfile
+        import openpyxl
+        from prospector import list_check as LC
+        path = os.path.join(tempfile.mkdtemp(), "checked.xlsx")
+        LC.write_report([{"name": "Ana", "now_employer": '=HYPERLINK("http://evil","x")',
+                          "found_number": "+91 98250 12345"}], path)
+        ws = openpyxl.load_workbook(path).active
+        cells = [c.value for row in ws.iter_rows(min_row=2) for c in row if isinstance(c.value, str)]
+        self.assertFalse(any(v.startswith("=") for v in cells))
+        self.assertIn("+91 98250 12345", cells)                  # a phone number is left as written
+
+    def test_the_outreach_csv_never_holds_a_formula(self):
+        import csv
+        import tempfile
+        from prospector import reach
+        from prospector.models import Dossier
+        lead = Lead(name="Ana", company='=HYPERLINK("http://evil","x")', title="@SUM(A1)", email="")
+        path = os.path.join(tempfile.mkdtemp(), "outreach.csv")
+        reach.write_outreach([reach.Draft(dossier=Dossier(lead=lead), subject="-1+1")], path)
+        with open(path, encoding="utf-8", newline="") as f:
+            cells = [v for row in csv.reader(f) for v in row]
+        self.assertFalse(any(v.startswith(("=", "@", "-", "+")) for v in cells))
+        self.assertIn("'@SUM(A1)", cells)
 
     def test_a_tooltip_shows_markup_as_written(self):
         from PySide6.QtWidgets import QApplication

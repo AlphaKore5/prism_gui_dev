@@ -431,6 +431,19 @@ class TheControllerAroundAWorkbench(unittest.TestCase):
         self.ctl.ask_export_path = lambda default: ""
         self.ctl._export([self.company("Acme Tooling")])            # Cancel: no error, nothing
 
+    def test_export_never_writes_a_companys_text_as_a_formula(self):
+        # Issue #23, finding 6: a company's name and description come from strangers (Exa, an import).
+        import csv
+        acme = self.company("Acme Tooling")
+        acme.description = '=HYPERLINK("http://evil","x")'
+        path = os.path.join(self._dirs["tmp"], "out.csv")
+        self.ctl.ask_export_path = lambda default: path
+        self.ctl._export([acme])
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            cells = [v for row in csv.reader(f) for v in row]
+        self.assertIn('\'=HYPERLINK("http://evil","x")', cells)
+        self.assertFalse(any(v.startswith("=") for v in cells))
+
     def test_delete_asks_and_only_saved_companies_are_accounts(self):
         self.ctl.confirm_delete = lambda n: False
         self.ctl._delete([self.company("Acme Tooling")])
