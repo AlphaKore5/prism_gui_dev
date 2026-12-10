@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from addons.whatsapp.license_client import PlatformError
 
 _ROUTES = ("templates/library", "templates/lint", "templates/create", "templates/upload_sample", "templates/generate",
-           "templates/rewrite", "templates/stats", "templates/list")
+           "templates/rewrite", "templates/stats", "templates/list", "templates/copy")
 VARIABLE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 TTL_RANGES = {"MARKETING": (12 * 3600, 30 * 86400), "UTILITY": (30, 12 * 3600), "AUTHENTICATION": (30, 900)}
 PROMO = re.compile(r"\b(offers?|discounts?|sales?|\d+\s*%\s*off|coupons?|limited[- ]time|buy now|deals?|cashback|special price|hurry|book now|shop now)\b", re.I)
@@ -230,6 +230,9 @@ def handle(route: str, d: dict, p: dict, s: dict):
         return None
     if route == "templates/list":
         return {"templates": [{"ttl_seconds": None, **t} for t in p["templates"]]}
+    if route == "templates/copy":
+        return {"copied": 4, "not_copied": [{"name": "old_offer", "reason": "Incorrect category"}], "approved": 5,
+                "more": False, "page": 0}
     if route == "templates/library":
         return {"library": list(LIBRARY), "industries": list(INDUSTRIES)}
     if route == "templates/lint":

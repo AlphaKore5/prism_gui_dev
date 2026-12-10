@@ -38,6 +38,13 @@ def _modified_name(SF, report: dict) -> str:
     return f"{base} {_dt.datetime.now():%Y-%m-%d %H%M%S}{ext}"
 
 
+def _material_kw(material: str, density: float) -> dict:
+    """analyse()'s material arguments, only when one was chosen -- so a
+    "not chosen" run calls analyse exactly as before."""
+    return ({"material": material, "density": density}
+            if (material or density) else {})
+
+
 class StepMeasureWorker(_Worker):
     """Measure one or more STEP models -- the offline half every action
     starts with. Each model lands in its own folder under `root`, named
@@ -48,10 +55,11 @@ class StepMeasureWorker(_Worker):
     failed = Signal(str)
 
     def __init__(self, paths: list[str], mode: str, root: str,
-                k_factor: float = 0.0):
+                k_factor: float = 0.0, material: str = "", density: float = 0.0):
         super().__init__()
         self.paths, self.mode, self.root = paths, mode, root
         self.k_factor = k_factor
+        self.material, self.density = material, density
 
     def run(self):
         try:
@@ -64,7 +72,8 @@ class StepMeasureWorker(_Worker):
             for path in self.paths:
                 name = os.path.basename(path)
                 self.progress.emit(f"measuring {name} ({self.mode})…")
-                report = SF.analyse(path, mode=self.mode, k_factor=self.k_factor)
+                report = SF.analyse(path, mode=self.mode, k_factor=self.k_factor,
+                                    **_material_kw(self.material, self.density))
                 out_dir = SF.output_dir(path, self.root)
                 names = SF.names(report)
                 xlsx = ""
@@ -301,11 +310,13 @@ class StepApplyWorker(_Worker):
     failed = Signal(str)
 
     def __init__(self, path: str, plan: dict, report: dict, mode: str,
-                 out_dir: str, question: str, k_factor: float = 0.0):
+                 out_dir: str, question: str, k_factor: float = 0.0,
+                 material: str = "", density: float = 0.0):
         super().__init__()
         self.path, self.plan, self.report = path, plan, report
         self.mode, self.out_dir, self.question = mode, out_dir, question
         self.k_factor = k_factor
+        self.material, self.density = material, density
 
     def run(self):
         try:
@@ -314,7 +325,8 @@ class StepApplyWorker(_Worker):
             names = SF.names(self.report)
             out_path = os.path.join(self.out_dir, _modified_name(SF, self.report))
             built = SF.apply_plan(self.path, self.plan, out_path)
-            after = SF.analyse(out_path, mode=self.mode, k_factor=self.k_factor)
+            after = SF.analyse(out_path, mode=self.mode, k_factor=self.k_factor,
+                               **_material_kw(self.material, self.density))
             try:
                 SF.write_xlsx(after,
                               os.path.join(self.out_dir, names["xlsx_after"]))
