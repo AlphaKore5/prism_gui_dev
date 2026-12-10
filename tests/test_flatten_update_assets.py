@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GUI = os.path.dirname(HERE)
@@ -77,6 +78,47 @@ class FlatteningABuildDirectory(unittest.TestCase):
         count = flatten_update_assets.flatten(self.root, self.out, "linux-x64")
         self.assertEqual(count, 2)  # the empty file doesn't count
         self.assertNotIn("linux-x64__py.typed", os.listdir(self.out))
+
+
+class TheManifestIsTheJudge(unittest.TestCase):
+    """Every hosted file the manifest names must come out flattened, or the
+    build stops (a missing file would 404 for every client that needs it)."""
+    def setUp(self):
+        import json
+        import update_manifest
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "Prism")
+        tpl = os.path.join(self.root, "_internal", "pptx", "templates")
+        os.makedirs(tpl)
+        for n in ("docx-icon.emf", "pptx-icon.emf", "xlsx-icon.emf"):
+            with open(os.path.join(tpl, n), "wb") as f:
+                f.write(n.encode() * 50)
+        open(os.path.join(tpl, "empty.xml"), "w").close()
+        self.out = os.path.join(self.tmp.name, "out")
+        self.manifest = os.path.join(self.tmp.name, "m.json")
+        with open(self.manifest, "w") as f:
+            json.dump(update_manifest.build(self.root, "2.0.1"), f)
+
+    def test_the_real_flatten_copies_every_sibling_emf_and_the_check_passes(self):
+        flatten_update_assets.flatten(self.root, self.out, "windows-x64-sales")
+        self.assertIn("windows-x64-sales___internal__pptx__templates__xlsx-icon.emf",
+                      os.listdir(self.out))
+        self.assertEqual(flatten_update_assets.check_against_manifest(
+            self.out, self.manifest, "windows-x64-sales"), [])
+
+    def test_a_file_the_output_lacks_is_reported_but_an_empty_one_is_not(self):
+        flatten_update_assets.flatten(self.root, self.out, "windows-x64-sales")
+        os.remove(os.path.join(self.out, "windows-x64-sales___internal__pptx__templates__xlsx-icon.emf"))
+        bad = flatten_update_assets.check_against_manifest(self.out, self.manifest, "windows-x64-sales")
+        self.assertEqual(bad, ["missing: _internal/pptx/templates/xlsx-icon.emf"])
+
+    def test_main_exits_non_zero_when_the_output_lacks_a_manifest_file(self):
+        with mock.patch.object(flatten_update_assets, "flatten", return_value=0), \
+             mock.patch("sys.stderr"), mock.patch("builtins.print"):
+            rc = flatten_update_assets.main([self.root, self.out, "windows-x64-sales",
+                                             "--manifest", self.manifest])
+        self.assertEqual(rc, 1)
 
 
 if __name__ == "__main__":

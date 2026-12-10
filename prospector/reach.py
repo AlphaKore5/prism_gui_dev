@@ -309,18 +309,19 @@ def write_outreach(drafts: list[Draft], path: str) -> str:
     keep — theirs whatever happens to Prism, exactly like the inquiry register
     and the email blast's recipients CSV. This is the outreach store's first,
     thinnest form: one row per prepared message, status carried alongside."""
+    from .exports import safe_cell      # a lead's text is a stranger's: never a formula (issue #23, finding 6)
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=_FIELDS)
         w.writeheader()
         for d in drafts:
             lead = d.dossier.lead
-            w.writerow({
+            w.writerow({k: safe_cell(v) for k, v in {
                 "status": d.status, "verdict": d.dossier.verdict,
                 "score": d.dossier.score, "company": lead.company,
                 "name": lead.name, "title": lead.title, "email": lead.email,
                 "subject": d.subject, "body": d.body,
                 "why_now": _why_now(d.dossier), "note": d.note or d.error,
-            })
+            }.items()})
     return path
 
 
