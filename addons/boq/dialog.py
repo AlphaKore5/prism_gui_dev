@@ -1950,7 +1950,10 @@ class BoqDialog(PrismDialog):
         A file already attached through the general box (and filed as a
         sample) is taken back out of the samples first, so the same file is
         never both."""
-        keys = {os.path.normcase(os.path.abspath(p)) for p in paths if p}
+        # A drop hands over "C:/a/b.dxf"; the Choose button "C:\\a\\b.dxf".
+        # One spelling, so both roads attach the same path (Windows).
+        paths = [os.path.abspath(p) for p in paths if p]
+        keys = {os.path.normcase(p) for p in paths}
         if not keys:
             return
         def mine(a):
