@@ -736,6 +736,10 @@ class SpecPanel(_Rows):
             if rep.get("k_factor"):
                 self.add(_section(i18n.t("Bend allowance")))
                 self.add(_kv(i18n.t("K-factor"), f"{rep['k_factor']:g}", k_note))
+            mat = rep.get("material")
+            if mat:
+                self.add(_kv(i18n.t("Weight in"),
+                             f"{mat['name']} · {mat['density_g_cm3']:g} g/cm³"))
             for w in rep.get("warnings") or []:
                 note = QLabel(w)
                 note.setWordWrap(True)

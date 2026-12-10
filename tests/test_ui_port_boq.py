@@ -648,7 +648,10 @@ class TheFrontDoorLeadsWithTheDropZone(unittest.TestCase):
             dlg.return_value.owns_followup = True
             MW.MainWindow._open_boq_dialog(fake, ["/x/a.dxf", "/x/b.pdf"])
         args = dlg.call_args[0]
-        self.assertEqual(args[1], [{"path": "/x/a.dxf"}, {"path": "/x/b.pdf"}])
+        # Marked as the drawing (7 Dec 2026): a text-heavy drawing PDF
+        # dropped here was being sorted as a sample BOQ.
+        self.assertEqual(args[1], [{"path": "/x/a.dxf", "as_drawing": True},
+                                   {"path": "/x/b.pdf", "as_drawing": True}])
         with mock.patch.object(MW.CB, "boq_available", return_value=(True, "")), \
                 mock.patch("addons.boq.dialog.BoqDialog") as dlg:
             dlg.return_value.owns_followup = True

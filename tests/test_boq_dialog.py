@@ -2844,3 +2844,76 @@ class EveryFileReadingPromptAlsoWarnsAboutHandwritingAndCatalogueFilesItem68(
             self.assertIn("not to the whole object", prompt)
             self.assertIn("distinctly-named item", prompt)
             self.assertIn("never carry a dimension", prompt)
+
+
+class TheDrawingBoxAlwaysMeansTheDrawing(unittest.TestCase):
+    """7 Dec 2026: a drawing PDF with plenty of text on it (title block,
+    notes, a schedule) put in "Add your drawing" was filed as a sample BOQ,
+    so "Make with drawing" stayed off. A file given to the drawing box is the
+    drawing; the general box keeps sorting by content."""
+
+    _TEXT = "PREAMBLE\n1  Item  2.00 m  Qty 1  Rate TBC\n"   # reads as a BOQ
+
+    def setUp(self):
+        self.d = _dialog()
+
+    def _record(self, name):
+        return {"path": f"/x/{name}", "name": name, "text": self._TEXT,
+                "size": 1, "kind": "pdf"}
+
+    def _give(self, name, via_drawing_box):
+        from unittest import mock
+        from addons.boq import dialog as BD
+        rec = self._record(name)
+        with mock.patch.object(BD.CB.files, "attach", return_value=rec), \
+             mock.patch.object(BD.BoqDialog, "_measure"):
+            if via_drawing_box:
+                self.d._add_as_drawing([rec["path"]])
+            else:
+                self.d._absorb([rec["path"]])
+
+    def test_a_text_heavy_pdf_in_the_drawing_box_is_the_drawing(self):
+        self._give("layout_with_schedule.pdf", via_drawing_box=True)
+        self.assertEqual(self.d.cad_path, "/x/layout_with_schedule.pdf")
+        self.assertEqual(self.d.templates, [])
+        self.assertTrue(self.d.recheck_btn.isEnabled())
+
+    def test_the_same_pdf_in_the_general_box_is_still_sorted_as_a_sample(self):
+        self._give("firm_boq.pdf", via_drawing_box=False)
+        self.assertEqual([a["path"] for a in self.d.templates], ["/x/firm_boq.pdf"])
+        self.assertFalse(self.d.cad_path)
+
+    def test_moving_a_file_from_the_general_box_to_the_drawing_box(self):
+        self._give("plan.pdf", via_drawing_box=False)
+        self._give("plan.pdf", via_drawing_box=True)
+        self.assertEqual(self.d.cad_path, "/x/plan.pdf")
+        self.assertEqual(self.d.templates, [])
+
+    def test_the_drawing_box_is_wired_to_this_not_to_the_general_box(self):
+        from unittest import mock
+        with mock.patch.object(self.d, "_add_as_drawing") as add:
+            self.d.drawing_card.files_dropped.emit(["/x/a.pdf"])
+        add.assert_called_once_with(["/x/a.pdf"])
+
+    def test_a_file_from_the_front_pages_drop_zone_is_the_drawing(self):
+        """The BOQ front page ("Drop your drawing here") opens the dialog with
+        the file already attached; that was still sorted by content, so the
+        owner's 01-33 SIDE PANEL ASSEMBLY PDF (title block reads QTY /
+        DESCRIPTION) became a sample BOQ."""
+        from unittest import mock
+        from addons.boq import dialog as BD
+        rec = self._record("01-33 SIDE PANEL ASSEMBLY-15_2 OF 2.pdf")
+        with mock.patch.object(BD.CB.files, "attach", return_value=rec), \
+             mock.patch.object(BD.BoqDialog, "_measure"):
+            d = BD.BoqDialog({"api_key": "k"}, [{"path": rec["path"], "as_drawing": True}], None)
+        self.assertEqual(d.cad_path, rec["path"])
+        self.assertEqual(d.templates, [])
+
+    def test_a_hand_off_without_the_mark_is_still_sorted_by_content(self):
+        from unittest import mock
+        from addons.boq import dialog as BD
+        rec = self._record("their_boq.pdf")
+        with mock.patch.object(BD.CB.files, "attach", return_value=rec), \
+             mock.patch.object(BD.BoqDialog, "_measure"):
+            d = BD.BoqDialog({"api_key": "k"}, [{"path": rec["path"]}], None)
+        self.assertEqual([a["path"] for a in d.templates], [rec["path"]])

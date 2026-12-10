@@ -158,6 +158,15 @@ something you did not run.
 
 ## Issue log (newest first)
 
+### ISS-051 — I rebased the engine folder while the full app suite was running on it (2026-12-10) — CAUGHT, run stopped
+- **Seen:** while merging the team PRs, I ran `git rebase` inside `prism_terminal` (to stack the STEP engine commit on the
+  just-merged #12/#13) while `devtools/suite_runner.py` was running in the same checkout.
+- **Cause (PROVEN):** the suite imports the engine from that folder; files changed under it mid-run, so later test files ran
+  newer engine code than earlier ones (rule D: "Ran full suites while still editing").
+- **Fix:** the run was stopped and its result discarded; the suite is rerun on the finished, combined commit.
+- **Rule:** while a suite runs in a checkout, nothing in it changes, the submodule included. Do engine work in a separate
+  worktree, or wait for the run to end.
+
 ### ISS-049 — A re-run counted half-finished uploads as present: 2.0.1 studio reported success with 6 files nobody could download (2026-12-04) — FIXED
 - **Seen:** after a rate-limit failure, GitHub kept the interrupted uploads as assets in state `starter`. The retry skipped them by name and the run ended green.
 - **Cause:** `release_all._list_assets` listed every asset name, whatever its state.
