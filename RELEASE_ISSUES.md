@@ -132,6 +132,9 @@ something you did not run.
 - [ ] macOS: CI makes an unsigned DMG for testers (artifact `macos-testers-complete`) and does not publish it. A green
       "Publish release" says nothing about the Mac.
 - [ ] Files first, signed manifest **last** (ISS-004). A manifest with missing files is a customer error.
+- [ ] Run `python3 devtools/verify_release_files.py <version> <flavours...> --repo <repo>` for every flavour and platform before Latest
+      moves (ISS-045; `release_all` runs it after the uploads and fails the stage, but run it yourself too). Then an end-to-end
+      update from the previous version in a sandbox HOME.
 - [ ] All three platforms: signed manifest, every part complete, verified from outside
       (dev key accepted, prod key rejected for dev; the reverse for prod).
 - [ ] `python3 devtools/check_as_old_client.py` (customers on 1.6.10) and
@@ -154,6 +157,56 @@ something you did not run.
 ---
 
 ## Issue log (newest first)
+
+### ISS-049 — A re-run counted half-finished uploads as present: 2.0.1 studio reported success with 6 files nobody could download (2026-12-04) — FIXED
+- **Seen:** after a rate-limit failure, GitHub kept the interrupted uploads as assets in state `starter`. The retry skipped them by name and the run ended green.
+- **Cause:** `release_all._list_assets` listed every asset name, whatever its state.
+- **Fix:** only `state == "uploaded"` counts, so a re-run uploads them again (`gh release upload --clobber` replaces the broken one). The 6 live files were re-uploaded by hand from the same build, hashes checked against the signed list.
+- **Rule:** an asset exists only when its state is `uploaded`. A green publish run is not proof; check the files against the signed manifest.
+
+### ISS-048 — Licence server: `fastapi>=0.111` was unpinned and a clean install of 0.142+ answered 500 to every request (2026-12-04) — FIXED (licence-server PR #21)
+- **Seen:** a licence server installed from `requirements.txt` on a clean machine returned HTTP 500 on every route.
+- **Cause (as recorded at the time):** the requirement `fastapi>=0.111` had no upper bound, so a fresh install took 0.142 or newer,
+  which our code does not work with. Machines that installed earlier kept an older FastAPI and looked fine.
+- **Fix:** an upper cap on `fastapi` in the licence server's requirements (licence-server PR #21).
+- **Rule:** a dependency of something customers hit is capped as well as floored. After changing requirements, install into a
+  clean venv and request a real route, do not trust the venv that already works.
+
+### ISS-047 — Two finish runs dispatched in parallel used up the 1000 requests an hour of the installation token; both failed (2026-12-04) — KNOWN
+- **Seen:** two `publish-flavour` finish runs started together; both died with a rate-limit error part way through the uploads.
+- **Cause:** the workflow's `GITHUB_TOKEN` is limited to 1000 requests an hour per repository, shared by every run in that hour. One
+  flavour's finish stage uses a large part of it, so two at once cannot both finish.
+- **Fix:** none in code. Run flavours ONE AT A TIME; when one fails on the limit, wait for the hourly reset and resume (the stage is
+  idempotent: it skips what is already uploaded). The resume script waits 3660 s after a "rate limit" failure.
+- **Rule:** never dispatch two finish runs in the same hour. Read the first error of a failed run before retrying.
+
+### ISS-046 — A dev build's Download page pointed at the production repository's latest (v1.7.0) (2026-12-04) — FIXED (AlphaKore5/prism_gui_dev#63)
+- **Seen:** the Download page of a dev build offered v1.7.0, the production repository's latest release.
+- **Cause:** `patch_channel` baked `UPDATE_REPO` into the dev build but not `DOWNLOAD_URL`, so the page kept the production address.
+- **Fix:** `patch_channel` bakes both (PR #63).
+- **Rule:** every constant that names a repository or release address is patched together for a dev build; a test lists them all and
+  asserts none still names the production repository.
+
+### ISS-045 — `xlsx-icon.emf` was in the signed manifest but not on the assets release, and the stage reported success (2026-12-04) — CHECK ADDED, CAUSE NOT PROVEN
+- **Seen:** for v2.0.1 the finish stage ended green, yet the signed manifest for `windows-x64-<flavour>` named
+  `_internal/pptx/templates/xlsx-icon.emf` (new in 2.0.1, 130380 bytes) and the file was not on the assets release (`-2` part).
+  A client updating from 2.0.0 would have got HTTP 404 on it and the update would have failed. Found by a read-only check
+  written afterwards; the file was added by hand from the python-pptx package after matching its sha256 to the manifest.
+- **What the code does (read, not assumed):** `release_all.expected_flat_names()` builds the expected list from the SIGNED manifest,
+  not from the local folder, and `upload_missing()` returns files that are in neither place, which `publish_assets()` raises on.
+  So on the current code a file absent from the CI output cannot pass silently; the 2.0.1 sales run log even says
+  "confirmed all 900 files present" for that part. That does not fit the file being missing, and I have NOT found why.
+  Not shown by anything I could run: the CI artifact is gone, and no tree can be rebuilt without a CI run.
+- **Ruled out:** `flatten_update_assets.flatten` copies the sibling `.emf` files and this one alike (test on a temp tree); the
+  asset name is ordinary (`flat_name` gives the plain name); the file is mid-part (about the 380th of 900), not at a part boundary.
+  **Still possible, unproven:** an asset listed by name while its upload had not finished (the old check read names only, not
+  state or size); a different run's manifest and update files; a listing race.
+- **Fix:** (1) `devtools/verify_release_files.py` reads the signed manifest and checks every hosted file on the assets releases for
+  name, size and state "uploaded"; `release_all` runs it after the uploads, fails the platform, and so carries no manifest and
+  moves no Latest when anything is wrong. (2) `flatten_update_assets.py --manifest` (used by `build.yml`) fails the build when
+  a file the manifest names has no flattened copy of the signed size.
+- **Rule:** a green stage is not proof of a complete release. Judge what was published by the signed manifest, from outside, before
+  Latest moves. If the cause of a gap is unknown, say so; the check is what protects the next release.
 
 ### ISS-044 — Two STEP tests wrote to the owner's real files: ~/.prism/step_ai_log.jsonl and ~/Desktop/Prism Step (2026-12-04) — FIXED (AlphaKore5/prism_gui_dev#60)
 - **Seen:** while checking STEP's AI log, all 58 entries in the real `~/.prism/step_ai_log.jsonl` were for a file named
