@@ -62,6 +62,26 @@ def flatten(root_dir: str, out_dir: str, platform_tag: str) -> int:
     return count
 
 
+def check_against_manifest(out_dir: str, manifest_path: str, platform_tag: str) -> list[str]:
+    """Every file the manifest says must be hosted has a flattened copy of the
+    signed size. Returns what is missing or wrong (empty = complete). A file the
+    manifest names but this build output lacks would 404 for every client that
+    needs it, so the build must stop here, not at the customer."""
+    import json
+    with open(manifest_path, encoding="utf-8") as f:
+        files = json.load(f)["files"]
+    bad = []
+    for e in files:
+        if not update_manifest.is_hosted(e):
+            continue
+        path = os.path.join(out_dir, update_manifest.flat_name(platform_tag, e["path"]))
+        if not os.path.isfile(path):
+            bad.append(f"missing: {e['path']}")
+        elif os.path.getsize(path) != e["size"]:
+            bad.append(f"wrong size: {e['path']} ({os.path.getsize(path)} != {e['size']})")
+    return bad
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("root_dir", help="Built app directory, e.g. dist/Prism")
@@ -70,6 +90,8 @@ def main(argv: list[str] | None = None) -> int:
                                         "for a flavour — must match "
                                         "updater.update_channel() in the "
                                         "build that will fetch these")
+    p.add_argument("--manifest", help="The unsigned manifest of the same tree: fail "
+                                      "if any file it names has no flattened copy")
     args = p.parse_args(argv)
 
     if not os.path.isdir(args.root_dir):
@@ -77,6 +99,15 @@ def main(argv: list[str] | None = None) -> int:
 
     count = flatten(args.root_dir, args.out_dir, args.platform_tag)
     print(f"Flattened {count} files for {args.platform_tag} -> {args.out_dir}")
+    if args.manifest:
+        bad = check_against_manifest(args.out_dir, args.manifest, args.platform_tag)
+        if bad:
+            print(f"ERROR: {len(bad)} file(s) the manifest names are not in the "
+                  f"flattened output:", file=sys.stderr)
+            for line in bad:
+                print("  " + line, file=sys.stderr)
+            return 1
+        print("Every hosted file in the manifest has a flattened copy.")
     return 0
 
 

@@ -173,6 +173,33 @@ class InSetupAndTheQuoteWindow(unittest.TestCase):
         win.spec_box.combos["material"].setCurrentIndex(win.spec_box.combos["material"].findData("Music wire"))
         self.assertEqual(win.quote.lines[0].rate, expected(2.5, 20, 8, 140, 7850, 1.2, 500))
 
+    def test_a_mail_naming_rate_list_codes_opens_on_the_rate_list(self):
+        # 5-Dec-2026: with the spring pack set up, "SPR-C-0216: 500 nos" opened on "My own costing Excel", which asked
+        # for a wire size the customer never had to give. Codes on the list are priced off the list.
+        from core import mailflow, register
+        from addons.inquiry import dialog as UI
+        from test_inquiry_ui import message, ready_cfg
+        folder = tempfile.mkdtemp()
+        cfg = ready_cfg(folder)
+        cfg["inquiry"].update(spec_pack="springs", own_sheet=mapping(folder))
+        rates = os.path.join(folder, "rates.csv")
+        with open(rates, "w", encoding="utf-8") as f:
+            f.write("Code,Description,Unit,Rate\nSPR-C-0216,Compression spring 1.6 wire,nos,4.80\n"
+                    "SPR-E-0310,Extension spring 1.2 wire,nos,5.20\n")
+        items = CB.get_quoting().load_rates(rates)
+        body = "Kindly quote:\nSPR-C-0216  -  500 nos\nSPR-E-0310  -  200 nos"
+        row = register.from_message(message(body=body))
+        row["Notes"] = body
+        register.save([row], mailflow.Paths(folder).register_csv)
+        parent = UI.InquiryDialog(cfg)
+        self.addCleanup(parent.deleteLater)
+        parent._refresh_register()
+        win = UI.QuotationDialog(cfg, parent._register_rows[0], items, parent, cost_lines=[])
+        self.addCleanup(win.deleteLater)
+        self.assertEqual(win._mode(), "rates")
+        self.assertEqual([(l.description[:10], l.quantity) for l in win.quote.lines],
+                         [("Compressio", Decimal("500")), ("Extension ", Decimal("200"))])
+
     def test_the_inquiry_screen_opens_it_with_only_their_excel(self):
         UI, parent, cfg = self._window()
         parent.table.selectRow(0) if hasattr(parent, "table") else None

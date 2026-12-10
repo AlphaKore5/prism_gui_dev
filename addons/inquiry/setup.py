@@ -106,7 +106,13 @@ class _Picker(QWidget):
             self.edit.setText(path)
 
     def value(self) -> str:
-        return self.edit.text().strip()
+        """The path, without the quotes Windows' "Copy as path" wraps it in (5-Dec-2026: a pasted
+        "C:\\...\\Rate list.xlsx" was saved with its quotes, no file had that name, and every quote
+        went out with no rate list and no word why)."""
+        text = self.edit.text().strip()
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+            text = text[1:-1].strip()
+        return text
 
 
 def _scrolled(page: QWidget) -> QScrollArea:

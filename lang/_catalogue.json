@@ -8083,7 +8083,7 @@
   "If Apollo finds nobody, Exa takes over.": [
    "addons/leads/workbench.py"
   ],
-  "If Apollo refuses your key, your Monid wallet is used instead — about ₹{p} for each person revealed.": [
+  "If Apollo refuses your key, the search runs through your Monid wallet at no charge instead, but Find e-mails needs a working Apollo key.": [
    "addons/leads/workbench.py"
   ],
   "If it fails": [
