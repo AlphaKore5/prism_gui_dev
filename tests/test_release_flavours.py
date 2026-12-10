@@ -29,6 +29,19 @@ import updater                                            # noqa: E402
 SHA = "4ea2142" + "0" * 33
 
 
+def setUpModule():
+    # release_all now checks every published file against the signed manifest
+    # through `gh`; these tests fake the platform step, so the check is faked
+    # too (it is tested for real in tests/test_verify_release_files.py).
+    global _gate
+    _gate = mock.patch.object(R.VRF, "verify_channel", return_value=[])
+    _gate.start()
+
+
+def tearDownModule():
+    _gate.stop()
+
+
 class Tags(unittest.TestCase):
     def test_a_flavour_release_tag_and_its_base_tag(self):
         self.assertEqual(R.flavour_tags("v2.0.0-studio", "studio"), ("v2.0.0-studio", "v2.0.0"))
@@ -304,6 +317,36 @@ class CarryNeverOverwritesThisReleasesOwn(Recorder):
                     "--carry-from", "v2.0.0-studio"])
         self.assertEqual(carry.call_args.args[4],
                          frozenset({"manifest.windows-x64-studio.signed"}))
+
+
+class TheGate(Recorder):
+    """After the uploads, before manifests are carried or Latest moves, the
+    published files are checked against the signed manifest."""
+    def main(self, problems):
+        with mock.patch.object(R, "run", side_effect=self.fake_run), \
+             mock.patch.object(R, "create_flavour_release"), \
+             mock.patch.object(R, "do_platform"), \
+             mock.patch.object(R.VRF, "verify_channel", return_value=problems) as check, \
+             mock.patch.object(R, "carry_signed_manifests") as carry:
+            rc = R.main(["--work-dir", self.work, "v2.0.1-sales", "123", "--dev", "--flavour",
+                         "sales", "--target", SHA, "--only", "windows-x64",
+                         "--stage", "finish", "--carry-from", "v2.0.1-studio", "--make-latest"])
+        return rc, check, carry
+
+    def test_a_missing_file_fails_the_stage_and_latest_does_not_move(self):
+        rc, check, carry = self.main(["windows-x64-sales: MISSING _internal/pptx/templates/xlsx-icon.emf"])
+        self.assertEqual(rc, 1)
+        carry.assert_not_called()
+        self.assertFalse(any("release edit" in c for c in self.gh()))
+
+    def test_a_complete_release_goes_on_to_carry_and_latest(self):
+        rc, check, carry = self.main([])
+        self.assertEqual(rc, 0)
+        carry.assert_called_once()
+        self.assertEqual(self.gh()[-1], "gh release edit v2.0.1-sales -R AlphaKore5/prism_gui_dev --latest")
+        args = check.call_args.args
+        self.assertEqual(args[:2], ("AlphaKore5/prism_gui_dev", "v2.0.1-sales"))
+        self.assertEqual(args[2:4], ("v2.0.1", "windows-x64-sales"))
 
 
 class Command(Recorder):

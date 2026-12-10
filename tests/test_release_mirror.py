@@ -18,6 +18,19 @@ sys.path.insert(0, ROOT)
 import release_all as R                                   # noqa: E402
 
 
+def setUpModule():
+    # release_all now checks every published file against the signed manifest
+    # through `gh`; these tests fake the platform step, so the check is faked
+    # too (it is tested for real in tests/test_verify_release_files.py).
+    global _gate
+    _gate = mock.patch.object(R.VRF, "verify_channel", return_value=[])
+    _gate.start()
+
+
+def tearDownModule():
+    _gate.stop()
+
+
 class Mirror(unittest.TestCase):
     def setUp(self):
         self.work = tempfile.mkdtemp(prefix="mirror-")
