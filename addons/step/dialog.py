@@ -222,6 +222,13 @@ class StepDialog(PrismDialog):
         self._thread: list = []
         self._run_path = ""
         self._last_action = ""
+        # Which action THIS run is doing — fixed once in _generate(), never
+        # re-read from the segmented control while the run is still going.
+        # The control itself stays clickable mid-run (nothing should freeze
+        # on screen), so reading it live at completion time let a person
+        # flip Draft/Ask/Edit while a question was in flight and change what
+        # happened, or what the finished run was labelled, after the fact.
+        self._run_action = ""
         self._pending: dict | None = None
         self._awaiting = False
         self._stay_on_plan = False
@@ -326,11 +333,14 @@ class StepDialog(PrismDialog):
         opt_box = QFrame(self, Qt.Popup)
         self.opt_box = opt_box
         opt_box.setAttribute(Qt.WA_StyledBackground, True)
+        opt_box.setObjectName("stepOptions")
+        # Scoped to the box by name: a bare "QFrame { border }" also drew a
+        # box round every QLabel inside (a QLabel is a QFrame).
         opt_box.setStyleSheet(
-            "QFrame { background: #ffffff; border: 1px solid "
+            "QFrame#stepOptions { background: #ffffff; border: 1px solid "
             f"{theme.NEUTRAL[300]}; border-radius: 12px; }}"
-            "QLabel, QComboBox, QLineEdit { border-radius: 6px; }")
-        opt_box.setFixedWidth(330)
+            "QComboBox, QLineEdit { border-radius: 6px; }")
+        opt_box.setFixedWidth(360)
         opt_v = QVBoxLayout(opt_box)
         opt_v.setContentsMargins(14, 12, 14, 12)
         opt_v.setSpacing(theme.SPACE_2)
@@ -359,7 +369,8 @@ class StepDialog(PrismDialog):
         k_row.addWidget(QLabel(i18n.t("Bend K-factor")))
         self.k_edit = QLineEdit()
         self.k_edit.setPlaceholderText(f"default {self.sf._DEFAULT_K_FACTOR:g}")
-        self.k_edit.setMaximumWidth(110)
+        self.k_edit.setMinimumWidth(130)
+        self.k_edit.setMaximumWidth(150)
         self.k_edit.setText(str(self.cfg.get("step_k_factor") or ""))
         k_row.addWidget(self.k_edit)
         k_row.addStretch(1)
@@ -376,22 +387,30 @@ class StepDialog(PrismDialog):
         # density; the box can be overwritten for an alloy not in the list.
         # Nothing picked, the sheet lists the usual ones as before.
         dens_row = QHBoxLayout()
-        dens_row.addWidget(QLabel(i18n.t("Grade")))
+        self.grade_label = QLabel(i18n.t("Metal grade"))
+        dens_row.addWidget(self.grade_label)
         self.grade_combo = QComboBox()
         dens_row.addWidget(self.grade_combo, stretch=1)
-        self.density_edit = QLineEdit()
-        self.density_edit.setPlaceholderText("g/cm³")
-        self.density_edit.setMaximumWidth(80)
-        dens_row.addWidget(self.density_edit)
         opt_v.addLayout(dens_row)
+        dens_val_row = QHBoxLayout()
+        dens_val_row.addWidget(QLabel(i18n.t("Density")))
+        self.density_edit = QLineEdit()
+        self.density_edit.setPlaceholderText(i18n.t("e.g. 7.85"))
+        self.density_edit.setMinimumWidth(90)
+        self.density_edit.setMaximumWidth(110)
+        self.density_edit.setToolTip(i18n.t("Filled in when you pick a grade. Type your own for an alloy not in the list."))
+        dens_val_row.addWidget(self.density_edit)
+        dens_val_row.addWidget(QLabel("g/cm³"))
+        dens_val_row.addStretch(1)
+        opt_v.addLayout(dens_val_row)
         self._fill_grades(self.cfg.get("step_material") or "",
                           str(self.cfg.get("step_density") or ""))
         self.grade_combo.currentIndexChanged.connect(lambda _i: self._on_grade())
         self.mode_combo.currentTextChanged.connect(
             lambda _t: self._fill_grades("", ""))
-        dens_note = QLabel(i18n.t("The weight on the sheet and in Excel uses this "
-                                  "density (g/cm³). Leave it on \"Not chosen\" to "
-                                  "see the usual materials side by side."))
+        dens_note = QLabel(i18n.t("Used for the weight on the drawing and in Excel. "
+                                  "Not sure? Leave \"Not chosen\" and Prism shows "
+                                  "the weight in the common materials."))
         dens_note.setWordWrap(True)
         dens_note.setStyleSheet(f"color: {theme.NEUTRAL[600]}; font-size: 12px;"
                                 " border: none;")
@@ -1771,6 +1790,15 @@ class StepDialog(PrismDialog):
                 return key
         return "draft"
 
+    def _doing(self) -> str:
+        """What THIS run is doing. Sites that decide the run's own outcome
+        (dispatch, the catalog note, is_edit, the saved label) read this
+        instead of the live segmented control, so flipping Draft/Ask/Edit
+        mid-run can no longer change a run already under way. Falls back to
+        the live control when no run has set it yet (a test driving _finish
+        or _on_measured directly, or any call before the first _generate)."""
+        return self._run_action or self._action()
+
     def _sync_generate_label(self):
         label, icon = ACTION_BUTTON[self._action()]
         self.generate_btn.setText(i18n.t(label))
@@ -1890,11 +1918,14 @@ class StepDialog(PrismDialog):
     def _fill_grades(self, chosen: str, density: str):
         """The grade list for the current metal/plastic choice, with
         `chosen` (a name, or _OTHER_GRADE) selected and `density` in the box."""
+        if hasattr(self, "grade_label"):
+            self.grade_label.setText(i18n.t("Plastic type") if self._mode() == "plastic"
+                                     else i18n.t("Metal grade"))
         self.grade_combo.blockSignals(True)
         self.grade_combo.clear()
         self.grade_combo.addItem(i18n.t("Not chosen"), "")
         for name, dens in getattr(self.sf, "MATERIALS", {}).get(self._mode(), []):
-            self.grade_combo.addItem(f"{name} — {dens:g}", name)
+            self.grade_combo.addItem(name, name)
         self.grade_combo.addItem(i18n.t("Other (type the density)"), self._OTHER_GRADE)
         i = self.grade_combo.findData(chosen) if chosen else 0
         self.grade_combo.setCurrentIndex(max(i, 0))
@@ -1966,6 +1997,7 @@ class StepDialog(PrismDialog):
         if not self.paths:
             return
         action = self._action()
+        self._run_action = action      # fixed for this run, see __init__
         question = self.ask.text().strip()
         if action in ("ask", "edit"):
             if not question:
@@ -2047,7 +2079,7 @@ class StepDialog(PrismDialog):
                     except Exception:                   # noqa: BLE001
                         pass
         catalog_note = (self._catalog_lookup_note()
-                       if self._action() == "draft" else "")
+                       if self._doing() == "draft" else "")
         if catalog_note:
             blocks.append(catalog_note)
             self._notes.append(catalog_note)
@@ -2130,7 +2162,7 @@ class StepDialog(PrismDialog):
             return
         self._current = self._queue.pop(0)
         {"draft": self._draft, "ask": self._ask,
-         "edit": self._ask}[self._action()](self._current)
+         "edit": self._ask}[self._doing()](self._current)
 
     # ── draft ───────────────────────────────────────────────────────────
 
@@ -2366,13 +2398,13 @@ class StepDialog(PrismDialog):
         key = f"ask · {report['stem']}"
         self._responses[key] = [suggestions]
         self._stage_agents_map[key] = agent
-        is_edit = self._action() == "edit"
+        is_edit = self._doing() == "edit"
         question = self.ask.text().strip()
         self._followups = []
         self._thread = self._load_conversation(m) + [
             (i18n.t("You asked"), question), (agent, suggestions)]
         self._save_conversation(m, self._thread)
-        self._live = SES.live_turn(self._action(), report["file"], question,
+        self._live = SES.live_turn(self._doing(), report["file"], question,
                                    suggestions, agent=agent)
         self._show_live()
         self._show_tab(1)
@@ -2702,6 +2734,10 @@ class StepDialog(PrismDialog):
             self._show_live()
         if popup is not None:
             popup.set_busy(False)
+            # A follow-up just built a real modified file — the run is an
+            # Edit now, whatever it was first labelled (e.g. a plain Draft
+            # that a later chat message turned into a change).
+            self._last_action = "edit"
             self._persist_run()
             self._refresh_chat()
             self._render_models()
@@ -2749,7 +2785,7 @@ class StepDialog(PrismDialog):
             pass
 
     def _finish(self):
-        action = self._action()
+        action = self._doing()
         self._set_busy(False, i18n.t("Done. ") + (
             " ".join(self._notes) if self._notes
             else i18n.t("Measured from the geometry itself — not by an AI.")))
@@ -2816,6 +2852,11 @@ class StepDialog(PrismDialog):
         message_line = "" if busy else message   # the loader carries it while busy
         self.generate_btn.setEnabled(
             not busy and bool(self.paths) and not self._awaiting)
+        # Draft/Ask/Edit is fixed for a run the moment it starts (_run_action,
+        # __init__) — locking the switch too means what a person SEES is
+        # never out of step with what is actually happening.
+        for radio in self._action_buttons.values():
+            radio.setEnabled(not busy)
         self.status.setText(message_line)
 
     def _open_folder(self):
