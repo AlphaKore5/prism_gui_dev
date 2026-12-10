@@ -18,6 +18,7 @@ itself stays in the inquiry window (it owns the worker and the register).
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -55,7 +56,73 @@ def inquiry_text(row: dict, message=None) -> str:
         except Exception:                               # noqa: BLE001
             pass
     parts.append(picture_text(row))
+    parts.append(document_text(row))
     return "\n".join(p for p in parts if p)
+
+
+_UNIT_QTY = re.compile(r"(?<![\w.,])\d[\d,]*(?:\.\d+)?\s*(?:pcs?|pieces?|nos?|numbers?|units?|sets?|pairs?)\.?(?![\w])",
+                       re.I)
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def uncoded_items(text: str, requests: list) -> list[str]:
+    """The lines of an inquiry that ask for something (words and a quantity with its unit) but name no code the
+    rate list matched -- so a quotation built from the codes does not quietly leave them out (5-Dec-2026: an RFQ's
+    third line, a custom SS 316 spring with sizes and "Qty 3000 nos" and no code, vanished from a 2-line quote). A
+    line that carries on from the one above ("...free length 22 mm," / "total coils 12, SS 316  Qty 3000 nos") is
+    shown with it. The same line read twice is listed once."""
+    codes = [_squash(r.item.code) for r in requests if getattr(r.item, "code", "")]
+
+    def names_code(line: str) -> bool:
+        flat = _squash(line)
+        return any(code and code in flat for code in codes)
+
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    out, seen = [], set()
+    for i, line in enumerate(lines):
+        if not line or names_code(line) or not _UNIT_QTY.search(line):
+            continue
+        if not re.search(r"[A-Za-z]{3,}", _UNIT_QTY.sub("", line).replace("Qty", "").replace("qty", "")):
+            continue                                        # "250 nos" alone: a column of a coded row, not an item
+        prev = lines[i - 1] if i else ""
+        if prev and not names_code(prev) and not _UNIT_QTY.search(prev) and re.search(r"\d", prev) and len(prev) < 160:
+            line = prev + " " + line
+        key = _squash(line)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(re.sub(r"\s{2,}", " ", line)[:200])
+    return out
+
+
+_DOCUMENT_EXTS = (".pdf", ".docx", ".txt", ".csv")
+
+
+def document_text(row: dict) -> str:
+    """The words inside the PDF, Word and text files attached to this inquiry (the register's Drawing column names
+    them; they sit in its folder), or "". 5-Dec-2026: an RFQ whose codes and quantities were all in the attached PDF
+    reached the quote window as "details in attached RFQ" -- pictures were read, documents never were. A scanned PDF
+    has no text and adds nothing; a file that cannot be read is skipped."""
+    folder = row.get("Folder", "")
+    names = [n.strip() for n in (row.get("Drawing") or "").split(",") if n.strip()]
+    if not folder or not names:
+        return ""
+    files = CB.get_files()
+    out = []
+    for name in names:
+        path = os.path.join(folder, name)
+        if not name.lower().endswith(_DOCUMENT_EXTS) or not os.path.isfile(path):
+            continue
+        try:
+            text = files.attach(path).get("text") or ""
+        except Exception:                               # noqa: BLE001
+            continue
+        if text.strip():
+            out.append(text)
+    return "\n".join(out)
 
 
 def picture_text(row: dict) -> str:

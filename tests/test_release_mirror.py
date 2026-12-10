@@ -18,6 +18,19 @@ sys.path.insert(0, ROOT)
 import release_all as R                                   # noqa: E402
 
 
+def setUpModule():
+    # release_all now checks every published file against the signed manifest
+    # through `gh`; these tests fake the platform step, so the check is faked
+    # too (it is tested for real in tests/test_verify_release_files.py).
+    global _gate
+    _gate = mock.patch.object(R.VRF, "verify_channel", return_value=[])
+    _gate.start()
+
+
+def tearDownModule():
+    _gate.stop()
+
+
 class Mirror(unittest.TestCase):
     def setUp(self):
         self.work = tempfile.mkdtemp(prefix="mirror-")
@@ -212,6 +225,28 @@ class Channels(unittest.TestCase):
         for repo in (R.DEV_REPO, "someone/prism_gui_dev"):
             with self.subTest(repo=repo), self.assertRaises(ValueError):
                 R.resolve_channel(repo, None, False, False)
+
+    def test_a_production_flavour_goes_to_the_organisation_alone_with_u1(self):
+        for flavour in R.FLAVOURS:
+            self.assertEqual(R.resolve_channel(None, None, False, False, flavour),
+                             ("AlphaKore5/prism_gui", [], "u1"))
+
+    def test_a_production_flavour_refuses_everything_else(self):
+        for repo in (R.DEV_REPO, "someone/prism_gui_dev", "HitarthTrivedi/prism_gui", "a/b"):
+            with self.subTest(repo=repo), self.assertRaises(ValueError):
+                R.resolve_channel(repo, None, False, False, "studio")
+        with self.assertRaises(ValueError):
+            R.resolve_channel(None, ["HitarthTrivedi/prism_gui"], False, False, "sales")
+
+    def test_dev_flavours_are_unchanged_by_the_production_rule(self):
+        self.assertEqual(R.resolve_channel(None, None, False, True, "studio"), (R.DEV_REPO, [], "udev2"))
+        for repo in R.PROD_REPOS:
+            with self.subTest(repo=repo), self.assertRaises(ValueError):
+                R.resolve_channel(repo, None, False, True, "studio")
+
+    def test_the_complete_release_keeps_hitarths_repo_as_source_for_the_bridge(self):
+        self.assertEqual(R.resolve_channel("HitarthTrivedi/prism_gui", None, True, False),
+                         ("HitarthTrivedi/prism_gui", [], "u1"))
 
     def test_no_mirror_still_works_for_prod(self):
         self.assertEqual(R.resolve_channel(None, None, True, False)[1], [])

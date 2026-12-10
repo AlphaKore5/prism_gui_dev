@@ -553,7 +553,8 @@ jobs:
         shell: bash
         run: |
           set -e
-          python packaging/flatten_update_assets.py "$UPDATE_ROOT" dist/update-assets "$UPDATE_CHANNEL"
+          python packaging/flatten_update_assets.py "$UPDATE_ROOT" dist/update-assets "$UPDATE_CHANNEL" \
+            --manifest "dist/manifest.${UPDATE_CHANNEL}.unsigned.json"
 
       # "complete" keeps the name it always had (prism-<os>); a flavour adds
       # itself (prism-sales-<os>). The release job only ever runs on a tag, and

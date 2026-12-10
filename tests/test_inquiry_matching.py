@@ -164,6 +164,21 @@ class SplitFreeTextLinesReadsAnItemisedListNoCode(unittest.TestCase):
         self.assertEqual(
             quoting.split_free_text_lines("this product, 10 nos"), [])
 
+    def test_a_date_or_a_reference_is_not_a_quantity(self):
+        # 5-Dec-2026: "send your quotation by 12-Dec-2026" was quoted as 2026 pieces.
+        for text in ("Kindly send your quotation by 12-Dec-2026.", "Quote by 12/12/2026 please",
+                     "Delivery before 5 Jan - 2027", "Our ref BP-RFQ-2026/311"):
+            self.assertEqual(quoting.split_free_text_lines(text), [], text)
+
+    def test_the_same_line_read_twice_is_one_line(self):
+        # The mail is in the register's notes and in the inquiry's history: one item, not two.
+        out = quoting.split_free_text_lines("Hose clamps 25 mm : 1000 nos\nHose clamps 25 mm : 1000 nos")
+        self.assertEqual([(d, q) for d, q, _ in out], [("Hose clamps 25 mm", Decimal(1000))])
+
+    def test_an_em_dash_separates_like_a_hyphen(self):
+        out = quoting.split_free_text_lines("Spring washers M8 — 5000 nos")
+        self.assertEqual([(d, q) for d, q, _ in out], [("Spring washers M8", Decimal(5000))])
+
     def test_lines_separated_by_real_newlines_split_the_same_way(self):
         text = "SS Locker (4 Comp): 10\nSS Lab Modular (single): 6\n"
         out = quoting.split_free_text_lines(text)

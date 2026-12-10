@@ -34,7 +34,9 @@ from dataclasses import dataclass
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-PROD_REPO = "HitarthTrivedi/prism_gui"
+PROD_REPO = "HitarthTrivedi/prism_gui"          # the bridge: what 1.6.10 reads
+ORG_REPO = "AlphaKore5/prism_gui"               # production: where the flavour releases live
+FLAVOURS = ("studio", "sales", "engineering")
 DEV_REPO = "AlphaKore5/prism_gui_dev"
 LICENCE_SERVER = "https://prism-license-server.onrender.com"
 OLDEST_CUSTOMER_VERSION = "1.6.10"
@@ -74,18 +76,32 @@ def check_version(version: str, prod_tags: list[str]) -> Result:
         return Result(FAIL, "version", f"{version} is not newer than {OLDEST_CUSTOMER_VERSION}, so 1.6.10 would never offer it")
     newest = max((version_tuple(t) for t in prod_tags if version_tuple(t)), default=())
     if f"v{version}" in prod_tags:
-        return Result(FAIL, "version", f"v{version} already exists on {PROD_REPO}; production versions are never reused")
+        return Result(FAIL, "version", f"v{version} already exists on {PROD_REPO} or {ORG_REPO}; production versions are never reused")
     if newest and have <= newest:
         return Result(FAIL, "version", f"{version} is not newer than the newest production tag v{'.'.join(map(str, newest))}")
     return Result(PASS, "version", f"{version} is newer than every production tag (newest v{'.'.join(map(str, newest)) or '?'})")
 
 
-def prod_tags() -> list[str]:
-    out = _run("git", "ls-remote", "--tags", "--refs", f"https://github.com/{PROD_REPO}.git", timeout=60)
+def _repo_tags(repo: str) -> list[str]:
+    out = _run("git", "ls-remote", "--tags", "--refs", f"https://github.com/{repo}.git", timeout=60)
     if out.returncode != 0:
         return []
     return [line.split("refs/tags/")[-1] for line in out.stdout.splitlines()
             if "assets" not in line and "refs/tags/" in line]
+
+
+def _strip_flavour(tag: str) -> str:
+    for f in FLAVOURS:
+        if tag.endswith("-" + f):
+            return tag[: -len(f) - 1]
+    return tag
+
+
+def prod_tags() -> list[str]:
+    """Every production version tag: the bridge repo's and the organisation's. A
+    flavour's `v2.0.1-studio` counts as the version `v2.0.1` (a version number is
+    never reused, whichever build used it)."""
+    return sorted({_strip_flavour(t) for repo in (PROD_REPO, ORG_REPO) for t in _repo_tags(repo)})
 
 
 def check_tree_clean() -> Result:
@@ -116,25 +132,59 @@ def shipped_changes(paths: list[str]) -> list[str]:
             if p in PUBLISHING or not any(p == n or p.startswith(n) for n in NON_SHIPPING)]
 
 
-def check_dev_tag(version: str) -> Result:
-    """The dev release of THIS version was built from THIS commit, or from an earlier one that differs
-    only in files that do not ship (docs, tests, tools)."""
-    head = _run("git", "rev-parse", "HEAD").stdout.strip()
-    out = _run("git", "ls-remote", f"https://github.com/{DEV_REPO}.git", f"refs/tags/v{version}", f"refs/tags/v{version}^{{}}")
-    shas = [line.split()[0] for line in out.stdout.splitlines() if line.strip()]
+def _dev_tag_verdict(tag: str, shas: list[str], head: str) -> Result:
+    """Was the dev tag `tag` (whose commit ids are `shas`) built from HEAD, or from an
+    ancestor that differs only in files that do not ship?"""
     if not shas:
-        return Result(FAIL, "dev release", f"no tag v{version} on the dev repo: this commit has not been through a dev release, and only what was tested is promoted")
+        return Result(FAIL, "dev release", f"no tag {tag} on the dev repo: this commit has not been through a dev release, and only what was tested is promoted")
     if head in shas:
-        return Result(PASS, "dev release", f"v{version} on the dev repo is exactly this commit ({head[:8]})")
+        return Result(PASS, "dev release", f"{tag} on the dev repo is exactly this commit ({head[:8]})")
     for sha in shas:
         if _run("git", "merge-base", "--is-ancestor", sha, "HEAD").returncode != 0:
             continue
         changed = _run("git", "diff", "--name-only", sha, "HEAD").stdout.split()
         shipped = shipped_changes(changed)
         if not shipped:
-            return Result(PASS, "dev release", f"v{version} was built from {sha[:8]}; since then only docs, tests and tools changed ({len(changed)} files), nothing that ships")
-        return Result(FAIL, "dev release", f"code that ships changed since the dev release v{version} ({sha[:8]}): {', '.join(shipped[:4])}. Promote what was tested")
-    return Result(FAIL, "dev release", f"the dev tag v{version} is not an ancestor of HEAD ({head[:8]}); promote what was tested")
+            return Result(PASS, "dev release", f"{tag} was built from {sha[:8]}; since then only docs, tests and tools changed ({len(changed)} files), nothing that ships")
+        return Result(FAIL, "dev release", f"code that ships changed since the dev release {tag} ({sha[:8]}): {', '.join(shipped[:4])}. Promote what was tested")
+    return Result(FAIL, "dev release", f"the dev tag {tag} is not an ancestor of HEAD ({head[:8]}); promote what was tested")
+
+
+def _dev_tag_shas(tag: str) -> list[str]:
+    out = _run("git", "ls-remote", f"https://github.com/{DEV_REPO}.git", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+    return [line.split()[0] for line in out.stdout.splitlines() if line.strip()]
+
+
+def check_dev_tag(version: str) -> Result:
+    """The dev release of THIS version was built from THIS commit, or from an earlier one that differs
+    only in files that do not ship (docs, tests, tools)."""
+    head = _run("git", "rev-parse", "HEAD").stdout.strip()
+    return _dev_tag_verdict(f"v{version}", _dev_tag_shas(f"v{version}"), head)
+
+
+def check_dev_flavour_tags(version: str) -> Result:
+    """A flavour release (v<version>-studio, -sales, -engineering) has been through the dev
+    repo: ALL THREE tags exist and each was built from this commit (or one differing only in
+    files that do not ship). Promoting two of three would leave one flavour on the old build."""
+    head = _run("git", "rev-parse", "HEAD").stdout.strip()
+    verdicts = {f: _dev_tag_verdict(f"v{version}-{f}", _dev_tag_shas(f"v{version}-{f}"), head) for f in FLAVOURS}
+    bad = {f: r for f, r in verdicts.items() if r.status != PASS}
+    if bad:
+        return Result(FAIL, "dev release", "; ".join(f"{f}: {r.detail}" for f, r in bad.items()))
+    return Result(PASS, "dev release", f"all of {', '.join(f'v{version}-{f}' for f in FLAVOURS)} are on the dev repo, built from this commit "
+                                       "or one that differs only in docs, tests and tools")
+
+
+def check_dev_release(version: str) -> tuple[Result, bool]:
+    """(result, is_flavour_release). The plain v<version> dev tag is the old way; a complete set
+    of v<version>-<flavour> tags is the way since 2.0. If the plain tag does not pass but ANY
+    flavour tag exists, judge the flavours."""
+    plain = check_dev_tag(version)
+    if plain.status == PASS:
+        return plain, False
+    if any(_dev_tag_shas(f"v{version}-{f}") for f in FLAVOURS):
+        return check_dev_flavour_tags(version), True
+    return plain, False
 
 
 def check_engine_commit() -> Result:
@@ -173,6 +223,21 @@ def check_workflow_gate(text: str | None = None) -> Result:
     if "tests" not in needs or "build" not in needs:
         return Result(FAIL, "release gate", f"the release job must wait for the builds AND the tests (needs: {needs or 'unknown'})")
     return Result(PASS, "release gate", "the release job waits for the builds and the tests")
+
+
+def check_prod_publish_workflow(text: str | None = None) -> Result:
+    """The production flavour publisher exists, runs only on the organisation repository, never
+    on a dev or fork, and cannot be told to use the dev key."""
+    if text is None:
+        path = os.path.join(ROOT, ".github", "workflows", "publish-flavour-prod.yml")
+        if not os.path.exists(path):
+            return Result(FAIL, "production publisher", ".github/workflows/publish-flavour-prod.yml is missing")
+        text = open(path, encoding="utf-8").read()
+    if f"github.repository == '{ORG_REPO}'" not in text:
+        return Result(FAIL, "production publisher", f"it must run only when github.repository == '{ORG_REPO}'")
+    if re.search(r"--dev\b", re.sub(r"(?m)^\s*#.*$", "", text)):
+        return Result(FAIL, "production publisher", "it passes --dev: that would sign with the dev key")
+    return Result(PASS, "production publisher", f"publish-flavour-prod.yml runs only on {ORG_REPO} and never passes --dev")
 
 
 def check_old_client_tests() -> Result:
@@ -269,16 +334,51 @@ THE DAY YOU SAY "MOVE TO PROD" (each step names who must act; nothing here has b
 """
 
 
+def plan_flavours_text(version: str) -> str:
+    return f"""
+THE DAY YOU SAY "MOVE TO PROD", FOR THE THREE FLAVOURS (each step names who must act; nothing here has been done)
+  Production is {ORG_REPO}. Tags are the dev tags, unchanged: v{version}-studio, v{version}-sales, v{version}-engineering.
+  1. You say so.                                       -> nothing customers can see changes yet
+  2. Push this exact commit to {ORG_REPO} (main), then for each flavour run the manual build
+       (Build desktop apps > Run workflow, flavour = studio / sales / engineering) on that commit.
+       [needs your explicit OK in that message]   The tag is created by step 3, not pushed by hand.
+  3. Per flavour, three stages (publish-flavour-prod.yml does open and finish on GitHub; only sign is yours):
+       open    Actions > "Publish a flavour release (production)" stage=open     (installers + unsigned manifests)
+       sign    [you: offline, human, key u1; never CI, never Claude]
+               python3 devtools/release_all.py v{version}-<flavour> <run id> --flavour <flavour> --target <40-char commit> --stage sign
+       finish  the same workflow with stage=finish; carry_from = the other two flavours' tags (once they exist);
+               make_latest = true on the LAST one only. ONE latest release must carry all three signed manifests.
+  4. Verify the three channels from outside (public URLs, no key): each of
+       https://github.com/{ORG_REPO}/releases/latest/download/manifest.<os>-<arch>-<flavour>.signed
+       must download and verify with the production keys, on every platform you ship.
+  5. THE BRIDGE for 1.6.10 (one release, then Hitarth's repo is retired). 1.6.10 reads {PROD_REPO} and the complete
+       channel's names only; a flavour release is invisible to it. So the bridge is a COMPLETE-channel release:
+       python3 devtools/release_all.py v{version} <run id of a Complete build> --repo {PROD_REPO} --no-mirror
+       (--no-mirror: a copy on {ORG_REPO} would take over "latest" from the flavours), then
+       python3 devtools/check_as_old_client.py --expect-version {version}      (must say PASS on every platform)
+       What the bridge installs for a 1.6.10 customer is the owner's decision: see docs/PROMOTING-TO-PROD.md.
+  6. Update your own machines (real Windows, then Mac), then phone the first customers.
+  7. Raise Production's latest version in the licence console only after steps 4 and 5 pass.
+"""
+
+
 def run(args) -> int:
     version = current_version()
     results: list[Result] = []
     tags = prod_tags()
     results.append(check_version(version, tags))
-    results += [check_tree_clean(), check_dev_tag(version), check_engine_commit(),
+    dev_result, flavours = check_dev_release(version)
+    results += [check_tree_clean(), dev_result, check_engine_commit(),
                 check_channel_defaults(), check_workflow_gate()]
+    if flavours:
+        results.append(check_prod_publish_workflow())
     if not args.skip_tests:
         results.append(check_old_client_tests())
-    if args.dev_proof:
+    if args.dev_proof and flavours:
+        results.append(Result(WARN, "dev release as a 1.6.10 client",
+                              "not applicable to flavour releases: 1.6.10 cannot read a flavour channel; "
+                              "the bridge (a Complete release to " + PROD_REPO + ") is what check_as_old_client.py proves"))
+    elif args.dev_proof:
         results.append(check_dev_proof(version))
     results += [check_licence_server(), check_open_issues()]
     results += manual_steps(version)
@@ -290,7 +390,7 @@ def run(args) -> int:
     failed = [r for r in results if r.status == FAIL]
     print()
     print("NOT READY: " + ", ".join(r.name for r in failed) if failed else "READY: nothing blocks promotion (read the WARN and MANUAL lines).")
-    print(plan_text(version))
+    print(plan_flavours_text(version) if flavours else plan_text(version))
     return 1 if failed else 0
 
 

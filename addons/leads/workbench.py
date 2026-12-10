@@ -2543,10 +2543,11 @@ class LeadsWorkbench(QWidget):
                           "title. Find e-mails then gets the e-mail and full name of the people you pick — "
                           "about one Apollo credit each.").format(n=self._target.value())
             if _monid_ready(self.cfg):
-                # The run asks Monid instead when Apollo refuses this key (workers.SourceWorker), so that spend is
-                # named here too.
-                cost += " " + i18n.t("If Apollo refuses your key, your Monid wallet is used instead — about ₹{p} "
-                                     "for each person revealed.").format(p=f"{_REVEAL_RS:g}")
+                # Only the SEARCH asks Monid instead when Apollo refuses this key (workers.SourceWorker); the reveal
+                # (workers.LeadsRevealWorker) keeps the refused key and fails, so it must not be promised here.
+                # 5-Dec-2026 review of PR #67 (issue #23).
+                cost += " " + i18n.t("If Apollo refuses your key, the search runs through your Monid wallet at no "
+                                     "charge instead, but Find e-mails needs a working Apollo key.")
         else:
             n, more = self._searches(spec, companies)
             if companies and n == 1:

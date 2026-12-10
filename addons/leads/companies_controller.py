@@ -309,7 +309,9 @@ class CompaniesController(QObject):
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
                 w = csv.writer(f)
                 w.writerow(header)
-                w.writerows(rows)
+                # A company's name or description is a stranger's text: never a formula (issue #23, finding 6).
+                from prospector.exports import safe_cell
+                w.writerows([safe_cell(v) for v in row] for row in rows)
         except OSError as e:
             self._say(i18n.t("Couldn't write {path}: {err}. If it is open in Excel, close "
                              "it and try again.").format(path=path, err=e))

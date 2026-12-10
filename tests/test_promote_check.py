@@ -148,6 +148,137 @@ class TheEngineFolder(unittest.TestCase):
             self.assertEqual(P.check_tree_clean().status, P.PASS)
 
 
+class TheFlavourDevRelease(unittest.TestCase):
+    """A flavour release is v<ver>-studio / -sales / -engineering on the dev repo, never a plain v<ver>."""
+
+    def fake(self, tags, head="aaaa1111", ancestor=True, changed=()):
+        def run(*cmd, **kw):
+            if cmd[:2] == ("git", "rev-parse"):
+                return mock.Mock(stdout=head + "\n", returncode=0)
+            if cmd[:2] == ("git", "ls-remote"):
+                lines = [f"{sha}\trefs/tags/{t}" for t, sha in tags.items()
+                         if any(a == f"refs/tags/{t}" for a in cmd)]
+                return mock.Mock(stdout="\n".join(lines), returncode=0)
+            if cmd[:2] == ("git", "merge-base"):
+                return mock.Mock(stdout="", returncode=0 if ancestor else 1)
+            return mock.Mock(stdout="\n".join(changed), returncode=0)
+        return mock.patch.object(P, "_run", side_effect=run)
+
+    ALL = {"v2.0.1-studio": "aaaa1111", "v2.0.1-sales": "aaaa1111", "v2.0.1-engineering": "aaaa1111"}
+
+    def test_the_plain_tag_check_still_fails_for_a_flavour_only_release(self):
+        with self.fake(self.ALL):
+            self.assertEqual(P.check_dev_tag("2.0.1").status, P.FAIL)
+
+    def test_a_complete_set_of_flavour_tags_on_this_commit_passes(self):
+        with self.fake(self.ALL):
+            result, flavours = P.check_dev_release("2.0.1")
+        self.assertEqual((result.status, flavours), (P.PASS, True))
+
+    def test_a_missing_flavour_blocks_and_names_it(self):
+        tags = {k: v for k, v in self.ALL.items() if not k.endswith("sales")}
+        with self.fake(tags):
+            result, flavours = P.check_dev_release("2.0.1")
+        self.assertEqual((result.status, flavours), (P.FAIL, True))
+        self.assertIn("sales", result.detail)
+        self.assertIn("v2.0.1-sales", result.detail)
+
+    def test_shipped_code_changed_since_one_flavours_build_blocks(self):
+        tags = dict(self.ALL, **{"v2.0.1-studio": "bbbb2222"})
+        with self.fake(tags, changed=["main_window.py"]):
+            result, _ = P.check_dev_release("2.0.1")
+        self.assertEqual(result.status, P.FAIL)
+        self.assertIn("main_window.py", result.detail)
+
+    def test_only_docs_tests_and_tools_since_the_flavour_builds_passes(self):
+        tags = {k: "bbbb2222" for k in self.ALL}
+        with self.fake(tags, changed=["docs/a.md", "tests/t.py", "devtools/promote_check.py"]):
+            result, flavours = P.check_dev_release("2.0.1")
+        self.assertEqual((result.status, flavours), (P.PASS, True))
+
+    def test_a_publisher_change_since_the_flavour_builds_blocks(self):
+        tags = {k: "bbbb2222" for k in self.ALL}
+        with self.fake(tags, changed=["devtools/release_all.py"]):
+            self.assertEqual(P.check_dev_release("2.0.1")[0].status, P.FAIL)
+
+    def test_no_dev_tag_at_all_is_the_old_failure_not_a_flavour_one(self):
+        with self.fake({}):
+            result, flavours = P.check_dev_release("2.0.1")
+        self.assertEqual((result.status, flavours), (P.FAIL, False))
+
+    def test_a_plain_dev_tag_is_still_judged_the_old_way(self):
+        with self.fake({"v2.0.1": "aaaa1111"}):
+            result, flavours = P.check_dev_release("2.0.1")
+        self.assertEqual((result.status, flavours), (P.PASS, False))
+
+    def test_a_flavour_tag_counts_as_its_version_in_the_reuse_check(self):
+        self.assertEqual(P._strip_flavour("v2.0.1-studio"), "v2.0.1")
+        self.assertEqual(P._strip_flavour("v2.0.1"), "v2.0.1")
+        self.assertEqual(P.check_version("2.0.1", ["v1.6.10", "v2.0.1"]).status, P.FAIL)
+
+    def test_prod_tags_read_both_production_repos(self):
+        seen = []
+        def tags(repo):
+            seen.append(repo)
+            return {P.PROD_REPO: ["v1.6.10"], P.ORG_REPO: ["v2.0.0-studio", "v2.0.0-sales"]}[repo]
+        with mock.patch.object(P, "_repo_tags", side_effect=tags):
+            self.assertEqual(P.prod_tags(), ["v1.6.10", "v2.0.0"])
+        self.assertEqual(set(seen), {"HitarthTrivedi/prism_gui", "AlphaKore5/prism_gui"})
+
+
+class TheProductionPublisher(unittest.TestCase):
+    def test_the_real_workflow_passes(self):
+        self.assertEqual(P.check_prod_publish_workflow().status, P.PASS)
+
+    def test_a_workflow_that_can_run_anywhere_fails(self):
+        self.assertEqual(P.check_prod_publish_workflow("jobs:\n  publish:\n    runs-on: x\n").status, P.FAIL)
+
+    def test_a_workflow_for_the_dev_repo_fails(self):
+        text = "if: github.repository == 'AlphaKore5/prism_gui_dev'\n"
+        self.assertEqual(P.check_prod_publish_workflow(text).status, P.FAIL)
+
+    def test_a_workflow_that_passes_dev_fails_but_a_comment_about_it_does_not(self):
+        base = "if: github.repository == 'AlphaKore5/prism_gui'\n"
+        self.assertEqual(P.check_prod_publish_workflow(base + "args=(--dev --flavour x)\n").status, P.FAIL)
+        self.assertEqual(P.check_prod_publish_workflow(base + "# never passes --dev\n").status, P.PASS)
+
+
+class TheFlavourPlan(unittest.TestCase):
+    def test_it_names_every_tag_the_bridge_and_who_acts(self):
+        text = P.plan_flavours_text("2.0.1")
+        for expected in ("v2.0.1-studio", "v2.0.1-sales", "v2.0.1-engineering", "AlphaKore5/prism_gui",
+                         "--stage sign", "offline, human", "key u1", "needs your explicit OK",
+                         "--repo HitarthTrivedi/prism_gui --no-mirror",
+                         "check_as_old_client.py --expect-version 2.0.1", "make_latest = true on the LAST one only",
+                         "publish-flavour-prod.yml"):
+            self.assertIn(expected, text)
+        self.assertNotIn("--dev", text)
+
+    def test_the_run_prints_the_flavour_plan_only_for_a_flavour_release(self):
+        def go(flavours):
+            ok = P.Result(P.PASS, "x")
+            out = []
+            with mock.patch.object(P, "prod_tags", return_value=[]), \
+                 mock.patch.object(P, "check_version", return_value=ok), \
+                 mock.patch.object(P, "check_tree_clean", return_value=ok), \
+                 mock.patch.object(P, "check_dev_release", return_value=(ok, flavours)), \
+                 mock.patch.object(P, "check_engine_commit", return_value=ok), \
+                 mock.patch.object(P, "check_channel_defaults", return_value=ok), \
+                 mock.patch.object(P, "check_workflow_gate", return_value=ok), \
+                 mock.patch.object(P, "check_prod_publish_workflow", return_value=ok) as pub, \
+                 mock.patch.object(P, "check_licence_server", return_value=ok), \
+                 mock.patch.object(P, "check_open_issues", return_value=ok), \
+                 mock.patch("builtins.print", side_effect=lambda *a, **k: out.append(" ".join(map(str, a)))):
+                P.main(["--skip-tests"])
+            return "\n".join(out), pub.called
+        text, checked = go(True)
+        self.assertIn("FOR THE THREE FLAVOURS", text)
+        self.assertTrue(checked)
+        text, checked = go(False)
+        self.assertNotIn("FOR THE THREE FLAVOURS", text)
+        self.assertFalse(checked)
+
+
 class TheReport(unittest.TestCase):
     def test_the_plan_names_the_version_and_who_must_act(self):
         text = P.plan_text("1.6.99")

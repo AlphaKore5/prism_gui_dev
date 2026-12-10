@@ -50,15 +50,19 @@ once Playwright's Chromium is in the bundle) — 863 of those files silently
 never made it onto the release at all, `gh release upload` still exited 0,
 and nobody noticed until an actual update attempt was watched fail.
 
-Uploads happen in small batches (BATCH_SIZE files per `gh release upload`
-call), each one followed by re-listing what the release ACTUALLY has —
-via the paginated assets API, never `gh release view --json assets`, which
-silently returns an incomplete list once a release has hundreds of assets
-(confirmed against the real API; this is exactly how those 863 missing
-files went undetected the first time). Any file still missing after all
-batches gets one more individual retry pass. This is slow — real, not a
-bug in this script — but a dropped connection now costs at most one batch,
-not the other 90% of a thousand-file upload silently vanishing.
+Uploads go one file per request, UPLOAD_PAUSE seconds apart, and each
+part is re-listed afterwards via the paginated assets API — never
+`gh release view --json assets`, which silently returns an incomplete list
+once a release has hundreds of assets (this is exactly how those 863
+missing files went undetected the first time). A half-finished upload left
+by an earlier run (state "starter") is deleted and sent again.
+
+GitHub limits how fast one token may create content. Production 2.0.1
+(ISS-052) uploaded 40 files per call as fast as it could and kept going
+after the first refusal; GitHub then allowed fewer files each hour, down
+to ~400. So the FIRST rate-limit refusal stops the whole run (every
+platform), and it says to re-run in about an hour: resume picks up
+exactly where it stopped. A network error or a 5xx is retried in place.
 
 Idempotent per platform: skips one whose assets-release already has every
 file the signed manifest calls for, so a run that fails partway through
@@ -72,6 +76,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 # Windows consoles are cp1252 and cannot encode the characters below — see
 # packaging/build.py for the CI failure that found this. Degrade, don't die.
@@ -88,13 +93,24 @@ if __name__ == "__main__":
             pass
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import update_manifest as UM  # noqa: E402
 import licensing.keys as K  # noqa: E402
 import flavour as FL  # noqa: E402
+import verify_release_files as VRF  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BATCH_SIZE = 40
+#: Seconds between two uploads. GitHub's documented limit on content creation
+#: is 80 requests a minute; one a second stays well under it (ISS-052).
+UPLOAD_PAUSE = 1.0
+#: Waits before retrying one file after a network error or a GitHub 5xx.
+UPLOAD_RETRY_DELAYS = (30, 120)
+
+
+class RateLimited(RuntimeError):
+    """GitHub refused an upload for rate. Stop everything: retrying into the
+    limit is what made it tighten during production 2.0.1 (ISS-052)."""
 
 # platform_tag (what manifests, .signed files and assets-releases are
 # named) -> the .github/workflows/build.yml matrix's `os` value (what its
@@ -174,11 +190,12 @@ def _list_assets(repo: str, release_id: int) -> set[str]:
     `gh release view --json assets` for this: it silently returns an
     incomplete list once a release has hundreds of assets, which is
     exactly how 863 missing linux-x64 files went unnoticed the first
-    time this shipped."""
+    time this shipped. Only finished uploads count: an interrupted one stays
+    listed by name (state "starter") and cannot be downloaded."""
     out = subprocess.run(
         ["gh", "api", "--paginate",
          f"repos/{repo}/releases/{release_id}/assets?per_page=100",
-         "-q", ".[].name"],
+         "-q", '.[] | select(.state=="uploaded") | .name'],
         check=True, capture_output=True, text=True).stdout
     return {line for line in out.splitlines() if line}
 
@@ -218,14 +235,53 @@ def expected_flat_names(manifest_path: str, platform_tag: str,
     return out
 
 
+def _broken_assets(repo: str, release_id: int) -> dict[str, int]:
+    """{name: asset id} of half-finished uploads (any state but "uploaded")."""
+    out = subprocess.run(
+        ["gh", "api", "--paginate",
+         f"repos/{repo}/releases/{release_id}/assets?per_page=100",
+         "-q", '.[] | select(.state!="uploaded") | "\\(.id)\\t\\(.name)"'],
+        check=True, capture_output=True, text=True).stdout
+    found = {}
+    for line in out.splitlines():
+        if "\t" in line:
+            aid, name = line.split("\t", 1)
+            found[name] = int(aid)
+    return found
+
+
+def _upload_one(repo: str, release_id: int, path: str, name: str) -> None:
+    """One file, one request. Raises RateLimited on a rate refusal (never
+    retried), retries a network error or 5xx, and treats "already exists"
+    as done (the re-list after the part decides whether it really is)."""
+    url = (f"https://uploads.github.com/repos/{repo}/releases/{release_id}"
+           f"/assets?name={urllib.parse.quote(name)}")
+    for wait in (*UPLOAD_RETRY_DELAYS, None):
+        p = subprocess.run(
+            ["gh", "api", "-X", "POST", url, "-H",
+             "Content-Type: application/octet-stream", "--input", path],
+            capture_output=True, text=True)
+        if p.returncode == 0:
+            return
+        err = (p.stderr or p.stdout or "").strip()
+        low = err.lower()
+        if "rate limit" in low or "http 429" in low or "http 403" in low:
+            raise RateLimited(f"GitHub refused {name}: {err[:200]}")
+        if "already_exists" in low:
+            return
+        if "http 4" in low or wait is None:
+            raise RuntimeError(f"upload of {name} failed: {err[:300]}")
+        print(f"  {name}: {err[:120]} — retrying in {wait}s", file=sys.stderr)
+        time.sleep(wait)
+
+
 def upload_missing(repo: str, assets_tag: str, assets_dir: str,
                    expected: dict[str, str]) -> list[str]:
-    """Uploads whatever `expected` names aren't already on the
-    assets-release, in small batches, verified after each. Returns
-    whatever is STILL missing after one full pass plus a retry — should
-    be empty; a non-empty result means something is wrong beyond a
-    transient network blip and wants a human look, not another retry
-    loop."""
+    """Uploads whatever `expected` names aren't fully on the assets-release,
+    one file per request, UPLOAD_PAUSE apart, after deleting half-finished
+    uploads of those names. Returns whatever is STILL missing after a
+    re-list — should be empty; a non-empty result wants a human look, not
+    another retry loop. Raises RateLimited at GitHub's first rate refusal."""
     release_id = _release_id(repo, assets_tag)
     actual = _list_assets(repo, release_id)
     missing = sorted(n for n in expected if n not in actual)
@@ -242,23 +298,19 @@ def upload_missing(repo: str, assets_tag: str, assets_dir: str,
              file=sys.stderr)
     missing = [n for n in missing if n not in not_local]
 
-    for attempt in (1, 2):
-        if not missing:
-            break
-        for i in range(0, len(missing), BATCH_SIZE):
-            batch = missing[i:i + BATCH_SIZE]
-            paths = [os.path.join(assets_dir, n) for n in batch]
-            print(f"  uploading batch {i // BATCH_SIZE + 1} "
-                 f"({len(batch)} files, {i + len(batch)}/{len(missing)}, "
-                 f"attempt {attempt})…")
-            subprocess.run(
-                ["gh", "release", "upload", assets_tag, "-R", repo,
-                 "--clobber"] + paths, check=True)
-        actual = _list_assets(repo, release_id)
-        missing = sorted(n for n in expected
-                         if n not in actual and n not in not_local)
+    for name, aid in _broken_assets(repo, release_id).items():
+        if name in expected:
+            print(f"  removing half-finished upload {name}")
+            run(["gh", "api", "-X", "DELETE",
+                 f"repos/{repo}/releases/assets/{aid}"], capture_output=True)
 
-    return missing + not_local
+    for i, name in enumerate(missing, 1):
+        _upload_one(repo, release_id, os.path.join(assets_dir, name), name)
+        if i % 50 == 0 or i == len(missing):
+            print(f"  {assets_tag}: sent {i}/{len(missing)}")
+        time.sleep(UPLOAD_PAUSE)
+    actual = _list_assets(repo, release_id)
+    return sorted(n for n in expected if n not in actual and n not in not_local) + not_local
 
 
 def do_platform(repo: str, tag: str, run_id: str, work: str,
@@ -383,15 +435,28 @@ DEFAULT_MIRRORS = ("AlphaKore5/prism_gui",)
 DEV_REPO = "AlphaKore5/prism_gui_dev"
 DEV_KID = "udev2"
 PROD_REPOS = ("HitarthTrivedi/prism_gui", "AlphaKore5/prism_gui")
+#: Where a PRODUCTION flavour release (v<ver>-studio ...) is built, signed with u1
+#: and served from. Production is the organisation (owner's decision); Hitarth's
+#: repository is the bridge for 1.6.10 only and is never a flavour's home: a
+#: 1.6.10 client reads the complete channel's file names, which a flavour
+#: release does not contain (docs/PROMOTING-TO-PROD.md, "The bridge").
+PROD_FLAVOUR_REPO = "AlphaKore5/prism_gui"
 
 
 def resolve_channel(repo: str | None, mirrors: list[str] | None,
-                    no_mirror: bool, dev: bool) -> tuple[str, list[str], str]:
+                    no_mirror: bool, dev: bool,
+                    flavour: str = "complete") -> tuple[str, list[str], str]:
     """(source repo, mirror repos, signing kid) for this run, or ValueError.
 
     The point is to make the dev/prod mix-up impossible rather than unlikely:
     --dev signs with the dev key id and refuses a prod repository, and a run
     without --dev refuses the dev repository.
+
+    A PRODUCTION flavour release (no --dev, --flavour studio/sales/engineering)
+    is published to the organisation repository only, signed with u1, with no
+    mirror: the organisation is the source, and the one bridge release for
+    1.6.10 is a Complete release to Hitarth's repo (`--repo HitarthTrivedi/prism_gui
+    --no-mirror`), never a flavour mirrored there.
     """
     if dev:
         repo = repo or DEV_REPO
@@ -400,6 +465,21 @@ def resolve_channel(repo: str | None, mirrors: list[str] | None,
         if mirrors:
             raise ValueError("--dev has no mirror")
         return repo, [], DEV_KID
+    if flavour != "complete":
+        repo = repo or PROD_FLAVOUR_REPO
+        if repo == DEV_REPO or repo.endswith("_dev"):
+            raise ValueError(f"{repo!r} is the dev repository: add --dev (it signs "
+                             "with the dev key), or name the production repository")
+        if repo != PROD_FLAVOUR_REPO:
+            raise ValueError(f"a production {flavour} release is published to "
+                             f"{PROD_FLAVOUR_REPO} only, not {repo!r}: 1.6.10 reads "
+                             "the complete channel's names, so a flavour is of no "
+                             "use in the old repository (bridge = a Complete release "
+                             "there, without --flavour)")
+        if mirrors:
+            raise ValueError("a production flavour release has no mirror: "
+                             f"{PROD_FLAVOUR_REPO} is the source and the only copy")
+        return repo, [], "u1"
     repo = repo or PROD_REPOS[0]
     if repo == DEV_REPO or repo.endswith("_dev"):
         raise ValueError(f"{repo!r} is the dev repository: add --dev (it signs "
@@ -441,6 +521,15 @@ FLAVOUR_NOTES = """{display} {version}, a DEV build for testers (repository {rep
 """
 
 
+PROD_FLAVOUR_NOTES = """{display} {version} (repository {repo}).
+
+- The installers are unsigned by the operating system's publisher: Windows SmartScreen warns on first launch (More info, Run anyway).
+- It needs a licence key that includes this build's add-ons.
+- Updates inside the app are signed by AlphaKore.
+- Built from commit {target}.
+"""
+
+
 def create_flavour_release(repo: str, tag: str, run_id: str, flavour: str,
                            target: str, work: str,
                            platforms: list[tuple[str, str]]) -> None:
@@ -459,7 +548,8 @@ def create_flavour_release(repo: str, tag: str, run_id: str, flavour: str,
     if not _release_exists(repo, tag):
         run(["gh", "release", "create", tag, "-R", repo, "--target", target,
              "--title", f"{FL.identity(flavour)['display']} {version}",
-             "--notes", FLAVOUR_NOTES.format(
+             "--notes", (FLAVOUR_NOTES if repo == DEV_REPO or repo.endswith("_dev")
+                         else PROD_FLAVOUR_NOTES).format(
                  display=FL.identity(flavour)["display"], version=version,
                  repo=repo, target=target[:7]),
              "--latest=false"])
@@ -553,9 +643,11 @@ def main(argv: list[str] | None = None) -> int:
                         "order given — e.g. --only windows-x64 to do Windows "
                         "first. Default: every platform, in table order")
     p.add_argument("--flavour", choices=FLAVOURS, default="complete",
-                   help="Release one flavour build (dev only): tag v<ver>-<flavour>, "
-                        "installers from the manual CI run, update files under its "
-                        "own channel. Default: the complete Prism, as always.")
+                   help="Release one flavour build: tag v<ver>-<flavour>, installers from "
+                        "the manual CI run, update files under its own channel. "
+                        "With --dev: the dev repo, key udev2. Without: PRODUCTION, "
+                        f"{PROD_FLAVOUR_REPO} only, key u1, no mirror. "
+                        "Default: the complete Prism, as always.")
     p.add_argument("--target", default=None, metavar="SHA",
                    help="--flavour: the full commit id the run built; the release "
                         "tag is created at it")
@@ -572,9 +664,6 @@ def main(argv: list[str] | None = None) -> int:
                    help="Make this release GitHub's \"latest\" once it is complete")
     args = p.parse_args(argv)
     if args.flavour != "complete":
-        if not args.dev:
-            p.error("--flavour is dev only for now: flavour releases are not "
-                    "built for production")
         if not args.target or len(args.target) != 40 or \
                 any(c not in "0123456789abcdef" for c in args.target):
             p.error("--flavour needs --target <the full 40-character commit id>")
@@ -586,7 +675,7 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--stage is for --flavour releases")
     try:
         args.repo, mirrors, kid = resolve_channel(
-            args.repo, args.mirror, args.no_mirror, args.dev)
+            args.repo, args.mirror, args.no_mirror, args.dev, args.flavour)
     except ValueError as e:
         p.error(str(e))
 
@@ -620,6 +709,13 @@ def main(argv: list[str] | None = None) -> int:
                                 **({"sign_only": True} if args.stage == "sign" else {})}))
             done.append(platform_tag)
             print(f"✓ {platform_tag} done\n")
+        except RateLimited as e:
+            print(f"✗ {platform_tag} stopped: {e}\n  GitHub's upload limit: "
+                  f"stopping the whole run, not trying the next platform. "
+                  f"Re-run the same stage in about an hour; it resumes where "
+                  f"it stopped.", file=sys.stderr)
+            failed += [t for t, _ in wanted if t not in done]
+            break
         except (subprocess.CalledProcessError, RuntimeError) as e:
             print(f"✗ {platform_tag} failed: {e}\n", file=sys.stderr)
             failed.append(platform_tag)
@@ -627,6 +723,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.stage == "sign":
         print(f"signed and uploaded: {done or '(none)'}  failed: {failed or '(none)'}")
         return 1 if failed else 0
+    # The gate: what is published must match the SIGNED manifest, file by file
+    # (name, size, fully uploaded), before anything is carried or made latest.
+    # The upload step above only knows what it was handed; this reads the
+    # manifest. A platform that fails here is a failed platform.
+    base_tag = flavour_tags(args.tag, args.flavour)[1]
+    for platform_tag in list(done):
+        channel = FL.update_channel(platform_tag, args.flavour)
+        try:
+            problems = VRF.verify_channel(
+                args.repo, args.tag, base_tag, channel, keys_for(kid),
+                required=args.flavour != "complete")
+        except RuntimeError as e:
+            problems = [f"{channel}: {e}"]
+        if problems:
+            print(f"✗ {platform_tag}: published files do not match the signed "
+                  f"manifest ({len(problems)} problems):", file=sys.stderr)
+            for line in problems:
+                print("    " + line, file=sys.stderr)
+            done.remove(platform_tag)
+            failed.append(platform_tag)
+
     if done and not failed and args.carry_from:
         carry_signed_manifests(
             args.repo, args.tag, args.carry_from, work,

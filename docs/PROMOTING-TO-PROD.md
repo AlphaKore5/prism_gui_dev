@@ -44,3 +44,80 @@ client would.
 - Raise the Production banner before step 4 passes: customers would be offered a version that is not there.
 - Change the dev numbers to "test" production. Mark a tester's computer as Development instead (console).
 - Let a dev build and production share a data folder.
+
+---
+
+# Promoting the three flavours (Studio, Sales, Engineering) to production
+
+Added 2026-12. The owner's decision: **production is `AlphaKore5/prism_gui`** (the organisation). The
+dev rehearsal is `AlphaKore5/prism_gui_dev`, tags `v<ver>-studio`, `v<ver>-sales`, `v<ver>-engineering`.
+Production uses the **same tag names** and the same pattern: one release per flavour, and ONE `latest`
+release that carries every channel's signed manifest.
+
+The sections above describe the Complete build and the old Hitarth-first flow. They still apply to a
+Complete release. This section is for the flavours.
+
+## Which repository is the source, which is the mirror
+
+| | Repository | Role |
+|---|---|---|
+| Flavour releases | `AlphaKore5/prism_gui` | **Source and only copy.** Built, signed with `u1`, served. Never mirrored. |
+| The bridge for 1.6.10 | `HitarthTrivedi/prism_gui` | One **Complete** release, then the repository is retired. |
+
+`release_all.py --flavour <f>` without `--dev` publishes to the organisation only, signs with `u1`, and
+refuses: the dev repository, Hitarth's repository, any other repository, and any `--mirror`.
+With `--dev` it is unchanged (dev repository, `udev2`, refuses both production repositories).
+`tests/test_release_mirror.py::Channels` and `tests/test_release_flavours.py::Command` pin all of this.
+
+## Why the bridge is a Complete release, not a copy of a flavour
+
+A 1.6.10 client asks for exactly `releases/latest/download/manifest.<os>-<arch>.signed` and per-file assets
+named `<os>-<arch>__<path>` in `v<ver>-assets-<os>-<arch>`. A flavour's files are named
+`...-studio` and so on, and (docs/UPDATE-SYSTEM.md 8c) a flavour manifest must never be uploaded under
+Complete's name. So a flavour copied to Hitarth's repository is **invisible to 1.6.10**, and
+`check_as_old_client.py` would say so (it is the honest test). The bridge is therefore a normal Complete-channel
+release of the same version, published there and nowhere else:
+
+    python3 devtools/release_all.py v<version> <run id of a Complete build> --repo HitarthTrivedi/prism_gui --no-mirror
+
+`--no-mirror` is required: the default mirror would create a Complete release on the organisation that GitHub
+then serves as `latest`, taking it away from the flavours' carried manifests.
+
+**Open owner decision:** what a 1.6.10 customer is moved to (a Complete 2.0.x build, which has every add-on, or a
+specific flavour built under Complete's channel name). Nothing here decides it. Until a Complete 2.0.x build
+exists, the bridge cannot be published and 1.6.10 customers stay on 1.6.10.
+
+## The steps (who acts)
+
+`python3 devtools/promote_check.py` accepts the flavours' dev tags (all three `v<ver>-<flavour>` must exist on
+the dev repo, each built from this commit or one differing only in docs, tests and tools), checks that the
+production workflow exists and is limited to the organisation, and prints this plan with the version filled in.
+
+1. Owner says "move to prod". Nothing visible changes.
+2. Push the exact tested commit to `AlphaKore5/prism_gui` (needs the owner's explicit OK) and run the manual
+   build for each flavour on it (Build desktop apps > Run workflow). Keep each run id.
+3. Per flavour, **open** (CI): Actions > "Publish a flavour release (production)", `stage = open`. It creates
+   `v<ver>-<flavour>` at the built commit (not latest) with the installers and unsigned manifests. It only runs
+   when `github.repository == 'AlphaKore5/prism_gui'`; on the dev repo or a fork it does nothing.
+4. Per flavour, **sign** (the owner, offline, key `u1`; never CI, never an assistant):
+
+       UPDATE_SIGNING_KEY_HEX=... python3 devtools/release_all.py v<ver>-<flavour> <run id> --flavour <flavour> --target <40-char commit> --stage sign
+
+   Without `--dev` it refuses the dev repository by itself.
+5. Per flavour, **finish** (CI, no key): the same workflow with `stage = finish`. `carry_from` lists the other
+   flavours' release tags, so the final `latest` holds all three channels' manifests. Set `make_latest = true`
+   on the **last** one only. A carried manifest never replaces the one just signed for this release's own channel.
+6. Check from outside, public URLs, no key: `releases/latest/download/manifest.<os>-<arch>-<flavour>.signed`
+   downloads and verifies with the production keys, for every flavour and platform shipped.
+7. The bridge (above), then `python3 devtools/check_as_old_client.py --expect-version <version>` must say PASS on
+   every platform before anything is announced.
+8. Update the owner's own real machines first (Windows, then Mac), then raise Production's latest version in the
+   licence console.
+
+## Never (flavours)
+
+- Run `--flavour` with `--dev` against production, or without it against dev: both are refused.
+- Mirror a flavour to Hitarth's repository, or publish a Complete release to the organisation while the flavours
+  are `latest`.
+- Make a flavour release `latest` before all three exist and the carried manifests are on it.
+- Enable or dispatch `publish-flavour-prod.yml` before steps 1 and 2.

@@ -1479,6 +1479,22 @@ class ApolloIsTheOtherDatabase(_Workbench):
         self.assertEqual(wb._find_meta.text(),
                          "Searches Apollo, free — then about one Apollo credit for each e-mail you find")
 
+    def test_a_refused_apollo_key_promises_the_search_through_monid_but_not_the_reveal(self):
+        # 5-Dec-2026 (PR #67 review): only the search switches to Monid when Apollo refuses the key; Find e-mails
+        # keeps the refused key and fails, so the question must not say a Monid reveal will happen.
+        from unittest import mock
+        wb = self._WB.LeadsWorkbench({"apollo_api_key": "ap-k", "monid_api_key": "mk"})
+        wb._set_source("apollo")
+        wb._filters.set_spec(self._WB.SearchSpec.from_dict({"job_titles": {"include": ["Head of Automation"]}}))
+        wb._refresh_prepare()
+        said = []
+        with mock.patch.object(self._WB.QMessageBox, "question",
+                               lambda *a, **k: (said.append(a[2]), self._WB.QMessageBox.StandardButton.No)[1]):
+            self._saved_attrs["_confirm_search"](wb, wb._filters.spec(), [], "")
+        self.assertIn("the search runs through your Monid wallet at no charge", said[0])
+        self.assertIn("Find e-mails needs a working Apollo key", said[0])
+        self.assertNotIn("for each person revealed", said[0])
+
     def test_with_only_a_monid_key_the_keys_box_stays_folded(self):
         wb = self._WB.LeadsWorkbench({"monid_api_key": "mk"})
         self.assertTrue(wb._keys_box.isHidden())
