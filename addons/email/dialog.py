@@ -30,7 +30,9 @@ import core_bridge as CB
 import email_config
 import i18n
 from widgets.loader import Loader, busy_button
-from addons.email import sent_log, server_send
+from addons.email import domaincheck, listcheck, sent_log, server_send
+from addons.email import versions as V
+from addons.email.extras import RotationBox, VersionsBox, domain_report, list_report_words
 from addons.email.server_box import ServerSendBox
 from addons.email.workers import ServerSendWorker
 from addons.email.panel import linkify, pillify
@@ -544,6 +546,12 @@ class EmailComposeDialog(PrismDialog):
         self.header.add_action(pillify(C.button(
             i18n.t("Change account"), "secondary", icon_name="key",
             small=True, on_click=self._change_account)))
+        self.header.add_action(pillify(C.button(
+            i18n.t("Check my domain"), "secondary", icon_name="check",
+            small=True, on_click=self._check_domain)))
+        self._plan: dict | None = None
+        self._plan_asked = False
+        self._list_check_rows: list = []
 
         root = self.body
         root.setSpacing(theme.ROW_GAP)
@@ -635,7 +643,22 @@ class EmailComposeDialog(PrismDialog):
                                                small=True, on_click=self._clear_list), 13)
         list_btns.addWidget(self.clear_list_btn)
         list_btns.addStretch(1)
+        self.check_list_btn = pillify(C.button(i18n.t("Check list"), "secondary", icon_name="check",
+                                               small=True, on_click=self._check_list))
+        self.check_list_btn.setToolTip(i18n.t(
+            "Free, on this computer: wrong addresses, duplicates, throw-away addresses and domains that take no email."))
+        list_btns.addWidget(self.check_list_btn)
         list_col.addLayout(list_btns)
+        check_row = QHBoxLayout()
+        check_row.setContentsMargins(0, 0, 0, 0)
+        self.check_label = C.label("", level="SUPPORT", wrap=True)
+        check_row.addWidget(self.check_label, stretch=1)
+        self.remove_bad_btn = pillify(C.button(i18n.t("Remove them"), "secondary", small=True,
+                                               on_click=self._remove_bad))
+        check_row.addWidget(self.remove_bad_btn, alignment=Qt.AlignTop)
+        self.check_label.setVisible(False)
+        self.remove_bad_btn.setVisible(False)
+        list_col.addLayout(check_row)
         self.list_box.setVisible(False)
         form.addWidget(self.list_box, 3, 1)
 
@@ -841,6 +864,15 @@ class EmailComposeDialog(PrismDialog):
         self.server_box.changed.connect(self._server_changed)
         self.server_box.testRequested.connect(self._send_test)
         self.server_box.previewRequested.connect(self._preview)
+        self.rotation_box = RotationBox()
+        self.rotation_box.changed.connect(self._server_changed)
+        pace_col.addWidget(self.rotation_box)
+        self.versions_box = VersionsBox()
+        self.versions_box.makeRequested.connect(self._make_versions)
+        self.versions_box.changed.connect(self._server_changed)
+        pace_col.addWidget(self.versions_box)
+        self._versions_worker = None
+        self._versions_of = ("", "")
         pace_col.addWidget(self.server_box)
         self._server_recipients: list = []
         self._server_today_asked = ""
@@ -1240,6 +1272,14 @@ class EmailComposeDialog(PrismDialog):
         if hasattr(self, "server_box"):
             server = self.from_server()
             self.server_box.setVisible(server)
+            self.rotation_box.setVisible(server and len(getattr(self, "_senders", None) or []) > 1)
+            self.versions_box.setVisible(server)
+            self.rotation_box.set_recipients(n)
+            if (self.subject_edit.text(), self.body_edit.toPlainText()) != self._versions_of and self.versions_box.count() > 1:
+                self._versions_of = ("", "")
+                self.versions_box.clear()              # versions of an older message would say something else
+            if server:
+                self._ask_plan()
             self.pace_toggle.setVisible(not server)
             self.pace_details.setVisible(getattr(self, "_pace_open", False) and not server)
             if server:
@@ -1280,7 +1320,7 @@ class EmailComposeDialog(PrismDialog):
                     (i18n.t("Send to {who} from the server") if n == 1
                      else i18n.t("Send to {n} people from the server")).format(
                         who=recipients[0]["email"], n=n))
-                problem = self.server_box.problem()
+                problem = self._server_problem()
                 self.send_btn.setEnabled(not problem)
                 self.send_btn.setToolTip(problem)
                 return
@@ -1391,6 +1431,9 @@ class EmailComposeDialog(PrismDialog):
         self.from_box.setVisible(several)
         self.from_label.setVisible(several)
         self._loading_senders = False
+        if hasattr(self, "rotation_box"):
+            cap = int((email_config.server_settings(self.cfg) or {}).get("daily_cap") or 50)
+            self.rotation_box.set_senders(self._senders, 0, cap)
 
     def _sender(self) -> dict:
         """The account this message goes out from.
@@ -1408,6 +1451,9 @@ class EmailComposeDialog(PrismDialog):
     def _from_picked(self, _index: int):
         if getattr(self, "_loading_senders", False):
             return
+        if hasattr(self, "rotation_box") and not self.rotation_box.several():
+            cap = int((email_config.server_settings(self.cfg) or {}).get("daily_cap") or 50)
+            self.rotation_box.set_senders(self._senders, self.from_box.currentIndex(), cap)
         self.header.set_subtitle(i18n.t(
             "From {address}. Fill in To, Subject and Message, then press "
             "Send. Nothing goes out until you press it.").format(
@@ -1524,7 +1570,7 @@ class EmailComposeDialog(PrismDialog):
             return
         self.pace_summary.setText(self._pace_summary())
         if self.from_server() and not (self._server_worker and self._server_worker.isRunning()):
-            problem = self.server_box.problem()
+            problem = self._server_problem()
             ready = bool(self.recipients and self.subject_edit.text().strip()
                          and self.body_edit.toPlainText().strip())
             self.send_btn.setEnabled(ready and not problem)
@@ -1601,6 +1647,162 @@ class EmailComposeDialog(PrismDialog):
         dlg.resize(620, 560)
         dlg.exec()
 
+    # ── plan, versions, checks (10-Dec-2026) ─────────────────────────────
+    def _server_problem(self) -> str:
+        """Why the server send cannot go yet: the card, the addresses, the versions, or the plan's follow-ups."""
+        problem = self.server_box.problem()
+        if not problem and not self.rotation_box.isHidden():
+            problem = self.rotation_box.problem()
+        if not problem:
+            problem = self.versions_box.problem()
+        limit = ((self._plan or {}).get("limits") or {}).get("followups")
+        if not problem and limit is not None and len(self.server_box.followups()) > int(limit):
+            problem = i18n.t("Your plan allows {n} follow-up(s). Remove {k}.").format(
+                n=limit, k=len(self.server_box.followups()) - int(limit))
+        return problem
+
+    def _ask_plan(self):
+        """This licence's Email Outreach plan, once per window: its limits show beside the addresses and versions."""
+        if self._plan_asked:
+            return
+        self._plan_asked = True
+        w = ServerSendWorker(server_send.plan)
+        w.done.connect(self._on_plan)
+        w.failed.connect(lambda _m, _r: None)          # no answer = no limits shown; the server still keeps to the plan
+        self._plan_worker = w
+        w.start()
+
+    def _on_plan(self, plan):
+        self._plan = plan or None
+        limits = (plan or {}).get("limits") or {}
+        self.rotation_box.set_plan_limit(limits.get("addresses") or 0)
+        self.versions_box.set_plan_limit(limits.get("versions") or 0)
+        self._sync()
+
+    def _make_versions(self):
+        subject, body = self.subject_edit.text().strip(), self.body_edit.toPlainText().strip()
+        if not subject or not body:
+            self.status.setText(i18n.t("Write the subject and the message first; the versions are made from them."))
+            return
+        if self._versions_worker and self._versions_worker.isRunning():
+            return
+        agents = CB.config.active_agents(self.cfg)
+        avail = [s for s in ("research", "brains", "content") if agents.get(s)]
+        if not avail:
+            self.status.setText(i18n.t("No writing tool is set up (Settings → Agents), so Prism cannot write the versions."))
+            return
+        stage = avail[-1]
+        self._versions_stage = stage
+        self._versions_of = (self.subject_edit.text(), self.body_edit.toPlainText())
+        routing = {stage: {"needed": True, "reason": "re-word the email, keeping every fact", "expect": "Subject:",
+                           "questions": [V.question(subject, body, V.DEFAULT_COUNT)]}}
+        self.versions_box.set_busy(True)
+        self.status.setText(i18n.t("Writing 5 versions with {tool}… this takes a minute or two.").format(tool=agents[stage]))
+        self._versions_worker = AutomationWorker(routing, self.cfg, [], "re-word an email")
+        self._versions_worker.done.connect(lambda responses, _links, s=subject, b=body: self._on_versions(responses, s, b))
+        self._versions_worker.failed.connect(self._on_versions_failed)
+        self._versions_worker.start()
+
+    def _on_versions(self, responses: dict, subject: str, body: str):
+        self.versions_box.set_busy(False)
+        texts = [t for t in (responses or {}).get(getattr(self, "_versions_stage", ""), []) or [] if not CB.mailer.is_prompt_echo(t)]
+        found = V.usable(subject, body, V.parse(texts[0] if texts else ""))
+        if not found:
+            self.status.setText(i18n.t("Could not read the versions back. Try again, or send with your own wording."))
+            return
+        self.versions_box.set_found(found)
+        kept = sum(1 for f in found if f["ok"])
+        self.status.setText(i18n.t("{n} versions ready; {k} kept every fact. Untick any you don't like.").format(n=len(found), k=kept))
+
+    def _on_versions_failed(self, error: str):
+        self.versions_box.set_busy(False)
+        self.status.setText(i18n.t("Could not write the versions: {error}").format(error=error))
+
+    def _check_list(self):
+        people = self.recipients
+        if not people:
+            self.status.setText(i18n.t("Add a list or type addresses first."))
+            return
+        if getattr(self, "_check_worker", None) and self._check_worker.isRunning():
+            return
+        self.check_list_btn.setEnabled(False)
+        self.check_label.setText(i18n.t("Checking {n} addresses…").format(n=len(people)))
+        self.check_label.setVisible(True)
+        self.remove_bad_btn.setVisible(False)
+        self._check_worker = ServerSendWorker(listcheck.check, [p["email"] for p in people])
+        self._check_worker.done.connect(self._on_list_checked)
+        self._check_worker.failed.connect(lambda m, _r: (self.check_list_btn.setEnabled(True),
+                                                         self.check_label.setText(i18n.t("Could not check: {why}").format(why=m))))
+        self._check_worker.start()
+
+    def _on_list_checked(self, rows: list):
+        self.check_list_btn.setEnabled(True)
+        self._list_check_rows = list(rows or [])
+        summary = listcheck.summary(self._list_check_rows)
+        self.check_label.setText(list_report_words(summary, len(self._list_check_rows)))
+        bad = sum(1 for r in self._list_check_rows if r["remove"])
+        self.remove_bad_btn.setText(i18n.t("Remove the {n} bad ones").format(n=bad))
+        self.remove_bad_btn.setVisible(bad > 0)
+
+    def _remove_bad(self):
+        """Take the flagged addresses out of the list and the To line; the first of two duplicates stays."""
+        bad_rows = [r for r in self._list_check_rows if r["remove"]]
+        drop = {r["email"].lower() for r in bad_rows if r["status"] != listcheck.DUPLICATE}
+        seen, kept = set(), []
+        for person in self._list:
+            key = (person.get("email") or "").strip().lower()
+            if key in drop or key in seen:
+                continue
+            seen.add(key)
+            kept.append(person)
+        removed = len(self._list) - len(kept)
+        self._list = kept
+        typed = [t.strip() for t in re.split(r"[,;\s]+", self.to_edit.text()) if t.strip()]
+        keep_typed = []
+        for t in typed:
+            if t.lower() in drop or t.lower() in seen:
+                removed += 1
+                continue
+            seen.add(t.lower())
+            keep_typed.append(t)
+        self.to_edit.setText(", ".join(keep_typed))
+        self._fill_list_table()
+        self._list_check_rows = []
+        self.remove_bad_btn.setVisible(False)
+        self.check_label.setText(i18n.t("Removed {n}.").format(n=removed))
+        self._sync()
+
+    def _check_domain(self):
+        addresses = [a.get("address", "") for a, _cap in self.rotation_box.chosen()] if not self.rotation_box.isHidden() else []
+        addresses = addresses or [self._sender().get("address", "")]
+        domains = {}
+        for a in addresses:
+            if a and "@" in a:
+                domains.setdefault(a.rsplit("@", 1)[1].lower(), a)
+        if not domains:
+            self.status.setText(i18n.t("Set up a sending account first."))
+            return
+        if getattr(self, "_domain_worker", None) and self._domain_worker.isRunning():
+            return
+        self.status.setText(i18n.t("Checking {what}…").format(what=", ".join(domains)))
+        self._domain_worker = ServerSendWorker(lambda: [domaincheck.check(a) for a in domains.values()])
+        self._domain_worker.done.connect(self._show_domain)
+        self._domain_worker.failed.connect(lambda m, _r: self.status.setText(i18n.t("Could not check: {why}").format(why=m)))
+        self._domain_worker.start()
+
+    def _show_domain(self, results: list):
+        """A window with each domain's records and the lines to add. Tests patch this."""
+        self.status.setText("")
+        dlg = PrismDialog(i18n.t("Check my domain"), i18n.t(
+            "Whether Gmail and Outlook can trust mail from your address. Anything marked ✕ or ! has the exact line to add."),
+            icon="check", parent=self, scrollable=True)
+        for result in results or []:
+            dlg.body.addWidget(C.kicker(result.get("domain", "")))
+            dlg.body.addWidget(domain_report(result))
+        dlg.footer.set_primary(dlg.button(i18n.t("Close"), "primary", on_click=dlg.accept))
+        dlg.resize(680, 640)
+        dlg.exec()
+
     def _send_from_server(self, sender: dict, recipients: list, subject: str,
                           body: str, policy: dict):
         """Hand the whole send to Prism's server (server_send.hand_over).
@@ -1609,11 +1811,16 @@ class EmailComposeDialog(PrismDialog):
         the next day -- and Prism can be closed."""
         if self._server_worker and self._server_worker.isRunning():
             return
-        problem = self.server_box.problem()
+        problem = self._server_problem()
         if problem:
             self.status.setText(problem)
             return
         settings = self.server_box.values()
+        chosen = self.rotation_box.chosen() if not self.rotation_box.isHidden() else []
+        wordings = self.versions_box.chosen(subject, body)
+        many = len(chosen) > 1 or len(wordings) > 1
+        if many and not chosen:
+            chosen = [(sender, settings.get("daily_cap", 0))]
         files = ", ".join(f["name"] for f in self.source_files) or i18n.t("none")
         shown = ", ".join(r["email"] for r in recipients[:5])
         more = ", …" if len(recipients) > 5 else ""
@@ -1625,6 +1832,11 @@ class EmailComposeDialog(PrismDialog):
             to=f"{shown}{more}", n=len(recipients), subject=subject,
             files=files, sender=sender.get("address", ""))
         question += "\n\n" + self.server_box.summary() + "\n" + self.server_box.estimate_words()
+        if len(chosen) > 1:
+            question += "\n" + i18n.t("Shared between {n} addresses: {who}.").format(
+                n=len(chosen), who=", ".join("%s (%s)" % (a.get("address", ""), cap or i18n.t("no limit")) for a, cap in chosen))
+        if len(wordings) > 1:
+            question += "\n" + i18n.t("Each person gets one of {n} versions of the message.").format(n=len(wordings))
         if settings["followups"]:
             question += "\n" + i18n.t("{n} follow-up(s) go in the same thread to anyone who has not replied.").format(
                 n=len(settings["followups"]))
@@ -1637,9 +1849,15 @@ class EmailComposeDialog(PrismDialog):
             "Signing in to {address} on Prism's server and uploading the "
             "send…").format(address=sender.get("address", "")))
         self.server_box.setEnabled(False)
-        self._server_worker = ServerSendWorker(
-            server_send.hand_over, sender, list(recipients), subject, body,
-            list(self.source_files), settings, list_name=self._list_name)
+        if many:
+            self._server_worker = ServerSendWorker(
+                server_send.hand_over_many, chosen, list(recipients), subject, body,
+                list(self.source_files), settings, versions=wordings, mode=self.rotation_box.mode(),
+                list_name=self._list_name)
+        else:
+            self._server_worker = ServerSendWorker(
+                server_send.hand_over, sender, list(recipients), subject, body,
+                list(self.source_files), settings, list_name=self._list_name)
         self._server_worker.done.connect(self._on_handed_over)
         self._server_worker.failed.connect(self._on_hand_over_failed)
         self._server_worker.start()
@@ -1651,12 +1869,24 @@ class EmailComposeDialog(PrismDialog):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
     def _on_handed_over(self, out: dict):
-        blast = (out or {}).get("blast") or {}
-        skipped = (out or {}).get("skipped") or []
+        out = out or {}
+        if "blasts" in out:                         # several addresses / versions (server_send.hand_over_many)
+            blast = {"total": sum(int(b.get("total") or 0) for b in out["blasts"])}
+        else:
+            blast = out.get("blast") or {}
+        skipped = out.get("skipped") or []
         title = i18n.t("Handed to the server: {n} to send.").format(
             n=blast.get("total", 0))
         body = i18n.t("It keeps going with Prism closed. Follow it on the "
                       "Email screen.")
+        if len(out.get("blasts") or []) > 1:
+            body += " " + i18n.t("Shared between {n} addresses.").format(n=len(out["blasts"]))
+        if out.get("versions_ignored"):
+            body += " " + i18n.t("Prism's server is not updated for versions yet, so everyone gets your own wording.")
+        failed = out.get("failed") or []
+        if failed:
+            self._warn_server(i18n.t("Not handed over from {who}: {why}. The other addresses are sending.").format(
+                who=", ".join(f["address"] for f in failed), why=failed[0]["message"]))
         if skipped:
             body += " " + i18n.t("{n} left out: {why}.").format(
                 n=len(skipped), why="; ".join(
@@ -1818,7 +2048,9 @@ class EmailComposeDialog(PrismDialog):
         """Wind up every worker before this dialog is destroyed — a QThread
         destroyed while running aborts the whole process."""
         for worker in (self._worker, self._send_worker, self._server_worker,
-                       getattr(self, "_test_worker", None), getattr(self, "_today_worker", None)):
+                       getattr(self, "_test_worker", None), getattr(self, "_today_worker", None),
+                       getattr(self, "_versions_worker", None), getattr(self, "_plan_worker", None),
+                       getattr(self, "_check_worker", None), getattr(self, "_domain_worker", None)):
             if worker is None:
                 continue
             try:

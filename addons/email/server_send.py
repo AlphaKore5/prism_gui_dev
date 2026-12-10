@@ -157,6 +157,58 @@ def hand_over(sender: dict, recipients: list, subject: str, body: str, files: li
     return {**out, "mailbox": mailbox}
 
 
+def plan() -> Optional[dict]:
+    """This licence's Email Outreach plan from the console (app/module_plans.py on the licence server): {"plan_name", "limits":
+    {"addresses", "deep_checks", "versions", "followups"}, ...}, or None when it has none (nothing is limited). A server from before
+    plans answers 404, which is the same as no plan."""
+    try:
+        return call("plan/get").get("plan") or None
+    except ServerSendError as e:
+        if e.reason in ("outdated", "NOT_FOUND", "http_404", "404"):
+            return None
+        raise
+
+
+def hand_over_many(senders: list, recipients: list, subject: str, body: str, files: list, settings: dict, *,
+                   versions: Optional[list] = None, mode: str = "turns", list_name: str = "", seed: Optional[int] = None) -> dict:
+    """One send split over several addresses (10-Dec-2026). `senders` is [(account, per_day)]: each address gets its share of the list
+    (campaign.groups, "turns" or "random") as its own send on the server, at its own daily number. `versions` is [{"subject", "body"}]
+    with the original first; each person gets one, balanced over the list.
+
+    Every address is connected (its login tried) BEFORE anything is created, so a wrong password stops the whole send rather than half
+    of it. Returns {"blasts": [...], "skipped": [...], "failed": [{"address", "message"}], "versions_ignored": bool}."""
+    from addons.email import campaign
+    versions = [v for v in (versions or []) if (v.get("subject") or "").strip() and (v.get("body") or "").strip()]
+    payload = files_payload(files)
+    groups = campaign.groups(recipients, len(senders), max(1, len(versions)), mode, seed)
+    boxes = [connect(account) for account, _cap in senders]
+    start_at = float(settings.get("start_at") or 0)
+    when = datetime.fromtimestamp(start_at, tz=timezone.utc).isoformat() if start_at else ""
+    out = {"blasts": [], "skipped": [], "failed": [], "versions_ignored": False}
+    for i, ((account, per_day), box) in enumerate(zip(senders, boxes)):
+        people = groups.get(i) or []
+        if not people:
+            continue
+        extra = {k: settings[k] for k in SETTING_KEYS if k in settings}
+        extra["daily_cap"] = int(per_day or 0)
+        data = dict(mailbox_id=box["id"], subject=subject, body=body, files=payload, start_at=when, list_name=list_name,
+                    recipients=[{"email": r.get("email", ""), "name": r.get("name", ""), "version": r.get("version", 0)} for r in people],
+                    **extra)
+        if len(versions) > 1:
+            data["versions"] = [{"subject": v["subject"], "body": v["body"]} for v in versions]
+        try:
+            res = call("email/blasts/create", **data)
+        except ServerSendError as e:
+            out["failed"].append({"address": account.get("address", ""), "message": str(e), "people": len(people)})
+            continue
+        blast = res.get("blast") or {}
+        if len(versions) > 1 and "versions" not in blast:
+            out["versions_ignored"] = True          # a prism-wa from before versions sent the original to everyone
+        out["blasts"].append({**blast, "address": account.get("address", "")})
+        out["skipped"] += res.get("skipped") or []
+    return out
+
+
 def send_test(sender: dict, to: str, subject: str, body: str, files: list, as_name: str = "") -> dict:
     """One mail now to `to` (the owner), as `as_name` will get the first one. {"sent_to"}."""
     payload = files_payload(files)
