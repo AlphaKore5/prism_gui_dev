@@ -6467,6 +6467,9 @@
   "Facebook requires one for a form that collects details.": [
    "addons/whatsapp/ads_page.py"
   ],
+  "FAILED": [
+   "addons/email/dialog.py"
+  ],
   "Failed": [
    "addons/leads/person.py",
    "addons/whatsapp/campaign_detail.py",
@@ -6475,9 +6478,6 @@
    "addons/whatsapp/shop_orders.py",
    "addons/whatsapp/shop_payments.py",
    "widgets/history_panel.py"
-  ],
-  "FAILED": [
-   "addons/email/dialog.py"
   ],
   "failed": [
    "addons/whatsapp/autos_page.py",
@@ -8043,7 +8043,7 @@
   "If Apollo finds nobody, Exa takes over.": [
    "addons/leads/workbench.py"
   ],
-  "If Apollo refuses your key, your Monid wallet is used instead — about ₹{p} for each person revealed.": [
+  "If Apollo refuses your key, the search runs through your Monid wallet at no charge instead, but Find e-mails needs a working Apollo key.": [
    "addons/leads/workbench.py"
   ],
   "If it fails": [
@@ -10677,14 +10677,14 @@
   "No licence yet": [
    "main_window.py"
   ],
-  "No limit": [
-   "addons/leads/cockpit.py",
-   "addons/whatsapp/plan_compare.py"
-  ],
   "no limit": [
    "addons/email/dialog.py",
    "addons/email/server_box.py",
    "addons/whatsapp/settings_plan.py"
+  ],
+  "No limit": [
+   "addons/leads/cockpit.py",
+   "addons/whatsapp/plan_compare.py"
   ],
   "No lists yet": [
    "addons/leads/cockpit.py"
@@ -19475,11 +19475,6 @@
   "Title (optional)": [
    "addons/whatsapp/agent_knowledge.py"
   ],
-  "to": [
-   "addons/email/server_box.py",
-   "addons/inquiry/dialog.py",
-   "addons/whatsapp/settings_team.py"
-  ],
   "To": [
    "addons/email/dialog.py",
    "addons/inquiry/documents.py",
@@ -19488,6 +19483,11 @@
    "addons/whatsapp/forms_page.py",
    "addons/whatsapp/settings.py",
    "addons/whatsapp/shop_products.py"
+  ],
+  "to": [
+   "addons/email/server_box.py",
+   "addons/inquiry/dialog.py",
+   "addons/whatsapp/settings_team.py"
   ],
   "To read a DWG drawing Prism needs a free converter.": [
    "addons/boq/converter_dialog.py"
