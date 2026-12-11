@@ -2686,12 +2686,9 @@ class LeadsWorkbench(QWidget):
             self._set_running(False)
         self._save_session()
         self._record_search_run(res)
-        # The sheets ARE the deliverable — write them automatically to a known
-        # folder the moment a run finishes (leads-only included, which needed no
-        # Groq at all), so a run always produces a file instead of hiding it
-        # behind a button the user must find.
-        if res.dossiers or getattr(res, "all_leads", None):
-            self._start_export(self._autosave_dir(), announce=False)
+        # No sheet is written here any more (11-Dec-2026, a customer: "a new Excel for every search; only when
+        # I press Save, and only the people I selected"). The people are on the People page; Export sheets writes
+        # a sheet when it is pressed.
 
     def _show_result(self, res, drafts):
         """Make a run the CURRENT run — a finished one, or an opened session
@@ -2715,9 +2712,9 @@ class LeadsWorkbench(QWidget):
             # addresses (an older run, or a sheet that came with them) must not
             # claim nothing was looked up.
             blank = not any((l.email or "").strip() for l in res.all_leads)
-            text = (i18n.t("Found {n} people · sheet saved · no e-mail lookups, "
+            text = (i18n.t("Found {n} people · no e-mail lookups, "
                            "no Groq.") if blank else
-                    i18n.t("Found {n} people · sheet saved · no Groq used.")
+                    i18n.t("Found {n} people · no Groq used.")
                     ).format(n=len(res.all_leads))
             if skipped:
                 text += "   ·   " + i18n.t("{n} already pulled, skipped").format(n=skipped)
@@ -3866,14 +3863,22 @@ class LeadsWorkbench(QWidget):
         """The 'Export sheets' action — choose where, and confirm loudly."""
         if self._jobs:
             return
-        if not self._res or not (self._res.dossiers
-                                 or getattr(self._res, "all_leads", None)):
+        picked = [lead for lead in (getattr(d, "lead", None) for d in self._cockpit.leads.selected())
+                  if lead is not None and not self._is_removed(lead)]
+        if not picked and (not self._res or not (self._res.dossiers
+                                                 or getattr(self._res, "all_leads", None))):
             QMessageBox.information(self, i18n.t("Leads & Outreach"),
                                     i18n.t("Prepare a list first."))
             return
         folder = QFileDialog.getExistingDirectory(
             self, i18n.t("Choose a folder for the sheets"))
         if not folder:
+            return
+        if picked:
+            # Only the people ticked (11-Dec-2026, a customer: "only the people I selected"), in a sheet of their
+            # own; nothing is ticked = the whole run, as before.
+            name = "Prism leads selected {}.xlsx".format(datetime.datetime.now().strftime("%d-%b %H%M%S"))
+            self._start_export(folder, announce=True, people=picked, leads_name=name)
             return
         self._start_export(folder, announce=True)
 
@@ -3937,6 +3942,10 @@ class LeadsWorkbench(QWidget):
         imported or saved contacts the open session never held -- gets a sheet of the people looked up, in its own
         file, and the session's sheets are left alone (the owner, 5-Dec-2026: Find e-mails on imported contacts
         rewrote an unrelated session's sheets; "change it to save the looked up people")."""
+        # Not any more (11-Dec-2026, a customer: a new Excel for every search and every e-mail lookup; "only when I
+        # press Save, and only the people I selected"). What a lookup found is on the People page; Export sheets
+        # writes it. Kept as a method so the lookups that call it need no change.
+        return
         acted = [lead for lead in (getattr(self, "_acted", None) or []) if lead is not None]
         if not acted:
             return

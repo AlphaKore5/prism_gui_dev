@@ -3099,41 +3099,41 @@ class RemoveTakesThemOffTheList(_Workbench):
         self.assertFalse(os.path.exists(os.path.join(self._tmp, "outreach.csv")))
         self.assertIn("Nothing to export", wb._status.text())
 
-    def test_a_lookup_saves_the_people_it_looked_up(self):
-        # 5-Dec-2026: Find e-mails on imported contacts rewrote an unrelated session's sheets. People the open
-        # session holds still rewrite its sheets; anyone else gets their own sheet, and the session's are left alone.
+    def test_a_lookup_writes_no_sheet(self):
+        # 11-Dec-2026, a customer: "a new Excel every time I find e-mails; it should only be made when I press Save".
+        # (5-Dec-2026 had a lookup save the people it looked up; that automatic save is gone.)
         from prospector.models import Lead
         wb = self._WB.LeadsWorkbench({})
         res, drafts = self._run()
         wb._res, wb._drafts = res, drafts
-        made, sessions = [], []
-        orig = self._WB.LeadsExportWorker
+        made = []
+        wb._start_export = lambda *a, **k: made.append((a, k))
+        wb._acted = [res.dossiers[0].lead]
+        wb._save_after_lookup()
+        wb._acted = [Lead(name="Gagandeep Singh", title="Executive Director", company="Bharat Forge Ltd.",
+                          email="gagandeep.singh@bharatforge.com")]
+        wb._save_after_lookup()
+        self.assertEqual(made, [])
 
-        class _Export:
-            def __init__(self, leads, dossiers, folder, **names):
-                made.append(([l.name for l in leads], names))
-                self.progress = self.done = self.failed = _FakeSignal()
-
-            def start(self):
-                pass
-        self._WB.LeadsExportWorker = _Export
-        real = wb._start_export
-        wb._start_export = lambda folder, announce, people=None, leads_name="": (
-            sessions.append(announce) if people is None else real(folder, announce, people, leads_name))
+    def test_export_sheets_writes_only_the_people_selected(self):
+        wb = self._WB.LeadsWorkbench({})
+        res, drafts = self._run()
+        wb._res, wb._drafts = res, drafts
+        made = []
+        wb._start_export = lambda folder, announce, people=None, leads_name="": made.append((folder, announce, people, leads_name))
+        orig = self._WB.QFileDialog.getExistingDirectory
+        self._WB.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: self._tmp)
         try:
-            wb._acted = [res.dossiers[0].lead]                       # someone of the open session
-            wb._save_after_lookup()
-            outsider = Lead(name="Gagandeep Singh", title="Executive Director", company="Bharat Forge Ltd.",
-                            email="gagandeep.singh@bharatforge.com")
-            wb._acted = [outsider]                                  # an imported contact the session never held
-            wb._save_after_lookup()
+            wb._cockpit.leads.selected = lambda: [res.dossiers[0]]
+            wb._export()
+            wb._cockpit.leads.selected = lambda: []
+            wb._export()
         finally:
-            self._WB.LeadsExportWorker = orig
-        self.assertEqual(sessions, [False])                          # the session's sheets: only for its own people
-        [(names, kw)] = made
-        self.assertEqual(names, ["Gagandeep Singh"])
-        self.assertIsNone(kw["hot_name"])
-        self.assertTrue(kw["leads_name"].startswith("Prism leads looked up "))
+            self._WB.QFileDialog.getExistingDirectory = orig
+        (one, whole) = made
+        self.assertEqual((one[0], one[1], [l.name for l in one[2]]), (self._tmp, True, [res.dossiers[0].lead.name]))
+        self.assertTrue(one[3].startswith("Prism leads selected "))
+        self.assertEqual((whole[0], whole[2]), (self._tmp, None))        # nobody ticked: the whole run, as before
 
     def test_a_new_search_is_told_who_to_skip(self):
         _FakeSourceWorker.made = []
