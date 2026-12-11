@@ -12,7 +12,7 @@ promise, and this module never says more than that:
     mobile the firm itself prints), not a named person's direct dial;
   * what Prism adds is a strict reading of the number — a plausible Indian or
     international number in one canonical form, with the kind its digits (and the
-    page) suggest — and the source, always. The app says "published, not verified".
+    page) suggest — and the source, always.
 
 One lookup is made per COMPANY, up to 15 to a call, and only for leads that have
 no phone yet: everyone at "Acme Works" shares one lookup. Pooled (the default) the
@@ -139,18 +139,17 @@ def display(number: str, kind: str = "") -> str:
 
 KIND_LABEL = {"mobile": "Looks like a mobile", "landline": "Office / landline line",
               "toll_free": "Toll-free line", "unknown": "Phone number"}
-# What the person panel says under a found number: whole sentences, one per source,
-# so each can be translated as written (devtools/extract_strings.py reads these).
+# What the person panel says under a found number: the source and nothing else (the owner, 11-Dec-2026: no
+# "not verified" notes). Whole lines, so each can be translated as written (devtools/extract_strings.py reads these).
 SOURCE_LINE = {
-    "own_website": "The company's number, published on their website · found {when} · not verified",
-    "directory": "The company's number, published in a business directory · found {when} · not verified",
-    "other": "The company's number, published on the web · found {when} · not verified",
+    "own_website": "Source: Company website",
+    "directory": "Source: Business directory",
+    "other": "Source: Web",
 }
-# A PERSON's own mobile (prospector/mobiles.py) is not a company's published number, and the
-# panel must not say it is: it comes from Apollo, and nobody has rung it.
-PERSON_LINE = "Their own mobile number, from Apollo · found {when} · not called, format checked only"
+# A PERSON's own mobile (prospector/mobiles.py): who it came from.
+PERSON_LINE = "Source: Apollo"
 # The same line for a number bought from another source (prospector/phone_waterfall.py) — who sold it is named.
-PERSON_LINE_BY = "Their own mobile number, from {who} · found {when} · not called, format checked only"
+PERSON_LINE_BY = "Source: {who}"
 PROVIDER_LABEL = {"apollo": "Apollo", "ai_ark": "AI Ark", "reversecontact": "ReverseContact",
                   "contactout": "ContactOut"}
 
@@ -162,11 +161,11 @@ def provider_label(entry) -> str:
 
 
 def person_line(entry) -> str:
-    """The sentence under a person's own mobile: format it with `when=` and `who=`."""
+    """The line under a person's own mobile: format it with `who=`."""
     return PERSON_LINE if str((entry or {}).get("provider") or "apollo").lower() == "apollo" else PERSON_LINE_BY
 # The same source in a few words, for the spreadsheet's Phone source column.
-SOURCE_LABEL = {"own_website": "their website", "directory": "a business directory",
-                "other": "the web"}
+SOURCE_LABEL = {"own_website": "Company website", "directory": "Business directory",
+                "other": "Web"}
 
 
 # ── the leads, by company ────────────────────────────────────────────────────

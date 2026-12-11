@@ -92,29 +92,18 @@ def email_source_of(lead) -> str:
 
 
 def phone_source_of(lead) -> str:
-    """What the Phone No. column's number IS: "" for no phone, "Your sheet" for a
-    number the person came with, and for one Find phones found the honest
-    description — the company's own published number, from where and when, and
-    that nobody has called it ("The company's number — their website, 26 Sep
-    2026, not verified")."""
+    """Where the Phone No. column's number came from: "" for no phone, "Your sheet" for a
+    number the person came with, else the source of the one Prism found ("Company website",
+    "Apollo")."""
     if not (getattr(lead, "phone", "") or "").strip():
         return ""
-    import datetime
-    from .phones import SOURCE_LABEL, entry_for
+    from .phones import SOURCE_LABEL, entry_for, provider_label
     found = entry_for(lead)
     if found is None:
         return "Your sheet"
-    day = ""
-    try:
-        d = datetime.date.fromisoformat(str(found.get("found_at") or "")[:10])
-        day = f", {d.day} {d:%b %Y}"
-    except ValueError:
-        pass
     if found.get("scope") == "person":
-        from .phones import provider_label
-        return "Their own mobile — %s%s, not called" % (provider_label(found), day)
-    return "The company's number — %s%s, not verified" % (
-        SOURCE_LABEL.get(found.get("source"), "the web"), day)
+        return provider_label(found)
+    return SOURCE_LABEL.get(found.get("source"), SOURCE_LABEL["other"])
 
 
 def _linkedin_of(extra: dict) -> str:
