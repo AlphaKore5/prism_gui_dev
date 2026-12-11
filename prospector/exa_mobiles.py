@@ -64,8 +64,8 @@ def in_india(country: str) -> bool:
 
 def ready(lead) -> bool:
     """A person Exa can be asked about: a name and a company, no mobile yet, not a half-named preview."""
-    from .mobiles import has_mobile
-    return (lead is not None and not apollo.is_preview(lead) and not has_mobile(lead)
+    from .mobiles import checked_on, has_mobile
+    return (lead is not None and not apollo.is_preview(lead) and not has_mobile(lead) and not checked_on(lead)
             and len(name_tokens(getattr(lead, "name", ""))) >= 1
             and bool(str(getattr(lead, "company", "") or "").strip()))
 
@@ -131,18 +131,18 @@ def read(people: list, got) -> list:
 # -- asking: the pool, or this machine's own key ------------------------------
 
 class _Pool:
-    def __init__(self, why: list):
-        self.why = why
+    def __init__(self, why: list, follow_on: bool = False):
+        self.why, self.follow_on = why, follow_on
 
     def start(self, people: list):
-        started = gateway.mobile_batch_start(people, self.why)
+        started = gateway.mobile_batch_start(people, self.why, follow_on=self.follow_on)
         if not started:
             return None
         taken = set(started.get("refs") or ())
         return started.get("run_id") or "", [p for p in people if p["ref"] in taken]
 
     def read(self, run_id: str, people: list, idem: str):
-        return gateway.mobile_batch_read(run_id, people, idem, self.why)
+        return gateway.mobile_batch_read(run_id, people, idem, self.why, follow_on=self.follow_on)
 
 
 class _Direct:
@@ -163,7 +163,8 @@ class _Direct:
         return {"state": "done", "results": read(people, got)}
 
 
-def find(leads, *, key: str = "", cap=None, on_progress=None, sleep=None, clock=None) -> dict:
+def find(leads, *, key: str = "", cap=None, on_progress=None, sleep=None, clock=None,
+         follow_on: bool = False) -> dict:
     """Ask Exa for the mobile of every person in `leads` it can be asked about (up to `cap`), and
     write the numbers it finds onto those leads. {"asked", "found", "given", "failed", "why",
     "by"}, like mobiles.find. `key` is the developer's own Exa key (direct mode); on the credit
@@ -178,7 +179,7 @@ def find(leads, *, key: str = "", cap=None, on_progress=None, sleep=None, clock=
         todo = todo[:max(0, cap)]
     if not todo:
         return out
-    asker = _Direct(key, why) if key else _Pool(why)
+    asker = _Direct(key, why) if key else _Pool(why, follow_on)
     leads_by_ref = {"L%d" % i: lead for i, lead in enumerate(todo)}
     total = len(todo)
     if on_progress:

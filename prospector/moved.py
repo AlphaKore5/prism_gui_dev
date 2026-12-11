@@ -126,7 +126,18 @@ def still_at(p_at, company: str, employer: str) -> str:
         return "no"
     if not employer:
         return "unknown"
-    return "yes" if same_company(company, employer) else "no"
+    if same_company(company, employer):
+        return "yes"
+    # A different employer on the first profile with the same name is a move only when nothing better was asked: when
+    # Exa answered and was unsure, that profile may be someone else with the name (5-Dec-2026: Ather's VP of Analytics
+    # was reported as "moved" to a dental clinic -- another Ankit Mogra -- on a 45% answer). Unsure stays unknown.
+    return "unknown" if p_at is not None else "no"
+
+
+def _unsure(job: dict) -> bool:
+    """An answer Exa gave and was not sure of (between 1 - SURE and SURE)."""
+    p = (job or {}).get("still_at_p")
+    return isinstance(p, (int, float)) and 1 - SURE < p < SURE
 
 
 def read_profile(asked: dict, results: list, decisions: dict | None = None) -> dict:
@@ -151,7 +162,9 @@ def job_of(lead) -> dict | None:
 def moved(lead) -> dict | None:
     """The new job of a lead the last check found had left, else None."""
     job = job_of(lead)
-    return job if job and job.get("still_at") == "no" and job.get("employer") else None
+    # "no" on an unsure answer is read as unknown: a result the licence server worked out before it knew this rule
+    # (or one stored earlier) does not show a stranger's job as theirs.
+    return job if job and job.get("still_at") == "no" and job.get("employer") and not _unsure(job) else None
 
 
 def checked_recently(lead, today: date | None = None) -> bool:
@@ -180,10 +193,16 @@ def due(leads, today: date | None = None) -> list:
 
 def apply(lead, row: dict, today: date | None = None) -> None:
     lead.extra = lead.extra if isinstance(lead.extra, dict) else {}
-    lead.extra["job"] = {"still_at": row.get("still_at") if row.get("still_at") in ("yes", "no") else "unknown",
-                         "employer": str(row.get("employer") or "")[:160],
-                         "title": str(row.get("title") or "")[:160],
-                         "profile_url": str(row.get("profile_url") or "")[:300],
+    said = row.get("still_at") if row.get("still_at") in ("yes", "no") else "unknown"
+    stranger = said == "no" and _unsure({"still_at_p": row.get("still_at_p")})
+    if stranger:
+        # See still_at(): an unsure answer never makes a stranger's job a move, and the stranger's job and profile are
+        # not kept against this person either.
+        said = "unknown"
+    lead.extra["job"] = {"still_at": said,
+                         "employer": "" if stranger else str(row.get("employer") or "")[:160],
+                         "title": "" if stranger else str(row.get("title") or "")[:160],
+                         "profile_url": "" if stranger else str(row.get("profile_url") or "")[:300],
                          "still_at_p": row.get("still_at_p") if isinstance(row.get("still_at_p"), (int, float)) else None,
                          "company_status": row.get("company_status") if row.get("company_status") in COMPANY_STATUS else "",
                          "checked_at": (today or date.today()).isoformat()}

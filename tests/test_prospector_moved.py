@@ -193,3 +193,32 @@ class WithExaDecisions(unittest.TestCase):
         l = lead()
         MV.apply(l, {"still_at": "yes", "still_at_p": 0.88, "company_status": "acquired"})
         self.assertEqual((l.extra["job"]["still_at_p"], l.extra["job"]["company_status"]), (0.88, "acquired"))
+
+    # 5-Dec-2026: Ather's VP of Analytics was reported as moved to a dental clinic -- another person with the same
+    # name -- on an answer Exa was only 45% sure of. Unsure is never a move, and the stranger's job is not kept.
+    def test_an_unsure_answer_with_a_stranger_s_profile_is_unknown(self):
+        res = {"url": "u", "entities": [{"properties": {"name": "Asha Rao", "workHistory": [
+            {"title": "Associate Dentist", "dates": {"from": "2025-01-01", "to": None},
+             "company": {"name": "Anurag Diagnostic and Health Care"}}]}}]}
+        got = MV.read_profile(self.ASKED, [res], {"answers": {"currently_at": {"type": "noul", "noul": 0.45}}})
+        self.assertEqual((got["still_at"], got["still_at_p"]), ("unknown", 0.45))
+
+    def test_a_server_s_unsure_no_is_stored_as_unknown_without_the_stranger(self):
+        l = lead()
+        MV.apply(l, {"still_at": "no", "still_at_p": 0.45, "employer": "Anurag Diagnostic", "title": "Associate Dentist",
+                     "profile_url": "https://linkedin.com/in/someone-else"})
+        self.assertEqual(l.extra["job"]["still_at"], "unknown")
+        self.assertEqual((l.extra["job"]["employer"], l.extra["job"]["profile_url"]), ("", ""))
+        self.assertIsNone(MV.moved(l))
+
+    def test_a_sure_no_is_still_a_move(self):
+        l = lead()
+        MV.apply(l, {"still_at": "no", "still_at_p": 0.11, "employer": "Reliance Industries Limited",
+                     "title": "Deputy General Manager"})
+        self.assertEqual(MV.moved(l)["employer"], "Reliance Industries Limited")
+
+    def test_an_unsure_no_stored_earlier_is_not_shown_as_a_move(self):
+        l = lead()
+        l.extra = {"job": {"still_at": "no", "still_at_p": 0.45, "employer": "Anurag Diagnostic",
+                           "checked_at": "2026-12-05"}}
+        self.assertIsNone(MV.moved(l))

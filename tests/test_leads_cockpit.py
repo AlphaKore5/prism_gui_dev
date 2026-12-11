@@ -957,6 +957,7 @@ class _FakeSourceWorker:
         self.progress, self.done, self.failed = _FakeSignal(), _FakeSignal(), _FakeSignal()
         self.blocked = _FakeSignal()        # Apollo's plan/scope refusal
         self.companiesAsked = _FakeSignal()  # a group of an import's companies asked
+        self.nothingNew = _FakeSignal()     # the search ran and found nobody new (5-Dec-2026)
         _FakeSourceWorker.made.append(self)
 
     def start(self):
@@ -1702,9 +1703,10 @@ class SourceWorkerHandsOnTheFilters(unittest.TestCase):
             "functions": {"include": ["operations"]}})
         w = SourceWorker([], [], "Line retrofits", {}, leads_only=True,
                          spec=spec.to_dict(), **kw)
-        got = {"done": [], "failed": []}
+        got = {"done": [], "failed": [], "nothing": []}
         w.done.connect(lambda res, drafts: got["done"].append((res, drafts)))
         w.failed.connect(got["failed"].append)
+        w.nothingNew.connect(got["nothing"].append)
         return w, spec, got
 
     def _patched(self, found, filtered):
@@ -1753,8 +1755,10 @@ class SourceWorkerHandsOnTheFilters(unittest.TestCase):
         _calls, patches = self._patched([], {"location": 380, "job_title": 32})
         self._run(w, patches)
         self.assertEqual(got["done"], [])
-        self.assertIn("Nobody who came back matched your filters", got["failed"][0])
-        self.assertIn("(380 location, 32 job title)", got["failed"][0])
+        # A notice, not a failure (5-Dec-2026: it opened as "Something went wrong").
+        self.assertEqual(got["failed"], [])
+        self.assertIn("Nobody who came back matched your filters", got["nothing"][0])
+        self.assertIn("(380 location, 32 job title)", got["nothing"][0])
 
 
 class EverySourcedPersonIsListed(unittest.TestCase):
@@ -3074,6 +3078,63 @@ class RemoveTakesThemOffTheList(_Workbench):
             self._WB.LeadsExportWorker = orig
         self.assertEqual(made, [(["Vaibhav"], ["Vaibhav"])])
 
+    def test_everyone_removed_leaves_the_sheets_already_there_alone(self):
+        # 5-Dec-2026: "these sheets saved nothing" -- Find e-mails rewrote an old session whose people were all
+        # removed, replacing the sheets in the folder with empty ones. No one left: nothing is written.
+        wb = self._WB.LeadsWorkbench({})
+        res, drafts = self._run()
+        wb._res, wb._drafts = res, drafts
+        from addons.leads import removed as RM
+        RM.remove(self._removed, [d.lead for d in res.dossiers] + list(res.all_leads or ()))
+        wb._reload_removed()
+        made = []
+        orig = self._WB.LeadsExportWorker
+        self._WB.LeadsExportWorker = lambda *a, **k: made.append(a)
+        try:
+            wb._start_export(self._tmp, announce=False)
+            wb._start_export(self._tmp, announce=True)
+        finally:
+            self._WB.LeadsExportWorker = orig
+        self.assertEqual(made, [])
+        self.assertFalse(os.path.exists(os.path.join(self._tmp, "outreach.csv")))
+        self.assertIn("Nothing to export", wb._status.text())
+
+    def test_a_lookup_saves_the_people_it_looked_up(self):
+        # 5-Dec-2026: Find e-mails on imported contacts rewrote an unrelated session's sheets. People the open
+        # session holds still rewrite its sheets; anyone else gets their own sheet, and the session's are left alone.
+        from prospector.models import Lead
+        wb = self._WB.LeadsWorkbench({})
+        res, drafts = self._run()
+        wb._res, wb._drafts = res, drafts
+        made, sessions = [], []
+        orig = self._WB.LeadsExportWorker
+
+        class _Export:
+            def __init__(self, leads, dossiers, folder, **names):
+                made.append(([l.name for l in leads], names))
+                self.progress = self.done = self.failed = _FakeSignal()
+
+            def start(self):
+                pass
+        self._WB.LeadsExportWorker = _Export
+        real = wb._start_export
+        wb._start_export = lambda folder, announce, people=None, leads_name="": (
+            sessions.append(announce) if people is None else real(folder, announce, people, leads_name))
+        try:
+            wb._acted = [res.dossiers[0].lead]                       # someone of the open session
+            wb._save_after_lookup()
+            outsider = Lead(name="Gagandeep Singh", title="Executive Director", company="Bharat Forge Ltd.",
+                            email="gagandeep.singh@bharatforge.com")
+            wb._acted = [outsider]                                  # an imported contact the session never held
+            wb._save_after_lookup()
+        finally:
+            self._WB.LeadsExportWorker = orig
+        self.assertEqual(sessions, [False])                          # the session's sheets: only for its own people
+        [(names, kw)] = made
+        self.assertEqual(names, ["Gagandeep Singh"])
+        self.assertIsNone(kw["hot_name"])
+        self.assertTrue(kw["leads_name"].startswith("Prism leads looked up "))
+
     def test_a_new_search_is_told_who_to_skip(self):
         _FakeSourceWorker.made = []
         orig = self._WB.SourceWorker
@@ -3739,15 +3800,15 @@ class FindEmailsOnTheRowsYouPick(_Workbench):
         wb = self._WB.LeadsWorkbench({})
         leads = self._people(wb)
         cockpit = wb._cockpit.leads
-        self.assertEqual(self._status_at(cockpit, leads[0]), "No email")
+        self.assertEqual(self._status_at(cockpit, leads[0]), CK.FIND_EMAIL)   # no address: the button
         # What the worker does on its thread: an address each, one confirmed.
         leads[0].email, leads[1].email = "p0@co0.com", "p1@co1.com"
         leads[0].extra["email_check"] = "valid"
         wb._jobs = 1
         wb._on_emails_found(2, 1)
         self.assertEqual(self._status_at(cockpit, leads[0]), "Verified")
-        self.assertEqual(self._status_at(cockpit, leads[1]), "Unverified")
-        self.assertEqual(self._status_at(cockpit, leads[2]), "No email")
+        self.assertEqual(self._status_at(cockpit, leads[1]), "")      # unverified: no tag (the owner, 5-Dec-2026)
+        self.assertEqual(self._status_at(cockpit, leads[2]), CK.FIND_EMAIL)
         self.assertIn("2 new address", wb._status.text())
         self.assertIn("1 verified", wb._status.text())
         self.assertEqual(wb._jobs, 0)
@@ -3872,6 +3933,8 @@ class FindEmailsOnTheRowsYouPick(_Workbench):
         lead = Lead(name="Asha Rao", title="Owner", company="Rao Works")
         wb._run_import(_contacts_result(self._tmp, [lead]))
         wb._confirm_emails = lambda n: True
+        # 5-Dec-2026: a lookup now saves the people it looked up (_save_after_lookup); no MX lookups, no files here.
+        wb._start_export = lambda *a, **k: None
         self._patched_worker()
         cockpit = wb._cockpit.leads
         cockpit._table.item(0, 0).setCheckState(Qt.Checked)
@@ -3979,7 +4042,30 @@ class ExportsStayHonestWithoutAddresses(_Workbench):
         with open(path, encoding="utf-8-sig") as f:
             rows = list(_csv.DictReader(f))
         self.assertEqual(rows[0]["email"], "")
-        self.assertEqual(rows[0]["status"], "No email")
+        self.assertEqual(rows[0]["status"], "")         # no "No email" in front of a client (the owner, 5-Dec-2026)
+
+    def test_export_selected_carries_the_phone(self):
+        # 5-Dec-2026: "it didn't show phone numbers when I selected all and clicked export" -- no phone column.
+        import csv as _csv
+        lead = Lead(name="Kalaiarasu V", company="Ashok Leyland", title="Project Lead", email="k@ashokleyland.com",
+                    phone="+919994646320")
+        lead.extra = {"location": "Chennai, Tamil Nadu, India"}
+        wb = self._WB.LeadsWorkbench({})
+        path = os.path.join(self._tmp, "selected.csv")
+        wb._write_leads_csv(CK.unqualified_rows([], [lead]), path)
+        with open(path, encoding="utf-8-sig") as f:
+            row = list(_csv.DictReader(f))[0]
+        # As text Excel keeps ("+919994646320" bare opened as 9.11999E+11), and which kind of line it is.
+        self.assertEqual((row["phone"], row["phone type"], row["location"]),
+                         ("+91 99946 46320", "Mobile", "Chennai, Tamil Nadu, India"))
+        self.assertEqual(row["status"], "")             # unverified: no tag, as on screen
+
+    def test_a_company_line_says_it_is_not_a_mobile(self):
+        from addons.leads import workbench as W
+        from prospector import phones
+        self.assertEqual(W._phone_cells(Lead(name="a", phone="+912067042777"), phones), ("+91 2067042777", "Office line"))
+        self.assertEqual(W._phone_cells(Lead(name="a", phone="+9118002093300"), phones), ("+91 18002093300", "Toll-free"))
+        self.assertEqual(W._phone_cells(Lead(name="a", phone=""), phones), ("", ""))
 
     def test_the_whole_run_sheet_is_written_for_a_run_with_no_addresses(self):
         """"Export sheets" writes the leads sheet and the hot list. With no

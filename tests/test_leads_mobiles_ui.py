@@ -56,8 +56,8 @@ class _FakeMobileWorker:
     """Stands in for LeadsMobileWorker: records what it was handed; start() only records."""
     made: list = []
 
-    def __init__(self, leads, cfg):
-        self.leads, self.cfg, self.started = leads, cfg, False
+    def __init__(self, leads, cfg, follow_on=False):
+        self.leads, self.cfg, self.started, self.follow_on = leads, cfg, False, follow_on
         self.progress, self.done, self.failed = _FakeSignal(), _FakeSignal(), _FakeSignal()
         _FakeMobileWorker.made.append(self)
 

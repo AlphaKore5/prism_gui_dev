@@ -105,6 +105,18 @@ def when(stamp: str) -> str:
     return f"{dt.day} {dt.strftime('%b %Y')}"
 
 
+def revenue(value) -> str:
+    """'$405.1M' from the bare dollar figure a company lookup stores ("405123310"); anything a person or a
+    sheet wrote ("₹120 Cr", "$5M") is shown as written. 5-Dec-2026: Ather's revenue read as 405123310."""
+    text = str(value or "").strip()
+    if not text.replace(".", "", 1).isdigit():
+        return text
+    n = float(text)
+    for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if n >= size:
+            return f"${n / size:.1f}".removesuffix(".0") + suffix
+    return f"${n:,.0f}"
+
 def clip(text: str, limit: int = _SNIPPET_MAX) -> str:
     t = " ".join((text or "").split())
     return t if len(t) <= limit else t[:limit].rstrip() + "…"

@@ -597,11 +597,49 @@ class FindPhonesOnTheScreen(_Workbench):
             wb._find_phones(wb._cockpit.leads.selected())
         [(title, lines)] = said
         self.assertEqual(title, "Find phones")
-        self.assertIn("3 companies", lines[0])
-        self.assertIn("up to 6 credits", lines[0])              # 3 x the 2-credit default
-        self.assertIn("only for a number found", lines[1])
-        self.assertIn("not a direct dial", lines[1])            # what it is, before it is bought
+        # 5-Dec-2026: the credits only (the company's number, then each person's own mobile), no fine print.
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r"^This uses up to \d+ credits\.$")
+        self.assertGreaterEqual(int(lines[0].split()[4]), 6)        # at least 3 companies x the 2-credit default
         self.assertEqual(_FakePhoneWorker.made, [])
+
+    def test_an_office_line_carries_on_to_the_persons_mobile(self):
+        # 5-Dec-2026: a company's landline came back and the panel offered "Get mobile number…" again. The same press
+        # now carries on to the person's own mobile, without a second question, and keeps both numbers.
+        wb = self._bench()
+        leads = self._people(wb)
+        chained = []
+        wb._find_mobiles = lambda dossiers, confirmed=False: chained.append(([d.lead for d in dossiers], confirmed))
+        wb._acted = list(leads)
+        leads[0].phone = "+912067042777"                         # the company's office line, found
+        wb._on_phones_found({"asked": 3, "found": 1, "given": 1})
+        [(asked_for, confirmed)] = chained
+        self.assertTrue(confirmed)
+        self.assertEqual(sorted(l.name for l in asked_for), sorted(l.name for l in leads))
+
+    def test_a_person_every_source_had_nothing_for_is_not_offered_again(self):
+        from prospector import mobiles
+        wb = self._bench()
+        leads = self._people(wb)
+        wb._acted = list(leads)
+        wb._jobs = 1
+        wb._on_mobiles_found({"asked": 3, "found": 0, "given": 0})
+        for lead in leads:
+            self.assertTrue(mobiles.checked_on(lead))
+            self.assertFalse(mobiles.needs_mobile(lead))
+            self.assertFalse(mobiles.can_ask(lead, wb.cfg))
+        old = leads[0]
+        old.extra["mobile_checked"] = "2026-01-01"                 # long ago: offered again
+        self.assertEqual(mobiles.checked_on(old), "")
+
+    def test_a_lookup_that_could_not_run_remembers_nothing(self):
+        from prospector import mobiles
+        wb = self._bench()
+        leads = self._people(wb)
+        wb._acted = list(leads)
+        wb._jobs = 1
+        wb._on_mobiles_found({"asked": 0, "found": 0, "given": 0, "failed": 3})
+        self.assertFalse(any(mobiles.checked_on(lead) for lead in leads))
 
     @pytest.mark.pooled
     def test_a_lookup_the_server_has_not_switched_on_says_so_and_charges_nothing(self):
