@@ -160,6 +160,9 @@ def email_status_of(lead, draft=None) -> str:
 # comes back is taken (source._enforces): industries, keywords, and job
 # titles while "similar titles" is on.
 STEERED = ("industries", "keywords", "job_titles")
+# The places a search asks Apollo for. Its free search results name no place
+# (neither the person's nor the company's), so what was asked is all there is.
+PLACES = ("locations", "company_hq")
 
 
 def _fold(value) -> str:
@@ -184,7 +187,25 @@ def _steering(params) -> dict:
         values = frozenset(v for v in (_fold(x) for x in getattr(spec, facet).include) if v)
         if values:
             out[facet] = values
+    for name in PLACES:
+        asked = _places(getattr(spec, name))
+        if any(asked):
+            out[name] = frozenset({asked})
     return out
+
+
+def _places(facet) -> tuple:
+    return (frozenset(_fold(v) for v in facet.include),
+            frozenset(_fold(v) for v in facet.exclude))
+
+
+def _asked_of_apollo(person, name: str, facet) -> bool:
+    """A search that found them already kept to this place filter: it asked
+    for nothing outside the places now included, and left out every place now
+    excluded."""
+    include, exclude = _places(facet)
+    return any((not include or (inc and inc <= include)) and exclude <= exc
+               for inc, exc in person.steered.get(name, ()))
 
 
 def _add_steering(person, steer: dict) -> None:
@@ -505,7 +526,22 @@ class Matcher:
         if self.titles and not self._steered(person, "job_titles") \
                 and not _similar_title(getattr(lead, "title", "") or "", self.titles):
             return False
-        if F.match_person(self.local, lead, None, self.today):
+        local, company = self.local, spec
+        # A free Apollo result carries no place. Hiding it for that hid every
+        # person a location search had just found (11-Dec-2026).
+        extra = getattr(lead, "extra", None) or {}
+        if extra.get("apollo_id"):
+            for name in PLACES:
+                facet = getattr(spec, name)
+                if not facet.active or not _asked_of_apollo(person, name, facet):
+                    continue
+                known = (extra.get("location") if name == "locations"
+                         else (_facts(person) or {}).get("hq"))
+                if not known:
+                    local, company = local.copy(), company.copy()
+                    setattr(local, name, F.Facet())
+                    setattr(company, name, F.Facet())
+        if F.match_person(local, lead, None, self.today):
             return False
         for facet, include, texts in (
                 ("industries", self.industries, lambda: [_industry_text(person)]),
@@ -515,7 +551,7 @@ class Matcher:
                 if not got or not any(F._has_phrase(t, alt) for t in got
                                       for v in include for alt in F._alternatives(v)):
                     return False
-        if self.company_facts and F.match_company(spec, lead, _facts(person)):
+        if self.company_facts and F.match_company(company, lead, _facts(person)):
             return False
         return self._records_pass(person)
 
