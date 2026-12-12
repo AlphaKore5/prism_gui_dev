@@ -650,7 +650,8 @@ class TheScreenOnThePool(_PooledScreen):
         self.assertEqual(title, "Find e-mails")
         self.assertIn("up to 80 credits", text)               # 20 x (website 1 + find 2 + check 1)
         self.assertIn("You have 1,240 credits.", text)
-        self.assertIn("Nothing is guessed", text)
+        self.assertIn("charged only when a finder knows the person", text)
+        self.assertNotIn("Nothing is guessed", text)
         for vendor in ("Hunter", "Apollo", "Groq"):
             self.assertNotIn(vendor, text)
 
