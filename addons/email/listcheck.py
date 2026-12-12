@@ -71,6 +71,26 @@ def is_role(address: str) -> bool:
     return (address or "").split("@", 1)[0].lower() in ROLE_NAMES
 
 
+PER_SERVER = 2.0            # seconds one name server gets before the next is asked
+_answered_last = ""         # the name server that last answered: asked first next time
+
+
+def resolve(name: str, kind: str, timeout: float = 4.0):
+    """One DNS question. A dead first name server (a VPN's, a virtual adapter's) must neither use up the whole lookup (dnspython asks the
+    servers in turn, each for `timeout`, until `lifetime`; with the two equal the second was never reached) nor slow every lookup after
+    it, so the server that answered is asked first from then on (12-Dec-2026)."""
+    global _answered_last
+    import dns.resolver                              # noqa: PLC0415 — shipped in every build
+    resolver = dns.resolver.Resolver()
+    resolver.lifetime, resolver.timeout = timeout, min(PER_SERVER, timeout)
+    servers = list(getattr(resolver, "nameservers", []))
+    if _answered_last in servers:
+        resolver.nameservers = [_answered_last] + [s for s in servers if s != _answered_last]
+    answer = resolver.resolve(name, kind)
+    _answered_last = getattr(answer, "nameserver", "") or _answered_last
+    return answer
+
+
 def mail_domain_status(domain: str, timeout: float = 4.0) -> str:
     """OK when the domain takes mail (MX, or an address record), NO_MAIL_SERVER when it plainly does not,
     UNKNOWN when DNS could not be asked."""
@@ -79,10 +99,8 @@ def mail_domain_status(domain: str, timeout: float = 4.0) -> str:
         import dns.exception                         # noqa: PLC0415
     except Exception:
         return UNKNOWN
-    resolver = dns.resolver.Resolver()
-    resolver.lifetime = resolver.timeout = timeout
     try:
-        answers = resolver.resolve(domain, "MX")
+        answers = resolve(domain, "MX", timeout)
         hosts = [str(r.exchange).rstrip(".") for r in answers]
         # RFC 7505 "null MX": a single "." says the domain takes no mail.
         return NO_MAIL_SERVER if hosts in ([""], ["."]) else OK
@@ -93,7 +111,7 @@ def mail_domain_status(domain: str, timeout: float = 4.0) -> str:
     except dns.exception.DNSException:
         return UNKNOWN
     try:
-        resolver.resolve(domain, "A")
+        resolve(domain, "A", timeout)
         return OK
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return NO_MAIL_SERVER

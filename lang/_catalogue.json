@@ -3499,6 +3499,7 @@
    "addons/email/dialog.py"
   ],
   "Checking…": [
+   "addons/email/dialog.py",
    "addons/whatsapp/campaigns_page.py",
    "addons/whatsapp/settings.py",
    "widgets/settings_panel.py"

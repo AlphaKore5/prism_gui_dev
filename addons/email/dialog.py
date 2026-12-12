@@ -546,9 +546,10 @@ class EmailComposeDialog(PrismDialog):
         self.header.add_action(pillify(C.button(
             i18n.t("Change account"), "secondary", icon_name="key",
             small=True, on_click=self._change_account)))
-        self.header.add_action(pillify(C.button(
+        self.domain_btn = pillify(C.button(
             i18n.t("Check my domain"), "secondary", icon_name="check",
-            small=True, on_click=self._check_domain)))
+            small=True, on_click=self._check_domain))
+        self.header.add_action(self.domain_btn)
         self._plan: dict | None = None
         self._plan_asked = False
         self._list_check_rows: list = []
@@ -1682,14 +1683,14 @@ class EmailComposeDialog(PrismDialog):
     def _make_versions(self):
         subject, body = self.subject_edit.text().strip(), self.body_edit.toPlainText().strip()
         if not subject or not body:
-            self.status.setText(i18n.t("Write the subject and the message first; the versions are made from them."))
+            self._say_versions(i18n.t("Write the subject and the message first; the versions are made from them."))
             return
         if self._versions_worker and self._versions_worker.isRunning():
             return
         agents = CB.config.active_agents(self.cfg)
         avail = [s for s in ("research", "brains", "content") if agents.get(s)]
         if not avail:
-            self.status.setText(i18n.t("No writing tool is set up (Settings → Agents), so Prism cannot write the versions."))
+            self._say_versions(i18n.t("No writing tool is set up (Settings → Agents), so Prism cannot write the versions."))
             return
         stage = avail[-1]
         self._versions_stage = stage
@@ -1697,26 +1698,30 @@ class EmailComposeDialog(PrismDialog):
         routing = {stage: {"needed": True, "reason": "re-word the email, keeping every fact", "expect": "Subject:",
                            "questions": [V.question(subject, body, V.DEFAULT_COUNT)]}}
         self.versions_box.set_busy(True)
-        self.status.setText(i18n.t("Writing 5 versions with {tool}… this takes a minute or two.").format(tool=agents[stage]))
+        self._say_versions(i18n.t("Writing 5 versions with {tool}… this takes a minute or two.").format(tool=agents[stage]))
         self._versions_worker = AutomationWorker(routing, self.cfg, [], "re-word an email")
         self._versions_worker.done.connect(lambda responses, _links, s=subject, b=body: self._on_versions(responses, s, b))
         self._versions_worker.failed.connect(self._on_versions_failed)
         self._versions_worker.start()
+
+    def _say_versions(self, words: str):
+        self.status.setText(words)
+        self.versions_box.say(words)
 
     def _on_versions(self, responses: dict, subject: str, body: str):
         self.versions_box.set_busy(False)
         texts = [t for t in (responses or {}).get(getattr(self, "_versions_stage", ""), []) or [] if not CB.mailer.is_prompt_echo(t)]
         found = V.usable(subject, body, V.parse(texts[0] if texts else ""))
         if not found:
-            self.status.setText(i18n.t("Could not read the versions back. Try again, or send with your own wording."))
+            self._say_versions(i18n.t("Could not read the versions back. Try again, or send with your own wording."))
             return
         self.versions_box.set_found(found)
         kept = sum(1 for f in found if f["ok"])
-        self.status.setText(i18n.t("{n} versions ready; {k} kept every fact. Untick any you don't like.").format(n=len(found), k=kept))
+        self._say_versions(i18n.t("{n} versions ready; {k} kept every fact. Untick any you don't like.").format(n=len(found), k=kept))
 
     def _on_versions_failed(self, error: str):
         self.versions_box.set_busy(False)
-        self.status.setText(i18n.t("Could not write the versions: {error}").format(error=error))
+        self._say_versions(i18n.t("Could not write the versions: {error}").format(error=error))
 
     def _check_list(self):
         people = self.recipients
@@ -1786,9 +1791,23 @@ class EmailComposeDialog(PrismDialog):
             return
         self.status.setText(i18n.t("Checking {what}…").format(what=", ".join(domains)))
         self._domain_worker = ServerSendWorker(lambda: [domaincheck.check(a) for a in domains.values()])
-        self._domain_worker.done.connect(self._show_domain)
-        self._domain_worker.failed.connect(lambda m, _r: self.status.setText(i18n.t("Could not check: {why}").format(why=m)))
+        self._domain_worker.done.connect(self._domain_done)
+        self._domain_worker.failed.connect(self._domain_failed)
+        self._domain_busy(True)
         self._domain_worker.start()
+
+    def _domain_busy(self, busy: bool):
+        """The button itself says it: the status line is out of sight while the window is scrolled to the top."""
+        self.domain_btn.setEnabled(not busy)
+        self.domain_btn.setText(i18n.t("Checking…") if busy else i18n.t("Check my domain"))
+
+    def _domain_done(self, results: list):
+        self._domain_busy(False)
+        self._show_domain(results)
+
+    def _domain_failed(self, why: str, _reason: str):
+        self._domain_busy(False)
+        self.status.setText(i18n.t("Could not check: {why}").format(why=why))
 
     def _show_domain(self, results: list):
         """A window with each domain's records and the lines to add. Tests patch this."""
