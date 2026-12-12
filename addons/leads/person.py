@@ -766,13 +766,11 @@ class PersonPanel(QWidget):
                                 0, Qt.AlignVCenter)
         col.addLayout(phone_row)
         if found:
-            # What the number IS, said every time it is shown: the company's own
-            # published number, never rung, never checked against a do-not-call list.
+            # Where the number came from, said every time it is shown.
             line = (phones.person_line(found) if found.get("scope") == "person"
                     else phones.SOURCE_LINE.get(found.get("source"), phones.SOURCE_LINE["other"]))
             self.phone_source = _label(
-                i18n.t(line).format(when=evidence.when(found.get("found_at") or "")
-                                    or i18n.t("recently"), who=phones.provider_label(found)), "pMuted")
+                i18n.t(line).format(who=phones.provider_label(found)), "pMuted")
             col.addWidget(self.phone_source)
             if evidence.safe_url(found.get("source_url") or ""):
                 col.addWidget(_link(i18n.t("Open the page it came from"),
@@ -798,9 +796,7 @@ class PersonPanel(QWidget):
                                      0, Qt.AlignVCenter)
                 col.addLayout(mobile_row)
                 self.mobile_source = _label(
-                    i18n.t(phones.person_line(mobile)).format(
-                        when=evidence.when(mobile.get("found_at") or "") or i18n.t("recently"),
-                        who=phones.provider_label(mobile)),
+                    i18n.t(phones.person_line(mobile)).format(who=phones.provider_label(mobile)),
                     "pMuted")
                 col.addWidget(self.mobile_source)
         elif mobiles.checked_on(lead):

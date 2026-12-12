@@ -1902,21 +1902,19 @@ class LeadsCockpit(QWidget):
                                       "with Apollo — for someone Apollo's search "
                                       "found, their full name comes with it. "
                                       "Credits are used only when Apollo knows "
-                                      "the person. Nothing is guessed.")
+                                      "the person.")
         else:
             self._b_verify = QPushButton("Verify free")
             self._b_emails.setToolTip("Find each selected person's real e-mail "
                                       "with Apollo (their full name comes with it "
                                       "for someone Apollo's search found). Only "
-                                      "the people Apollo knows are charged. "
-                                      "Nothing is guessed.")
+                                      "the people Apollo knows are charged.")
         # The phone each selected person's COMPANY publishes (its website, or a
-        # directory), one lookup per company. Published, not called or verified.
+        # directory), one lookup per company.
         self._b_phones = QPushButton("Find phones")
         self._b_phones.setToolTip(
             "Look up the phone number each selected person's company publishes on "
-            "its own website or a business directory. It is the company's number, "
-            "not a direct dial, and Prism has not called it."
+            "its own website or a business directory."
             + (" A credit is used only for a number found." if gateway.pooled() else ""))
         # A person's OWN mobile is dear (about Rs 11 a number) and the plan includes a fixed number a
         # month, so it is never fetched by a search: only this button and the person's panel ask.
@@ -1928,7 +1926,7 @@ class LeadsCockpit(QWidget):
         self._b_moved = QPushButton("Check who's moved")
         self._b_moved.setToolTip(
             "Check whether each ticked person still works at the company you have for them, and "
-            "where they work now. Someone checked in the last 30 days is not checked again."
+            "where they work now."
             + (" A credit is used only for a person whose profile is found." if gateway.pooled() else ""))
         self._b_save = QPushButton("Add to list")
         self._b_export = QPushButton("Export")

@@ -680,7 +680,7 @@ class FindPhonesOnTheScreen(_Workbench):
         self.assertIn("already have a phone number", wb._status.text())
         self.assertEqual(_FakePhoneWorker.made, [])
 
-    def test_what_comes_back_is_shown_saved_and_labelled_published_not_verified(self):
+    def test_what_comes_back_is_shown_and_saved(self):
         from addons.leads import sessions
         wb = self._bench()
         leads = self._people(wb)
@@ -690,7 +690,7 @@ class FindPhonesOnTheScreen(_Workbench):
         wb._on_phones_found({"asked": 3, "found": 2, "given": 2, "failed": 0})
         said = wb._status.text()
         self.assertIn("Found 2 phone number(s) for 3 companies", said)
-        self.assertIn("published, not verified", said)
+        self.assertNotIn("not verified", said)
         self.assertIn("1 publish none", said)
         self.assertEqual(wb._jobs, 0)
         loaded = sessions.load(self._sessions, wb._session_id)
@@ -732,7 +732,7 @@ class FindPhonesOnTheScreen(_Workbench):
         wb._on_phones_found({"asked": 1, "found": 1, "given": 1, "failed": 4, "why": [
             "Exa is limiting this key for the moment (HTTP 429) — try again in a minute."]})
         said = wb._status.text()
-        self.assertIn("Found 1 phone number(s) for 1 companies — published, not verified.", said)
+        self.assertIn("Found 1 phone number(s) for 1 companies.", said)
         self.assertIn("4 couldn't be looked up. Exa is limiting this key", said)
 
     @pytest.mark.pooled
@@ -772,15 +772,14 @@ class ThePersonPanelSaysWhatTheNumberIs(unittest.TestCase):
     def texts(p):
         return [w.text() for w in p._left.findChildren(QLabel)]
 
-    def test_a_found_number_shows_its_kind_its_source_and_that_it_is_not_verified(self):
+    def test_a_found_number_shows_its_kind_and_its_source(self):
         l = lead()
         PH.apply(l, row())
         p = self.panel(l)
         texts = self.texts(p)
         self.assertIn("+91 98250 12345", texts)
         self.assertIn("Looks like a mobile", texts)                 # by format, never "mobile" as a fact
-        self.assertIn("The company's number, published on their website · found 26 Sep 2026 · "
-                      "not verified", texts)
+        self.assertIn("Source: Company website", texts)
         link = [b for b in p._left.findChildren(QPushButton) if b.text() == "Open the page it came from"]
         self.assertEqual(len(link), 1)
         link[0].click()
@@ -808,7 +807,7 @@ class ThePersonPanelSaysWhatTheNumberIs(unittest.TestCase):
         p = self.panel(lead(phone="+91 98250 12345"))
         texts = self.texts(p)
         self.assertIn("+91 98250 12345", texts)
-        self.assertFalse([t for t in texts if "published" in t or "not verified" in t])
+        self.assertFalse([t for t in texts if t.startswith("Source:")])
 
     def test_no_phone_offers_to_find_it_and_asks_for_it(self):
         p = self.panel(lead())
@@ -828,8 +827,7 @@ class TheSheetSaysWhereTheNumberCameFrom(unittest.TestCase):
     def test_the_phone_source_column(self):
         found = lead()
         PH.apply(found, row(source="directory"))
-        self.assertEqual(EX.phone_source_of(found),
-                         "The company's number — a business directory, 26 Sep 2026, not verified")
+        self.assertEqual(EX.phone_source_of(found), "Business directory")
         self.assertEqual(EX.phone_source_of(lead(phone="+91 98250 12345")), "Your sheet")
         self.assertEqual(EX.phone_source_of(lead()), "")
 
@@ -844,7 +842,7 @@ class TheSheetSaysWhereTheNumberCameFrom(unittest.TestCase):
             self.assertEqual(head[at + 1], "Phone source")
             rows = {r[3].value: r for r in ws.iter_rows(min_row=2)}
             self.assertEqual(rows["Asha Rao"][at].value, MOBILE)
-            self.assertIn("not verified", rows["Asha Rao"][at + 1].value)
+            self.assertEqual(rows["Asha Rao"][at + 1].value, "Company website")
             self.assertIn(rows["Other"][at].value, (None, ""))
 
 
