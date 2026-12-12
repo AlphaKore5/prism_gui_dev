@@ -7229,10 +7229,10 @@
   "Found {n} new address(es) — {v} verified.": [
    "addons/leads/workbench.py"
   ],
-  "Found {n} people · sheet saved · no e-mail lookups, no Groq.": [
+  "Found {n} people · no e-mail lookups, no Groq.": [
    "addons/leads/workbench.py"
   ],
-  "Found {n} people · sheet saved · no Groq used.": [
+  "Found {n} people · no Groq used.": [
    "addons/leads/workbench.py"
   ],
   "Free": [
