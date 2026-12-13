@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
+from addons.email.listcheck import resolve
+
 GOOD, WARN, BAD, UNKNOWN = "good", "warn", "bad", "unknown"
 
 # Mail host (from MX) -> (provider name, SPF include, DKIM selectors to try).
@@ -40,34 +42,30 @@ FREE_MAIL = frozenset("gmail.com googlemail.com outlook.com hotmail.com live.com
                       "rediffmail.com icloud.com aol.com zoho.com proton.me protonmail.com".split())
 
 
-def _txt(name: str, timeout: float = 4.0) -> Optional[list[str]]:
+def _txt(name: str, timeout: float = 6.0) -> Optional[list[str]]:
     """TXT strings at `name`; [] when there are none; None when DNS could not be asked."""
     try:
         import dns.resolver                          # noqa: PLC0415
         import dns.exception                         # noqa: PLC0415
     except Exception:
         return None
-    r = dns.resolver.Resolver()
-    r.lifetime = r.timeout = timeout
     try:
-        return [b"".join(rr.strings).decode("utf-8", "replace") for rr in r.resolve(name, "TXT")]
+        return [b"".join(rr.strings).decode("utf-8", "replace") for rr in resolve(name, "TXT", timeout)]
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return []
     except dns.exception.DNSException:
         return None
 
 
-def _mx(name: str, timeout: float = 4.0) -> Optional[list[str]]:
+def _mx(name: str, timeout: float = 6.0) -> Optional[list[str]]:
     try:
         import dns.resolver                          # noqa: PLC0415
         import dns.exception                         # noqa: PLC0415
     except Exception:
         return None
-    r = dns.resolver.Resolver()
-    r.lifetime = r.timeout = timeout
     try:
         return [str(x.exchange).rstrip(".").lower()
-                for x in sorted(r.resolve(name, "MX"), key=lambda x: x.preference)]
+                for x in sorted(resolve(name, "MX", timeout), key=lambda x: x.preference)]
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return []
     except dns.exception.DNSException:

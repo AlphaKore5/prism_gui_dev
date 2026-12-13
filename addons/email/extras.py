@@ -192,6 +192,11 @@ class VersionsBox(QWidget):
         self.make_btn.setEnabled(not busy)
         self.make_btn.setText(i18n.t("Writing the versions…") if busy else i18n.t("Make 5 versions"))
 
+    def say(self, words: str) -> None:
+        """Shown under the button: the window's own status line is at the far bottom, out of sight from here."""
+        self.count_label.setText(words)
+        self.count_label.setVisible(bool(words))
+
     def clear(self) -> None:
         self.set_found([])
 
