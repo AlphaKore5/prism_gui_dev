@@ -212,6 +212,36 @@ class ASearchKeepsWhoItFound(unittest.TestCase):
                              [], params)
 
 
+class AFreeApolloResultHasNoPlace(unittest.TestCase):
+    """11-Dec-2026: Find new people with a location filter brought back 9
+    people and the page said nobody matched — Apollo's free search names no
+    place, and the page hid everyone without one."""
+
+    def _found(self, **asked):
+        lead = _lead("Ana R.", "CEO", "Acme")
+        lead.extra["apollo_id"] = "a1"
+        params = {"filters": SearchSpec.from_dict(asked).to_dict()}
+        return P.build(runs=[("s1", "2026-12-11T10:00:00", [lead], [], (), params)])
+
+    def _shown(self, people, **filters):
+        return len(P.filter_people(people, SearchSpec.from_dict(filters)))
+
+    def test_the_search_that_asked_for_the_place_shows_them(self):
+        for name in ("locations", "company_hq"):
+            asked = {name: {"include": ["India"]}}
+            self.assertEqual(self._shown(self._found(**asked), **asked), 1, name)
+
+    def test_an_exclusion_the_search_kept_to_shows_them(self):
+        asked = {"locations": {"exclude": ["India"]}}
+        self.assertEqual(self._shown(self._found(**asked), **asked), 1)
+
+    def test_a_place_the_search_never_asked_for_still_hides_them(self):
+        people = self._found(locations={"include": ["India"]})
+        self.assertEqual(self._shown(people, locations={"include": ["Germany"]}), 0)
+        self.assertEqual(self._shown(people, locations={"exclude": ["India"]}), 0)
+        self.assertEqual(self._shown(self._found(), locations={"include": ["India"]}), 0)
+
+
 class TotalNetNewSaved(unittest.TestCase):
     def test_the_three_tabs(self):
         tabs = P.split(_pool())
