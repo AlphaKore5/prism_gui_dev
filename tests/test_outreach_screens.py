@@ -209,6 +209,20 @@ class TheWindow(unittest.TestCase):
         self.dlg._remove_bad()
         self.assertEqual([p["email"] for p in self.dlg.recipients], ["ok@acme.in"])
 
+    def test_make_versions_without_a_subject_says_why_beside_the_button(self):
+        self.dlg.subject_edit.setText("")
+        self.dlg._make_versions()
+        self.assertIn("Write the subject", self.dlg.versions_box.count_label.text())
+        self.assertFalse(self.dlg.versions_box.count_label.isHidden())
+
+    def test_the_domain_button_says_it_is_checking_until_the_answer_is_in(self):
+        seen = []
+        fake = lambda address: seen.append((self.dlg.domain_btn.text(), self.dlg.domain_btn.isEnabled())) or {"domain": "x", "items": []}
+        with mock.patch.object(ED.domaincheck, "check", fake), mock.patch.object(self.dlg, "_show_domain", lambda r: None):
+            self.dlg._check_domain()
+        self.assertEqual(seen[0], ("Checking…", False))
+        self.assertEqual((self.dlg.domain_btn.text(), self.dlg.domain_btn.isEnabled()), ("Check my domain", True))
+
     def test_check_my_domain_shows_each_domain_once(self):
         self.ticks()[1].setChecked(True)
         shown = []

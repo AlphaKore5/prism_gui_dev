@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import unittest
 from collections import Counter
+from unittest import mock
 
 from addons.email import campaign, domaincheck, listcheck, versions
 
@@ -128,6 +129,33 @@ class FreeListCheck(unittest.TestCase):
         look, _ = fake_lookup({})
         s = listcheck.summary(listcheck.check(["a@acme.in", "bad", "sales@acme.in"], look))
         self.assertEqual((s["ok"], s["bad_format"], s["roles"]), (2, 1, 1))
+
+
+class ADeadFirstNameServer(unittest.TestCase):
+    """12-Dec-2026: the owner's laptop listed a name server that never answered, and every address came back "could not check"."""
+
+    def test_the_next_server_gets_time_and_the_one_that_answered_is_asked_first(self):
+        import dns.resolver
+        asked = []
+
+        class Answer(list):
+            nameserver = "192.168.1.1"
+
+        class Resolver:
+            def __init__(self):
+                self.nameservers = ["10.0.0.1", "192.168.1.1"]
+
+            def resolve(self, name, kind):
+                asked.append((list(self.nameservers), self.timeout, self.lifetime))
+                return Answer()
+
+        with mock.patch.object(dns.resolver, "Resolver", Resolver), mock.patch.object(listcheck, "_answered_last", ""):
+            listcheck.mail_domain_status("acme.in")
+            domaincheck._txt("acme.in")
+            domaincheck._mx("acme.in")
+        self.assertEqual([servers[0] for servers, _t, _l in asked], ["10.0.0.1", "192.168.1.1", "192.168.1.1"])
+        for _servers, per_server, lifetime in asked:
+            self.assertGreaterEqual(lifetime, 2 * per_server)
 
 
 def dns_answers(txt_map, mx_map):

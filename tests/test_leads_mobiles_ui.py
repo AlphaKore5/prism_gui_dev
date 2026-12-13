@@ -171,10 +171,7 @@ class FindMobilesOnTheScreen(_Workbench):
         self.assertEqual(title, "Find mobiles")
         self.assertIn("3 people", lines[0])
         self.assertIn("up to 12 credits", lines[0])             # 3 x the 4-credit default
-        self.assertIn("only for a number found", lines[1])
-        self.assertIn("three data sources", lines[1])               # not "Apollo": the server asks three, cheapest first
-        self.assertIn("Exa first", lines[1])               # 3-Dec-2026: Exa, then the three sources
-        self.assertIn("a few minutes", lines[1])
+        self.assertEqual(lines[1], "A credit is used only for a number found.")   # the cost only (11-Dec-2026)
         self.assertEqual(_FakeMobileWorker.made, [])            # declined: nothing ran, nothing spent
 
     @pytest.mark.pooled
@@ -240,9 +237,9 @@ class FindMobilesOnTheScreen(_Workbench):
         self.assertEqual(args[1], "Find mobiles")
         self.assertIn("3 people", text)
         self.assertIn("Monid wallet", text)
-        self.assertIn("₹12 a number", text)                     # $0.1225 measured, at ₹96
+        self.assertIn("₹12 for each number found", text)        # $0.1225 measured, at ₹96
         self.assertIn("at most ₹21", text)
-        self.assertIn("only for a number it returns", text)
+        self.assertNotIn("three sources", text)                 # the cost only (11-Dec-2026)
         self.assertEqual(_FakeMobileWorker.made, [])            # declined: nothing ran, nothing spent
 
     def test_a_monid_key_does_not_skip_the_page_limit(self):
@@ -280,7 +277,7 @@ class FindMobilesOnTheScreen(_Workbench):
         wb._on_mobiles_found({"asked": 3, "found": 2, "given": 2, "failed": 0, "pending": 0, "why": []})
         said = wb._status.text()
         self.assertIn("Found 2 mobile number(s) for 3 people", said)
-        self.assertIn("not called, format checked only", said)
+        self.assertNotIn("not called", said)
         self.assertIn("1 have none on file", said)
         self.assertEqual(wb._jobs, 0)
 
@@ -359,10 +356,7 @@ class ThePanelSaysWhatTheMobileIs(unittest.TestCase):
         M.apply(l, MOBILE)
         texts = self.texts(self.panel(l))
         self.assertIn("+91 98250 12345", texts)
-        line = [t for t in texts if t.startswith("Their own mobile number, from Apollo")]
-        self.assertEqual(len(line), 1)
-        self.assertIn("not called, format checked only", line[0])
-        self.assertFalse([t for t in texts if "The company's number" in t])      # never said of this number
+        self.assertEqual([t for t in texts if t.startswith("Source:")], ["Source: Apollo"])   # the person's, not the company's
 
     def test_a_found_mobile_is_not_offered_again(self):
         l = lead()
@@ -378,18 +372,15 @@ class ThePanelSaysWhatTheMobileIs(unittest.TestCase):
         texts = self.texts(self.panel(l))
         self.assertIn("+91 98250 99999", texts)
         self.assertIn("+91 98250 12345", texts)                 # paid for, so it is visible
-        self.assertTrue([t for t in texts if t.startswith("Their own mobile number, from Apollo")])
+        self.assertIn("Source: Apollo", texts)
 
 
 class TheSheetSaysWhatTheMobileIs(unittest.TestCase):
 
-    def test_the_phone_source_column_names_apollo_and_says_it_was_not_called(self):
+    def test_the_phone_source_column_names_apollo(self):
         l = lead()
         M.apply(l, MOBILE)
-        said = EX.phone_source_of(l)
-        self.assertTrue(said.startswith("Their own mobile — Apollo"))
-        self.assertTrue(said.endswith("not called"))
-        self.assertNotIn("company", said)
+        self.assertEqual(EX.phone_source_of(l), "Apollo")
 
 
 if __name__ == "__main__":

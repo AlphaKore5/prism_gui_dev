@@ -2686,12 +2686,9 @@ class LeadsWorkbench(QWidget):
             self._set_running(False)
         self._save_session()
         self._record_search_run(res)
-        # The sheets ARE the deliverable — write them automatically to a known
-        # folder the moment a run finishes (leads-only included, which needed no
-        # Groq at all), so a run always produces a file instead of hiding it
-        # behind a button the user must find.
-        if res.dossiers or getattr(res, "all_leads", None):
-            self._start_export(self._autosave_dir(), announce=False)
+        # No sheet is written here any more (11-Dec-2026, a customer: "a new Excel for every search; only when
+        # I press Save, and only the people I selected"). The people are on the People page; Export sheets writes
+        # a sheet when it is pressed.
 
     def _show_result(self, res, drafts):
         """Make a run the CURRENT run — a finished one, or an opened session
@@ -2715,9 +2712,9 @@ class LeadsWorkbench(QWidget):
             # addresses (an older run, or a sheet that came with them) must not
             # claim nothing was looked up.
             blank = not any((l.email or "").strip() for l in res.all_leads)
-            text = (i18n.t("Found {n} people · sheet saved · no e-mail lookups, "
+            text = (i18n.t("Found {n} people · no e-mail lookups, "
                            "no Groq.") if blank else
-                    i18n.t("Found {n} people · sheet saved · no Groq used.")
+                    i18n.t("Found {n} people · no Groq used.")
                     ).format(n=len(res.all_leads))
             if skipped:
                 text += "   ·   " + i18n.t("{n} already pulled, skipped").format(n=skipped)
@@ -2876,9 +2873,7 @@ class LeadsWorkbench(QWidget):
             cost = i18n.t("about one Apollo credit for each person Apollo knows")
         answer = QMessageBox.question(
             self, i18n.t("Find e-mails"),
-            i18n.t("Find and check e-mails for {n} leads? Prism asks Apollo for each "
-                   "person's real address — {cost} — and checks what comes back "
-                   "with the free verifiers. Nothing is guessed.").format(n=n, cost=cost))
+            i18n.t("Find and check e-mails for {n} leads — {cost}?").format(n=n, cost=cost))
         return answer == QMessageBox.StandardButton.Yes
 
     def _confirm_pool_emails(self, n: int) -> bool:
@@ -2891,10 +2886,7 @@ class LeadsWorkbench(QWidget):
         return self._confirm_pool(i18n.t("Find e-mails"), [
             i18n.t("Find and check e-mails for {n} leads — up to {c}.").format(
                 n=n, c=self._cr(n * (site + find + check))),
-            i18n.t("Prism looks up each company's website, asks a finder for the "
-                   "person's real address and checks what comes back. An address "
-                   "is charged only when a finder knows the person. Nothing is "
-                   "guessed.")])
+            i18n.t("An address is charged only when a finder knows the person.")])
 
     def _on_finders_refused(self, why) -> None:
         """{finder: why} from the e-mail worker, just before its result: the
@@ -2994,15 +2986,14 @@ class LeadsWorkbench(QWidget):
         answer = QMessageBox.question(
             self, i18n.t("Find phones"),
             i18n.t("Look up the published phone number of {n} companies with your Exa "
-                   "key? It is the company's number, not a direct dial, and Prism has "
-                   "not called it.").format(n=companies))
+                   "key?").format(n=companies))
         return answer == QMessageBox.StandardButton.Yes
 
     def _on_phones_found(self, counts) -> None:
         """Fold the numbers in: each person at a company that published one now
         has it (the export, the drafts and the person panel read it), the session
         and the saved contacts keep it, and the line says what was — and was not —
-        found, and that it is published, not verified."""
+        found."""
         idle = self._job_done()
         counts = counts if isinstance(counts, dict) else {}
         found, asked, given = (int(counts.get(k, 0)) for k in ("found", "asked", "given"))
@@ -3024,8 +3015,7 @@ class LeadsWorkbench(QWidget):
             if reason:
                 parts.append(reason)
         else:
-            parts = [i18n.t("Found {f} phone number(s) for {a} companies — published, "
-                            "not verified.").format(f=found, a=asked)]
+            parts = [i18n.t("Found {f} phone number(s) for {a} companies.").format(f=found, a=asked)]
             if asked > found:
                 parts.append(i18n.t("{n} publish none.").format(n=asked - found))
             if failed:
@@ -3177,9 +3167,7 @@ class LeadsWorkbench(QWidget):
         price = gateway.rate("phone_mobile", 4)
         lines = [i18n.t("Look up the mobile number for {n} people — up to {c}.").format(
                      n=n, c=self._cr(n * price)),
-                 i18n.t("Prism asks Exa first, then three data sources in turn for anyone Exa "
-                        "did not find. It can take a few minutes. A credit is used only for a "
-                        "number found. Nothing is called or checked beyond its format.")]
+                 i18n.t("A credit is used only for a number found.")]
         quota = self._mobile_quota_line(n)
         if quota:
             lines.insert(1, quota)
@@ -3203,10 +3191,8 @@ class LeadsWorkbench(QWidget):
         usd = 96                                            # rupees to the dollar, as everywhere in Leads
         answer = QMessageBox.question(
             self, i18n.t("Find mobiles"),
-            i18n.t("Look up the mobile number for {n} people through your Monid wallet? Prism asks "
-                   "three sources in turn, cheapest first, and each charges only for a number it "
-                   "returns — about ₹{typ} a number, at most ₹{worst} for one person. It can take "
-                   "a few minutes. Nothing is called or checked beyond its format.").format(
+            i18n.t("Look up the mobile number for {n} people through your Monid wallet? About "
+                   "₹{typ} for each number found, at most ₹{worst} for one person.").format(
                 n=n, typ=round(W.TYPICAL_PER_NUMBER * usd), worst=round(W.WORST_PER_PERSON * usd)))
         return answer == QMessageBox.StandardButton.Yes
 
@@ -3237,8 +3223,7 @@ class LeadsWorkbench(QWidget):
             if reason:
                 parts.append(reason)
         else:
-            parts = [i18n.t("Found {f} mobile number(s) for {a} people — not called, "
-                            "format checked only.").format(f=found, a=asked)]
+            parts = [i18n.t("Found {f} mobile number(s) for {a} people.").format(f=found, a=asked)]
             if asked > found + pending:
                 parts.append(i18n.t("{n} have none on file.").format(n=asked - found - pending))
             if failed:
@@ -3298,9 +3283,7 @@ class LeadsWorkbench(QWidget):
             price = gateway.rate("person_check", 1)
             return self._confirm_pool(i18n.t("Check who's moved"), [
                 i18n.t("Check where {n} people work now — up to {c}.").format(n=n, c=self._cr(n * price)),
-                i18n.t("Prism looks up each person's professional profile and reads the job it marks "
-                       "as current. A credit is used only for a person whose profile is found. "
-                       "Someone checked in the last 30 days is not checked again.")])
+                i18n.t("A credit is used only for a person whose profile is found.")])
         answer = QMessageBox.question(
             self, i18n.t("Check who's moved"),
             i18n.t("Check where {n} people work now with your Exa key? Each person is one Exa "
@@ -3866,14 +3849,22 @@ class LeadsWorkbench(QWidget):
         """The 'Export sheets' action — choose where, and confirm loudly."""
         if self._jobs:
             return
-        if not self._res or not (self._res.dossiers
-                                 or getattr(self._res, "all_leads", None)):
+        picked = [lead for lead in (getattr(d, "lead", None) for d in self._cockpit.leads.selected())
+                  if lead is not None and not self._is_removed(lead)]
+        if not picked and (not self._res or not (self._res.dossiers
+                                                 or getattr(self._res, "all_leads", None))):
             QMessageBox.information(self, i18n.t("Leads & Outreach"),
                                     i18n.t("Prepare a list first."))
             return
         folder = QFileDialog.getExistingDirectory(
             self, i18n.t("Choose a folder for the sheets"))
         if not folder:
+            return
+        if picked:
+            # Only the people ticked (11-Dec-2026, a customer: "only the people I selected"), in a sheet of their
+            # own; nothing is ticked = the whole run, as before.
+            name = "Prism leads selected {}.xlsx".format(datetime.datetime.now().strftime("%d-%b %H%M%S"))
+            self._start_export(folder, announce=True, people=picked, leads_name=name)
             return
         self._start_export(folder, announce=True)
 
@@ -3937,6 +3928,10 @@ class LeadsWorkbench(QWidget):
         imported or saved contacts the open session never held -- gets a sheet of the people looked up, in its own
         file, and the session's sheets are left alone (the owner, 5-Dec-2026: Find e-mails on imported contacts
         rewrote an unrelated session's sheets; "change it to save the looked up people")."""
+        # Not any more (11-Dec-2026, a customer: a new Excel for every search and every e-mail lookup; "only when I
+        # press Save, and only the people I selected"). What a lookup found is on the People page; Export sheets
+        # writes it. Kept as a method so the lookups that call it need no change.
+        return
         acted = [lead for lead in (getattr(self, "_acted", None) or []) if lead is not None]
         if not acted:
             return
