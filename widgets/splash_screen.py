@@ -133,10 +133,12 @@ def run(args: list) -> int:
 
 
 def command(text: str) -> list:
-    """How to start the splash process: the installed app runs itself with --splash; from source it is this file."""
+    """How to start the splash process: Prism runs itself with --splash. The installed app is its own program; from
+    source, main.py is named too."""
     if paths.is_frozen():
         return [sys.executable, "--splash", text]
-    return [sys.executable, os.path.abspath(__file__), text]
+    main = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py")
+    return [sys.executable, main, "--splash", text]
 
 
 def start(text: str):
@@ -155,7 +157,3 @@ def stop(process) -> None:
         process.terminate()
     except Exception:                                # noqa: BLE001 — already gone
         pass
-
-
-if __name__ == "__main__":
-    sys.exit(run(sys.argv[1:]))
