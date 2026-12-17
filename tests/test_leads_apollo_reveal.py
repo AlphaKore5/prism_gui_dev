@@ -126,6 +126,16 @@ class Reveal(unittest.TestCase):
         with self.assertRaises(apollo.ApolloError):
             apollo.reveal_leads(self.previews(2), "", transport=send)
 
+    def test_batches_asked_side_by_side_fill_the_same_rows(self):
+        rows = self.previews(35)
+        send = Recorder([], found={f"ap{i}": person(i) for i in range(35)})
+        seen = []
+        out = apollo.reveal_leads(rows, "", transport=send, at_once=3, on_progress=lambda i, n: seen.append((i, n)))
+        self.assertEqual((out["asked"], out["found"], out["missing"]), (35, 35, 0))
+        self.assertFalse(any(apollo.is_preview(r) for r in rows))
+        self.assertEqual(seen[-1], (35, 35))
+        self.assertEqual(send.calls.count(apollo.BULK_MATCH), 4)
+
     def test_someone_already_revealed_is_not_asked_again(self):
         rows = self.previews(1)
         send = Recorder([], found={"ap0": person(0)})

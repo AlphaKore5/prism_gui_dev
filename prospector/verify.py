@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import gateway
 from .models import HOT, WARM
@@ -447,7 +448,17 @@ def _domain_groups(leads) -> dict:
     return out
 
 
-def find_emails_by_domain(leads, keys: dict | None = None) -> None:
+#: People in one batch request. The server works through a request one person at a time, so fifty in one could outlast
+#: the call's time limit; several small requests at once finish sooner. A company's people stay together.
+_ASK_TOGETHER = 10
+_BATCHES_AT_ONCE = 4
+_PEOPLE_AT_ONCE = 6
+#: The server cuts a batch down to what the balance buys and does not say whom it left out. Only a balance that plainly
+#: covered everyone (well above the price of an address) proves they were all asked.
+_AMPLE_PER_PERSON = 10
+
+
+def find_emails_by_domain(leads, keys: dict | None = None) -> set:
     """One Hunter Domain Search per company domain — instead of one Email
     Finder ask per named person — for every lead with no address yet and a
     domain `find_domains` (or a sheet) already gave it. A company with several
@@ -472,28 +483,38 @@ def find_emails_by_domain(leads, keys: dict | None = None) -> None:
     No Hunter key, pooled or direct, is a silent no-op."""
     keys = keys or {}
     groups = _domain_groups(leads)
+    missed: set = set()
     if not groups:
-        return
+        return missed
     if gateway.is_pool(keys):
-        people, by_ref = [], {}
+        batches, by_ref = [[]], {}
         for gi, (dom, group) in enumerate(groups.items()):
+            if batches[-1] and len(batches[-1]) + len(group) > _ASK_TOGETHER:
+                batches.append([])
             for li, l in enumerate(group):
                 ref = "p%d_%d" % (gi, li)
                 first, last = _name_parts(l.name)
-                people.append({"ref": ref, "first_name": first, "last_name": last, "domain": dom})
+                if len(batches[-1]) == 50:          # the most one request takes
+                    batches.append([])
+                batches[-1].append({"ref": ref, "first_name": first, "last_name": last, "domain": dom})
                 by_ref[ref] = l
-        for i in range(0, len(people), 50):
-            rows = gateway.find_emails(people[i:i + 50])
+        with ThreadPoolExecutor(max_workers=min(_BATCHES_AT_ONCE, len(batches))) as pool:
+            answers = list(pool.map(gateway.find_emails, batches))
+        for people, rows in zip(batches, answers):
             for row in rows or []:
                 l = by_ref.get(row.get("ref"))
                 email = str(row.get("email") or "")
                 if l is not None and email:
                     l.email = email
                     l.extra["email_source"] = str(row.get("provider") or "hunter")
-        return
+            balance = gateway.known_balance()
+            if rows is None or (balance is not None and balance < _AMPLE_PER_PERSON * len(people)):
+                continue                            # not proven asked: the one-by-one pass still asks
+            missed.update(id(by_ref[p["ref"]]) for p in people if not by_ref[p["ref"]].email)
+        return missed
     key = keys.get("hunter_api_key", "")
     if not key:
-        return
+        return missed
     for dom, group in groups.items():
         listing = _hunter_domain_search(dom, key)
         if not listing:
@@ -505,6 +526,7 @@ def find_emails_by_domain(leads, keys: dict | None = None) -> None:
             if hit:
                 l.email = hit
                 l.extra["email_source"] = "hunter"
+    return missed
 
 
 _STATUS_RANK = {"valid": 3, "invalid": 2, "catch-all": 1, "unknown": 0}
@@ -541,7 +563,8 @@ def verify_email(email: str, keys: dict | None = None) -> str:
     return best
 
 
-def find_and_verify(lead, keys: dict | None = None, refused: dict | None = None) -> None:
+def find_and_verify(lead, keys: dict | None = None, refused: dict | None = None,
+                    asked_already: bool = False) -> None:
     """FIND the person's real address, and CHECK it — never a guess (the
     owner, 24-Sep-2026: "the emails shouldn't be guessed any day — hunter +
     apollo only to find mails"):
@@ -585,6 +608,8 @@ def find_and_verify(lead, keys: dict | None = None, refused: dict | None = None)
         # Pooled: one finder lookup, made (and billed) by the licence server,
         # which asks Hunter and charges only when it knows the person. (Tomba
         # is out; "tomba" stays in _POOL_FINDERS only for old saved leads.)
+        if asked_already and not email:
+            return                  # the batch just asked the same finders about this person
         first, last = _name_parts(lead.name)
         if first and email and source in _POOL_FINDERS:
             return                  # that finder already sold us this address
@@ -624,6 +649,29 @@ def find_and_verify(lead, keys: dict | None = None, refused: dict | None = None)
                 break
 
 
+def find_and_verify_all(leads, keys: dict | None = None, missed=frozenset(), refused: dict | None = None,
+                        on_each=None) -> None:
+    """find_and_verify for a list. Through the credit pool the server holds every key, so several people are asked at
+    once; on the person's own finder keys they stay one by one (free plans are rate-limited, and a finder that turns
+    the account away must be asked only once). `on_each(n, lead)` counts them off."""
+    def one(lead):
+        lead.extra = lead.extra or {}
+        find_and_verify(lead, keys, refused=refused, **({"asked_already": True} if id(lead) in missed else {}))
+        return lead
+
+    if not gateway.is_pool(keys or {}):
+        for n, lead in enumerate(leads, 1):
+            if on_each:
+                on_each(n, lead)
+            one(lead)
+        return
+    with ThreadPoolExecutor(max_workers=_PEOPLE_AT_ONCE) as pool:
+        for n, job in enumerate(as_completed([pool.submit(one, lead) for lead in leads]), 1):
+            lead = job.result()
+            if on_each:
+                on_each(n, lead)
+
+
 def verify_reachable(dossiers, keys: dict | None = None, limit: int = 25,
                      on_progress=None, cfg: dict | None = None) -> int:
     """FIND + VERIFY the hot/warm slice: the finders (Hunter, our main one,
@@ -642,12 +690,12 @@ def verify_reachable(dossiers, keys: dict | None = None, limit: int = 25,
         return 0
     targets = [d for d in dossiers if d.verdict in (HOT, WARM) and d.lead.name][:limit]
     find_domains([d.lead for d in targets], cfg)
-    find_emails_by_domain([d.lead for d in targets], keys)
+    missed = find_emails_by_domain([d.lead for d in targets], keys)
     refused: dict = {}              # a finder that refused the key is asked once a run
     for i, d in enumerate(targets, 1):
         if gateway.exhausted():
             return i - 1            # the pool ran dry: stop here, keep what was checked
         if on_progress:
             on_progress(i, len(targets), d.lead)
-        find_and_verify(d.lead, keys, refused)
+        find_and_verify(d.lead, keys, refused, **({"asked_already": True} if id(d.lead) in missed else {}))
     return len(targets)

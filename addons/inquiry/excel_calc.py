@@ -20,8 +20,6 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from openpyxl.formula.tokenizer import Token, Tokenizer
-from openpyxl.utils.cell import column_index_from_string, get_column_letter, range_boundaries
 
 _SHEET_REF = re.compile(r"^(?:(?P<sheet>'(?:[^']|'')+'|[^!]+)!)?(?P<ref>.+)$")
 
@@ -60,10 +58,31 @@ def ref_text(sheet: str, cell: str) -> str:
 
 # ── turning a formula into a tree ────────────────────────────────────────────
 
+# openpyxl is loaded when a sheet is first used, not when Prism starts: importing it took about a second of every launch.
+Token = None                                    # openpyxl's, set by the first _Parser
+
+
+def column_index_from_string(letters):
+    from openpyxl.utils.cell import column_index_from_string as real
+    return real(letters)
+
+
+def get_column_letter(index):
+    from openpyxl.utils.cell import get_column_letter as real
+    return real(index)
+
+
+def range_boundaries(ref):
+    from openpyxl.utils.cell import range_boundaries as real
+    return real(ref)
+
+
 class _Parser:
     """Recursive descent over openpyxl's tokens, with Excel's precedence: comparison < & < + − < × ÷ < ^ < unary minus < %."""
 
     def __init__(self, formula: str):
+        global Token
+        from openpyxl.formula.tokenizer import Token, Tokenizer
         self.items = [t for t in Tokenizer(formula).items if t.type != Token.WSPACE]
         self.i = 0
 

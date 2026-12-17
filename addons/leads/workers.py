@@ -416,12 +416,10 @@ class LeadsEmailWorker(_Worker):
             # One Hunter Domain Search per company domain (not per lead) before
             # the per-person finder — the same credit, a cheaper way to buy it
             # when several leads share a company (02-Oct-2026).
-            verify.find_emails_by_domain(self.leads, keys)
+            missed = verify.find_emails_by_domain(self.leads, keys)
             refused: dict = {}
-            for i, lead in enumerate(self.leads, 1):
-                self.progress.emit(i, len(self.leads), lead)
-                lead.extra = lead.extra or {}
-                verify.find_and_verify(lead, keys, refused=refused)
+            verify.find_and_verify_all(self.leads, keys, missed, refused,
+                                       on_each=lambda i, lead: self.progress.emit(i, len(self.leads), lead))
             # "Found" is people who had NO address and have one now — the thing
             # this action was pressed for. Confirming one they already had is
             # counted as a verification, not as a find.
@@ -487,7 +485,8 @@ class LeadsRevealWorker(_Worker):
                 transport = apollo.pool_transport()
             elif not key and monid_run.available(self.cfg):
                 transport = apollo.monid_transport(monid_run.api_key(self.cfg))
-            self.done.emit(apollo.reveal_leads(self.leads, key, transport=transport,
+            at_once = 3 if not key and gateway.pooled() else 1
+            self.done.emit(apollo.reveal_leads(self.leads, key, transport=transport, at_once=at_once,
                                                on_progress=lambda i, n: self.progress.emit(i, n)))
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e))

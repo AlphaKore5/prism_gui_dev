@@ -514,6 +514,46 @@ class TheEngineAsksTheGateway(_Pooled):
 
 # ── the screen ───────────────────────────────────────────────────────────────
 
+@pytest.mark.pooled
+class OneAskEach(_Pooled):
+    """18-Dec-2026: "Find e-mails" asked the server for everyone in one batch and then asked again, one by one, for each
+    person the batch had nothing for."""
+
+    def people(self, n):
+        out = []
+        for i in range(n):
+            lead = Lead(name="Asha Rao" + "abcdefghijklmnopqrstuvwxy"[i], title="Owner", company=f"Works{i}")
+            lead.extra["company_domain"] = f"works{i}.in"
+            out.append(lead)
+        return out
+
+    def run_lookup(self, leads):
+        keys = V.collect_keys(G.effective_cfg({}))
+        missed = V.find_emails_by_domain(leads, keys)
+        counted = []
+        V.find_and_verify_all(leads, keys, missed, on_each=lambda i, lead: counted.append(i))
+        return counted
+
+    def test_someone_the_batch_had_nothing_for_is_not_asked_again(self):
+        self.server.answer("find-emails", {"results": []}, charged=0)
+        counted = self.run_lookup(self.people(25))
+        self.assertEqual(sorted(self.server.ops()), ["find-emails"] * 3)       # ten, ten, five
+        self.assertEqual(counted, list(range(1, 26)))
+
+    def test_a_balance_that_may_have_cut_the_batch_short_asks_one_by_one_as_before(self):
+        self.server.balance = 12                                                # five people, barely
+        self.server.answer("find-emails", {"results": []}, charged=0)
+        self.server.answer("find-email", {}, charged=0)
+        self.run_lookup(self.people(5))
+        self.assertEqual(sorted(self.server.ops()), ["find-email"] * 5 + ["find-emails"])
+
+    def test_a_batch_that_failed_asks_one_by_one(self):
+        self.server.fail("find-emails", G.GatewayError("SERVER", "no", {}))
+        self.server.answer("find-email", {}, charged=0)
+        self.run_lookup(self.people(2))
+        self.assertEqual(sorted(self.server.ops()), ["find-email", "find-email", "find-emails"])
+
+
 class _PooledScreen(_Workbench):
     """The workbench on the pool. Its balance read runs a worker thread, which a
     test never starts: the status is handed to the screen the way the worker's
