@@ -362,6 +362,18 @@ def _email_of(person) -> str:
     return email
 
 
+def _flag(value):
+    """True or False as Apollo said it, None when it did not say: a missing field must not read as "no e-mail"."""
+    if value in (None, ""):
+        return None
+    return str(value).strip().lower() not in ("false", "no", "0")
+
+
+def no_email_here(lead) -> bool:
+    """True for a free-search card Apollo itself says it holds no e-mail for: opening it buys the name only."""
+    return is_preview(lead) and (getattr(lead, "extra", None) or {}).get("apollo_has_email") is False
+
+
 def _check_of(person) -> str:
     """The Email-check value the sheets colour on: Apollo's "verified" is the
     only status it stands behind, and everything else is a guess."""
@@ -468,7 +480,7 @@ def _card(person, industry: str) -> dict:
             # initial, the title, and whether Apollo holds an e-mail or a direct phone for them.
             "last_hint": _text(person.get("last_name_obfuscated")),
             "title": _text(person.get("title")),
-            "has_email": bool(person.get("has_email")),
+            "has_email": _flag(person.get("has_email")),
             "has_phone": bool(person.get("has_direct_phone")) and person.get("has_direct_phone") != "No"}
 
 
@@ -709,7 +721,7 @@ def reveal_leads(leads, api_key, *, transport=None, on_progress=None, at_once: i
         raise ApolloError(NO_KEY)
     send = transport or (lambda path, body: _post(path, body, key))
     todo = [l for l in leads if is_preview(l) and (l.extra or {}).get("apollo_id")]
-    out = {"asked": len(todo), "found": 0, "missing": 0}
+    out = {"asked": len(todo), "found": 0, "missing": 0, "emails": 0}
     batches = [todo[i:i + _BATCH] for i in range(0, len(todo), _BATCH)]
     asked = 0
 
@@ -730,6 +742,7 @@ def reveal_leads(leads, api_key, *, transport=None, on_progress=None, at_once: i
             lead.company = full.company or lead.company
             if full.email:
                 lead.email = full.email
+                out["emails"] += 1
             if full.industry and not lead.industry:
                 lead.industry = full.industry
             lead.extra.update({k: v for k, v in full.extra.items() if v not in (None, "")})

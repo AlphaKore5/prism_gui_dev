@@ -6479,7 +6479,10 @@
   "Source: Business directory": "स्रोत: Business directory",
   "Source: Company website": "स्रोत: Company website",
   "Source: Web": "स्रोत: Web",
-  "Starting…": "शुरू हो रहा है…"
+  "Starting…": "शुरू हो रहा है…",
+  "Found {f} of {a} people — {e} with an e-mail.": "{a} में से {f} लोग मिले — {e} के साथ ई-मेल।",
+  "{n} of them have no e-mail at Apollo: for those you get the name only.": "इनमें से {n} का ई-मेल Apollo के पास नहीं है: उनके लिए सिर्फ़ नाम मिलेगा।",
+  "No e-mail at Apollo": "Apollo पर ई-मेल नहीं"
  },
- "count": 6478
+ "count": 6481
 }

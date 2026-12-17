@@ -136,6 +136,22 @@ class Reveal(unittest.TestCase):
         self.assertEqual(seen[-1], (35, 35))
         self.assertEqual(send.calls.count(apollo.BULK_MATCH), 4)
 
+    def test_a_person_without_an_address_is_found_but_not_counted_as_an_email(self):
+        rows = self.previews(2)
+        bare = person(1, "Asha", "Kumar")
+        bare.pop("email")
+        out = apollo.reveal_leads(rows, "", transport=Recorder([], found={"ap0": person(0), "ap1": bare}))
+        self.assertEqual((out["found"], out["emails"]), (2, 1))
+        self.assertEqual(rows[1].email, "")
+
+    def test_only_apollos_own_no_is_flagged_before_paying(self):
+        said_no = apollo._preview_of(apollo._card(card(0, has_email=False), ""))
+        said_yes = apollo._preview_of(apollo._card(card(1, has_email=True), ""))
+        unsaid = card(2)
+        unsaid.pop("has_email")
+        silent = apollo._preview_of(apollo._card(unsaid, ""))
+        self.assertEqual([apollo.no_email_here(l) for l in (said_no, said_yes, silent)], [True, False, False])
+
     def test_someone_already_revealed_is_not_asked_again(self):
         rows = self.previews(1)
         send = Recorder([], found={"ap0": person(0)})
@@ -189,6 +205,14 @@ class TheRevealButton(_Workbench):
         self.assertIn("3 people", lines[0])
         self.assertIn("up to 6 credits", lines[0])
         self.assertEqual(started, [])
+
+    def test_the_question_says_who_has_no_email_before_anything_is_spent(self):
+        wb, leads = self.bench(3)
+        leads[0].extra["apollo_has_email"] = False
+        said = []
+        wb._confirm_pool = lambda title, lines: (said.append(lines), False)[1]
+        wb._find_emails([type("D", (), {"lead": l})() for l in leads])
+        self.assertIn("1 of them have no e-mail at Apollo", " ".join(said[0]))
 
     def test_the_drawer_find_email_link_reveals_a_preview(self):
         wb, leads = self.bench(1)
