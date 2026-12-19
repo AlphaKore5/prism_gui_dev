@@ -14,6 +14,11 @@ import os
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# The installed app runs itself this way to draw its splash screen (widgets/splash_screen.py): nothing else of Prism is loaded.
+if __name__ == "__main__" and sys.argv[1:2] == ["--splash"]:
+    from widgets import splash_screen
+    sys.exit(splash_screen.run(sys.argv[2:]))
+
 # Before any import below reads "~": a dev build must not touch the real ~/.prism.
 import channel
 import flavour
@@ -29,7 +34,7 @@ import i18n
 import paths
 import theme
 import updater
-from widgets import icons
+from widgets import icons, splash_screen
 
 # MainWindow is imported inside main(), after i18n.start() has patched Qt.
 # Importing it here would be harmless today, but the moment a widget module
@@ -667,9 +672,14 @@ def main():
     if not _licence_gate():
         sys.exit(0)
 
-    from main_window import MainWindow
-    win = MainWindow()
-    win.show()
+    # Something moving on screen while the window is built (its own process: this thread is about to be busy).
+    splash = splash_screen.start(i18n.t("Starting…"))
+    try:
+        from main_window import MainWindow
+        win = MainWindow()
+        win.show()
+    finally:
+        splash_screen.stop(splash)
     pulse.started()             # milliseconds from launch to a usable window
 
     # The window is up — this version is good enough to trust. Clear the

@@ -3052,7 +3052,8 @@ class LeadsWorkbench(QWidget):
             if blocked:
                 self._status.setText(blocked)
                 return
-        if not self._confirm_reveal(len(leads)):
+        from prospector import apollo
+        if not self._confirm_reveal(len(leads), sum(1 for l in leads if apollo.no_email_here(l))):
             return
         self._set_running(True)
         self._acted = list(leads)
@@ -3065,14 +3066,19 @@ class LeadsWorkbench(QWidget):
         self._job_started()
         self._reveal_worker.start()
 
-    def _confirm_reveal(self, n: int) -> bool:
+    def _confirm_reveal(self, n: int, without: int = 0) -> bool:
         """The question before a reveal, in this route's money: Prism's credits, the owner's Monid wallet (rupees),
-        or their own Apollo account."""
+        or their own Apollo account. `without` of the n have no e-mail at Apollo, and that is said before anything
+        is spent."""
+        warning = (i18n.t("{n} of them have no e-mail at Apollo: for those you get the name only.").format(n=without)
+                   if without else "")
         if self._pooled():
             price = gateway.rate("apollo_reveal", 2)
             lines = [i18n.t("Find the e-mail and full name of {n} people from Apollo — {p} each, up to {c}.").format(
                          n=n, p=self._cr(price), c=self._cr(price * n)),
                      i18n.t("A person Apollo does not find is not charged.")]
+            if warning:
+                lines.insert(1, warning)
             balance = self._balance()
             if balance is not None and n * price > balance:
                 lines.append(i18n.t("That is more than you have — it stops when your credits run out."))
@@ -3084,6 +3090,8 @@ class LeadsWorkbench(QWidget):
         else:
             text = i18n.t("Find the e-mail and full name of {n} people from Apollo — about one Apollo credit "
                           "each? A person Apollo does not find is not charged.").format(n=n)
+        if warning:
+            text = warning + "\n\n" + text
         answer = QMessageBox.question(self, i18n.t("Find e-mails"), text,
                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                       QMessageBox.StandardButton.Yes)
@@ -3099,8 +3107,9 @@ class LeadsWorkbench(QWidget):
             self._rebuild_pool_keep_page()
         if idle:
             self._set_running(False)
-        parts = [i18n.t("Found the e-mail and full name of {f} of {a} people.").format(
-            f=found, a=int(counts.get("asked", 0)))]
+        # "Found" is the person (that is what is charged); Apollo often knows someone and has no address for them.
+        parts = [i18n.t("Found {f} of {a} people — {e} with an e-mail.").format(
+            f=found, a=int(counts.get("asked", 0)), e=int(counts.get("emails", 0)))]
         if missing:
             parts.append(i18n.t("Apollo didn't find {n} — not charged.").format(n=missing))
         if counts.get("stopped"):

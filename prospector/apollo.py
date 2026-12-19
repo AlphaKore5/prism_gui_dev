@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from urllib.parse import urlsplit
 
 from . import filters, identity, monid_run
@@ -362,6 +362,18 @@ def _email_of(person) -> str:
     return email
 
 
+def _flag(value):
+    """True or False as Apollo said it, None when it did not say: a missing field must not read as "no e-mail"."""
+    if value in (None, ""):
+        return None
+    return str(value).strip().lower() not in ("false", "no", "0")
+
+
+def no_email_here(lead) -> bool:
+    """True for a free-search card Apollo itself says it holds no e-mail for: opening it buys the name only."""
+    return is_preview(lead) and (getattr(lead, "extra", None) or {}).get("apollo_has_email") is False
+
+
 def _check_of(person) -> str:
     """The Email-check value the sheets colour on: Apollo's "verified" is the
     only status it stands behind, and everything else is a guess."""
@@ -468,7 +480,7 @@ def _card(person, industry: str) -> dict:
             # initial, the title, and whether Apollo holds an e-mail or a direct phone for them.
             "last_hint": _text(person.get("last_name_obfuscated")),
             "title": _text(person.get("title")),
-            "has_email": bool(person.get("has_email")),
+            "has_email": _flag(person.get("has_email")),
             "has_phone": bool(person.get("has_direct_phone")) and person.get("has_direct_phone") != "No"}
 
 
@@ -696,7 +708,7 @@ def _details_of(lead) -> dict:
     return detail
 
 
-def reveal_leads(leads, api_key, *, transport=None, on_progress=None) -> dict:
+def reveal_leads(leads, api_key, *, transport=None, on_progress=None, at_once: int = 1) -> dict:
     """Reveal the preview rows the owner ticked: each becomes the person Apollo knows — full name, e-mail when
     Apollo has one, LinkedIn, the company's website — in place, so the row the owner picked is the row that fills
     in. One credit (or the pool's price) for each person Apollo finds; a person it does not find costs nothing and
@@ -709,16 +721,15 @@ def reveal_leads(leads, api_key, *, transport=None, on_progress=None) -> dict:
         raise ApolloError(NO_KEY)
     send = transport or (lambda path, body: _post(path, body, key))
     todo = [l for l in leads if is_preview(l) and (l.extra or {}).get("apollo_id")]
-    out = {"asked": len(todo), "found": 0, "missing": 0}
-    for start in range(0, len(todo), _BATCH):
-        batch = todo[start:start + _BATCH]
-        try:
-            data = send(BULK_MATCH, {"details": [_details_of(l) for l in batch]})
-        except ApolloError:
-            if out["found"]:
-                out["stopped"] = True                   # keep what was bought; say the rest was not
-                break
-            raise
+    out = {"asked": len(todo), "found": 0, "missing": 0, "emails": 0}
+    batches = [todo[i:i + _BATCH] for i in range(0, len(todo), _BATCH)]
+    asked = 0
+
+    def ask(batch):
+        return send(BULK_MATCH, {"details": [_details_of(l) for l in batch]})
+
+    def take(batch, data):
+        nonlocal asked
         matches = data.get("matches") if isinstance(data, dict) else None
         matches = matches if isinstance(matches, list) else []
         for lead, person in zip(batch, list(matches) + [None] * (len(batch) - len(matches))):
@@ -731,12 +742,35 @@ def reveal_leads(leads, api_key, *, transport=None, on_progress=None) -> dict:
             lead.company = full.company or lead.company
             if full.email:
                 lead.email = full.email
+                out["emails"] += 1
             if full.industry and not lead.industry:
                 lead.industry = full.industry
             lead.extra.update({k: v for k, v in full.extra.items() if v not in (None, "")})
             lead.extra.pop(PREVIEW, None)
+        asked += len(batch)
         if on_progress:
-            on_progress(min(start + _BATCH, len(todo)), len(todo))
+            on_progress(asked, len(todo))
+
+    if not batches:
+        return out
+    take(batches[0], ask(batches[0]))       # alone first: a refusal here has bought nothing and says why
+    waiting, running, refusal = batches[1:], {}, None
+    with ThreadPoolExecutor(max_workers=max(1, at_once)) as pool:
+        while running or (waiting and refusal is None):
+            while waiting and refusal is None and len(running) < max(1, at_once):
+                batch = waiting.pop(0)
+                running[pool.submit(ask, batch)] = batch
+            finished, _ = wait(list(running), return_when=FIRST_COMPLETED)
+            for job in finished:
+                batch = running.pop(job)
+                try:
+                    take(batch, job.result())
+                except ApolloError as e:
+                    refusal = refusal or e
+    if refusal is not None:
+        if not out["found"]:
+            raise refusal
+        out["stopped"] = True               # keep what was bought; say the rest was not
     return out
 
 
