@@ -25,6 +25,7 @@ import core_bridge as CB
 import email_config
 import i18n
 import inquiry_config
+from addons.inquiry.service import letters
 from inquiry_config import TABS
 from dialogs.base import PrismDialog
 from workers import SendWorker
@@ -319,13 +320,9 @@ class PipelineActions:
         row = self._selected_row()
         if not row:
             return
-        q = inquiry_config.word(self.cfg, "quote").lower()
-        self._letter(row, "Re: " + (row.get("Product asked") or ""),
-                     i18n.t("Following up on our question below — once we have "
-                            "the details we will send our {quote} the same day.")
-                     .replace("{quote}", q),
-                     title=i18n.t("Remind them about the details"),
-                     kind="details",
+        letter = letters.details_reminder(self.cfg, row)
+        self._letter(row, letter.subject, letter.body,
+                     title=letter.title, kind=letter.kind,
                      on_sent=lambda t: self.status.setText(i18n.t(
                          "Reminder sent to {who}.").replace(
                          "{who}", t.get("Email", ""))))
@@ -562,13 +559,8 @@ class PipelineActions:
                 shutil.rmtree(d, ignore_errors=True)
 
     def _money(self, value) -> str:
-        """The figure in the client's currency. A cell that cannot be read
-        as one amount is shown exactly as typed — a letter must never print
-        a guessed price, nor a blank where a figure was (review R7)."""
-        text = inquiry_config.money_of(self.cfg, value)
-        if not text and value not in (None, ""):
-            return str(value).strip()
-        return text
+        """See service.letters.money."""
+        return letters.money(self.cfg, value)
 
     # ── PO received ───────────────────────────────────────────────────────
     def _order_item(self, row: dict):
@@ -692,12 +684,9 @@ class PipelineActions:
         row = self._selected_row()
         if not row:
             return
-        po = inquiry_config.word(self.cfg, "po")
-        self._letter(row, f"Re: {CB.get_register().quote_label(row)}",
-                     i18n.t("Thank you for confirming. Could you send the {po} "
-                            "so we can schedule production?").replace("{po}", po),
-                     title=i18n.t("Remind them for the {po}").replace("{po}", po),
-                     kind="reminder",
+        letter = letters.order_reminder(self.cfg, row)
+        self._letter(row, letter.subject, letter.body,
+                     title=letter.title, kind=letter.kind,
                      on_sent=lambda t: self.status.setText(i18n.t(
                          "Reminder sent to {who}.").replace(
                          "{who}", t.get("Email", ""))))
@@ -706,14 +695,11 @@ class PipelineActions:
         row = self._selected_row()
         if not row:
             return
-        self._letter(row, i18n.t("Proforma for {po}").replace(
-            "{po}", row.get("PO number", "")),
-            i18n.t("A gentle reminder about the advance against our proforma "
-                   "for {po}. We will schedule the order as soon as it "
-                   "arrives.").replace("{po}", row.get("PO number", "")),
-            title=i18n.t("Remind about the advance"), kind="reminder",
-            on_sent=lambda t: self.status.setText(i18n.t(
-                "Reminder sent to {who}.").replace("{who}", t.get("Email", ""))))
+        letter = letters.advance_reminder(row)
+        self._letter(row, letter.subject, letter.body,
+                     title=letter.title, kind=letter.kind,
+                     on_sent=lambda t: self.status.setText(i18n.t(
+                         "Reminder sent to {who}.").replace("{who}", t.get("Email", ""))))
 
     def _advance_received(self):
         row = self._selected_row()
@@ -754,23 +740,10 @@ class PipelineActions:
 
     def _send_proforma_for(self, row: dict) -> None:
         """The proforma letter, through the same letter window and send path
-        as every other pipeline mail. The latest quotation PDF goes with it
-        when there is one. mark_proforma_sent() only runs once it is sent."""
+        as every other pipeline mail. mark_proforma_sent() only runs once it
+        is sent."""
         register = CB.get_register()
-        po = inquiry_config.word(self.cfg, "po")
-        tax, _pct = inquiry_config.tax_of(self.cfg)
-        value = self._money(row.get("Order value") or row.get("Quotation value", ""))
-        folder = row.get("Folder", "")
-        number = row.get("Quotation no", "")
-        files = []
-        if folder and number:
-            latest = max(register.revision_of(row),
-                         register.revision_on_disk(folder, number))
-            for n in range(latest, -1, -1):
-                path = os.path.join(folder, register.quote_file_name(number, n))
-                if os.path.exists(path):
-                    files.append(path)
-                    break
+        letter = letters.proforma(self.cfg, row)
 
         def sent(target):
             if register.mark_proforma_sent(target, self._pipeline()):
@@ -778,39 +751,20 @@ class PipelineActions:
                         "Proforma sent — waiting for the advance")):
                     self.status.setText(i18n.t(
                         "Proforma sent — waiting for the advance."))
-        self._letter(
-            row, i18n.t("Proforma for {po} {no}").replace("{po}", po)
-            .replace("{no}", row.get("PO number", "")).strip(),
-            i18n.t("Thank you for your {po} {no}. Our proforma for {value} "
-                   "including {tax} is below; we will schedule the order as "
-                   "soon as the advance arrives.")
-            .replace("{po}", po).replace("{no}", row.get("PO number", ""))
-            .replace("{value}", value).replace("{tax}", tax),
-            title=i18n.t("Send the proforma"), kind="proforma", on_sent=sent,
-            files=files,
-            note=i18n.t("Prism does not make a separate proforma PDF; the "
-                        "quotation is attached.") if files else "")
+        self._letter(row, letter.subject, letter.body, title=letter.title,
+                     kind=letter.kind, on_sent=sent, files=list(letter.files),
+                     note=letter.note)
 
     def _order_acknowledgement(self, row: dict) -> None:
         if not self._pipeline()["steps"].get("acknowledgement"):
             return
         if not row.get("Email") or not email_config.can_send(self.cfg):
             return
-        po = inquiry_config.word(self.cfg, "po")
-        tax, _pct = inquiry_config.tax_of(self.cfg)
-        value = self._money(row.get("Order value") or row.get("Quotation value", ""))
-        self._letter(
-            row, i18n.t("Order acknowledgement — {po} {no}").replace("{po}", po)
-            .replace("{no}", row.get("PO number", "")),
-            i18n.t("Thank you for your {po} {no}. We confirm the order for "
-                   "{what}, {qty}, {value} including {tax}.")
-            .replace("{po}", po).replace("{no}", row.get("PO number", ""))
-            .replace("{what}", row.get("Product asked", ""))
-            .replace("{qty}", row.get("Quantity", "")).replace("{value}", value)
-            .replace("{tax}", tax),
-            title=i18n.t("Send the order acknowledgement"), kind="ack",
-            on_sent=lambda t: self.status.setText(i18n.t(
-                "Order acknowledgement sent.")))
+        letter = letters.acknowledgement(self.cfg, row)
+        self._letter(row, letter.subject, letter.body,
+                     title=letter.title, kind=letter.kind,
+                     on_sent=lambda t: self.status.setText(i18n.t(
+                         "Order acknowledgement sent.")))
 
     # ── lost ──────────────────────────────────────────────────────────────
     def _reopen(self):

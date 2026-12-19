@@ -48,6 +48,9 @@ ROOT_FILES = {
 }
 
 ROOT_FOLDERS = {
+    # the shared core of Prism Today. Add-ons import it so they never import each
+    # other, so like send_ledger.py it cannot live inside one of them (10-Dec-2026)
+    "agentkit",
     ".codex", ".github", "addons", "assets", "constraints", "devtools",
     "dialogs", "docs", "examples", "hvac_takeoff", "integrations", "lang",
     "licensing", "packaging", "preview", "prism_terminal", "prospector",

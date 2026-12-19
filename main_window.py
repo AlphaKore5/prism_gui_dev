@@ -72,7 +72,10 @@ from widgets.guide_panel import GuidePanel
 from widgets.history_panel import HistoryPanel
 from widgets.support_panel import SupportPanel
 from widgets.controls import kicker
+from agentkit import switch as today_switch
 from widgets import controls as C
+from widgets import today_tray
+from widgets.today_panel import TodayPanel
 from widgets.input_panel import InputPanel
 from widgets.files_panel import FilesPanel
 from widgets.agents_panel import AgentsPanel
@@ -120,13 +123,14 @@ SCREENS = (
     "leads",
     "whatsapp",         # appended last: nothing above renumbers
     "step_work",        # STEP's workbench — reached by the rail, never by name
+    "today",            # Prism Today: stands in for Home when switched on
 )
 _INDEX = {name: i for i, name in enumerate(SCREENS)}
 
 # The two that exist as pages but are NOT addressable by name. Asking
 # _show_screen() for either falls through to HOME, exactly as before -- they
 # were simply absent from the old hand-written table.
-_UNROUTED = {"wizard", "inquiry_work", "step_work"}
+_UNROUTED = {"wizard", "inquiry_work", "step_work", "today"}
 SCREEN_INDEX = {n: i for n, i in _INDEX.items() if n not in _UNROUTED}
 SCREEN_NAME = {i: n for n, i in SCREEN_INDEX.items()}
 
@@ -146,6 +150,7 @@ INQUIRY_WORK = _INDEX["inquiry_work"]
 BOM = _INDEX["bom"]
 STEP = _INDEX["step"]
 STEP_WORK = _INDEX["step_work"]
+TODAY = _INDEX["today"]
 
 # Wake-word threads that were asked to stop but had not finished in time.
 # Module level, not an attribute: on window close there is nothing else left
@@ -616,7 +621,7 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(14, 14, 14, 14)
         outer.setSpacing(14)
 
-        self.sidebar = Sidebar()
+        self.sidebar = Sidebar(today=today_switch.is_on(self.cfg))
         outer.addWidget(self.sidebar)
 
         # The rail's destinations are screens except Settings, which remains
@@ -665,6 +670,10 @@ class MainWindow(QMainWindow):
         host_lay = QVBoxLayout(self.step_host)
         host_lay.setContentsMargins(0, 0, 0, 0)
         self.screens.addWidget(self.step_host)              # STEP_WORK
+        # Prism Today (docs/PRISM_TODAY_BUILD_PLAN.md): built only when switched
+        # on. Off, its place holds an empty page and nothing else changes.
+        self.today_panel = TodayPanel(self.cfg) if today_switch.is_on(self.cfg) else None
+        self.screens.addWidget(self.today_panel or QWidget())   # TODAY
         outer.addWidget(self.screens, stretch=1)
         shell.addWidget(columns, stretch=1)
         self.setCentralWidget(central)
@@ -683,6 +692,13 @@ class MainWindow(QMainWindow):
             lambda: self._handle_command("workbench"))
         self.home_panel.task_submitted.connect(self._on_home_task_submitted)
         self.home_panel.open_addon.connect(self._handle_command)
+        if self.today_panel is not None:
+            self.today_panel.open_addon.connect(self._handle_command)
+            self.today_panel.open_settings.connect(lambda: self._handle_command("config"))
+            self.today_panel.check_mail.connect(self._today_check_mail)
+            self.today_panel.do_task.connect(self._today_task)
+            self.today_panel.current_cfg = lambda: self.cfg
+            self.today_panel.start_clock()
         self.home_panel.open_history.connect(lambda: self._handle_command("runs"))
         # Lumi is a floating Home assistant. Its content is the same support
         # panel used by every recovery route, mounted in the popover on demand.
@@ -856,11 +872,18 @@ class MainWindow(QMainWindow):
         if getattr(self, "step_work", None) is not None:
             self.step_work.cfg = self.cfg
         index = SCREEN_INDEX.get(name, HOME)
+        # Prism Today has its own row on the rail, beside Home, not instead of it.
+        if name == "today" and getattr(self, "today_panel", None) is not None:
+            index = TODAY
         self.screens.setCurrentIndex(index)
         # Re-read on arrival. Both screens are reports over stores that other
         # parts of the app (and the inquiry dialog) write to, so what was true
         # when they were last built may not be true now.
-        if index == HOME:
+        if index == TODAY:
+            self.today_panel.cfg = self.cfg
+            self.today_panel.arrive()
+            ai_server.warm_up()
+        elif index == HOME:
             self.home_panel.refresh()
             ai_server.warm_up()
         elif index == INQUIRY and self.inquiry_panel is not None:
@@ -882,7 +905,7 @@ class MainWindow(QMainWindow):
         # this, every screen but Home passed "", which set_current() ignored,
         # so the rail sat permanently lit on Home wherever you actually were:
         # the app could never tell you where you are.
-        self.sidebar.set_current(SCREEN_NAME.get(index, "home"))
+        self.sidebar.set_current("today" if index == TODAY else SCREEN_NAME.get(index, "home"))
 
     # ── licence ─────────────────────────────────────────────────────────────
     def _licence_banner(self) -> QWidget:
@@ -1629,6 +1652,8 @@ class MainWindow(QMainWindow):
             return
         if key == "home":
             self._show_screen("home")
+        elif key == "today":
+            self._show_screen("today")
         elif key == "workbench":
             # If Home had text or attachments, transfer them over
             if hasattr(self, "home_panel"):
@@ -5019,7 +5044,20 @@ class MainWindow(QMainWindow):
             return True
         return False
 
+    def _today_task(self, text: str):
+        """Typed on Prism Today and not understood there: the task screen, with it filled in."""
+        self.input_panel.set_query_text(text)
+        self._handle_command("workbench")
+
+    def _today_check_mail(self):
+        """Prism Today has something it may send, once the mail has been read."""
+        if self.inquiry_work_panel is not None:
+            self.inquiry_work_panel.cfg = self.cfg
+            self.inquiry_work_panel.check_in_background()
+
     def closeEvent(self, event):
+        if today_tray.keep_running(self, event):
+            return
         self._stop_reel_editor()
         worker = getattr(self, "_reel_edit_worker", None)
         if worker is not None and worker.isRunning():

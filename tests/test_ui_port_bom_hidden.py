@@ -251,7 +251,9 @@ class NothingElseMoved(unittest.TestCase):
         import main_window as MW
         self.assertEqual(MW.SCREENS.index("bom"), 13)
         self.assertEqual(MW.SCREENS.index("step"), 14)
-        self.assertEqual(MW.SCREENS[-1], "step_work")
+        # "today" (Prism Today, 10-Dec-2026) was appended after it, so nothing
+        # above renumbered, which is what this test is here to hold
+        self.assertEqual(MW.SCREENS[-2:], ("step_work", "today"))
         # switched off in a build that has BOM; a build without it has no
         # BOM screen to switch off (its slot stays, held by a blank page)
         self.assertEqual(MW._SWITCHED_OFF, {"bom"} if HAS_BOM else set())

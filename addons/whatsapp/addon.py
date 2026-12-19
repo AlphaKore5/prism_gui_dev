@@ -36,5 +36,6 @@ MANIFEST = Addon(
     panel="addons.whatsapp.panel:WhatsAppPanel",
     dialog="addons.whatsapp.dialog:WhatsAppDialog",
     kind="whatsapp",
+    agent="addons.whatsapp.agent:AGENT",    # Prism Today
     run_prefixes=("WhatsApp — ", "/whatsapp "),
 )

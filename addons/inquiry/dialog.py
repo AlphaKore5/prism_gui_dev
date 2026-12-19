@@ -59,6 +59,8 @@ from widgets.loader import Loader
 import theme
 from dialogs.base import PrismDialog
 from addons.inquiry import autoquote, documents
+from addons.inquiry import jobs as today_jobs
+from addons.inquiry.service import followup, quote_by_code
 from addons.inquiry.setup import (
     InquirySetupDialog, accounts_of, active_accounts_of, is_ready, settings_of,
 )
@@ -1562,6 +1564,17 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
             return
         self.check_now(quiet=True)
 
+    def check_in_background(self):
+        """Prism Today wants a fresh look at the mail: the same quiet check the
+        timer does."""
+        self._auto_check()
+
+    def _note_mail_read(self, merged):
+        """Tell Prism Today the mail is known up to now — only when every
+        mailbox was read and none failed."""
+        if not merged.error and len(self._partial) == len(active_accounts_of(self.cfg)):
+            today_jobs.mail_checked(self._root())
+
     # ── tab 1: what arrived ───────────────────────────────────────────────
     # ── building the six tabs ─────────────────────────────────────────────
     @staticmethod
@@ -2588,6 +2601,7 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         self._stamp_mailboxes(self._partial)
         merged = self._merge_results(self._partial)
         self._checked(merged, remember=False)
+        self._note_mail_read(merged)
         self._maybe_stop_timer()
 
     def _merge_results(self, partial) -> object:
@@ -2795,32 +2809,17 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         names rate-list codes with quantities -- only with the switch on,
         and one at a time. Anything the plan cannot settle stays in
         "To quote" with the reason on the row."""
-        if not autoquote.enabled(self.cfg) or not getattr(result, "new_inquiries", None):
-            return
-        settings = self._settings()
-        rate_path = settings.get("rate_list", "")
-        if not rate_path or not os.path.exists(rate_path):
-            return
         try:
-            items = CB.get_quoting().load_rates(rate_path)
+            chosen = quote_by_code.pick(
+                self.cfg, self._settings(),
+                getattr(result, "new_inquiries", None), self._register_rows)
         except Exception as e:                              # noqa: BLE001
             self._explain(str(e))
             return
-        register = CB.get_register()
-        queue = []
-        for item in result.new_inquiries:
-            row = register.find(self._register_rows, item.inquiry_no)
-            if row is None or (row.get("Quotation no") or "").strip():
-                continue
-            plan = autoquote.plan(row, items, getattr(item, "message", None))
-            if plan.ok and row.get("Email"):
-                queue.append((row, plan))
-            else:
-                note = autoquote.held_note(plan.reason or i18n.t("no email address to reply to"))
-                if note not in (row.get("Notes") or ""):
-                    row["Notes"] = ((row.get("Notes") or "") + " " + note).strip()
-        if queue:
-            self._auto_queue = queue
+        if chosen is None:          # switched off, nothing new, or no rate list
+            return
+        if chosen:
+            self._auto_queue = chosen
             self._auto_next()
         else:
             self._save_register_quietly()
@@ -2851,48 +2850,33 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
             self._refresh_register()
             return
         row, plan = self._auto_queue.pop(0)
-        quoting = CB.get_quoting()
         settings = self._settings()
-        quote = autoquote.build_quotation(self.cfg, row, self._register_rows, plan.lines,
-                                          autoquote.numbers_in_use(self._root()))
-        folder = row.get("Folder", "") or self._paths().root
         try:
-            os.makedirs(folder, exist_ok=True)
-            written, pdf = documents.quotation_files(quote, settings, folder)
-            CB.config.save_artifact(pdf or written, quote.number, kind="quote",
-                                    task=row.get("Inquiry no", "") or quote.number)
+            quote, written, pdf = quote_by_code.write(
+                self.cfg, settings, row, plan, self._register_rows,
+                self._root(), self._paths().root)
+            mail = quote_by_code.mail_for(self.cfg, settings, row, quote, written, pdf)
         except Exception as e:                              # noqa: BLE001
             self._explain(str(e))
             self._auto_next()
             return
-        if not email_config.can_send(self.cfg):
-            row["Notes"] = ((row.get("Notes") or "") + " " + autoquote.held_note(
-                i18n.t("no sending account set up"))).strip()
+        if mail is None:
+            quote_by_code.hold(row, i18n.t("no sending account set up"))
             self._auto_next()
             return
-        subject, body = autoquote.covering_mail(quote, settings)
-        sender = email_config.default_sender(self.cfg)
-        self._auto_worker = SendWorker(
-            email_config.cfg_for_sender(self.cfg, sender),
-            [{"email": row.get("Email", ""), "name": row.get("Contact person", "")}],
-            subject, body,
-            [documents.attachment_for(written, pdf)])
-        register = CB.get_register()
+        self._auto_worker = SendWorker(mail.cfg, mail.recipients, mail.subject,
+                                       mail.body, mail.files)
 
-        def _done(sent, failed, row=row, quote=quote, subject=subject, body=body):
+        def _done(sent, failed, row=row, quote=quote, subject=mail.subject, body=mail.body):
             if failed:
-                row["Notes"] = ((row.get("Notes") or "") + " " + autoquote.held_note(
-                    i18n.t("send failed: {why}").format(why=failed[0][1]))).strip()
+                quote_by_code.mark_send_failed(row, failed[0][1])
             else:
-                register.mark_quoted(row, quote.number, quote.total)
-                row["Notes"] = ((row.get("Notes") or "") + " " + i18n.t(
-                    "quoted automatically by code")).strip()
+                quote_by_code.mark_sent(row, quote)
                 self._log_sent("quotation", row, subject, body=body)
             self._auto_next()
 
         def _failed(message, row=row):
-            row["Notes"] = ((row.get("Notes") or "") + " " + autoquote.held_note(
-                i18n.t("send failed: {why}").format(why=message))).strip()
+            quote_by_code.mark_send_failed(row, message)
             self._auto_next()
 
         self._auto_worker.done.connect(_done)
@@ -3110,10 +3094,7 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         self._register_rows = rows
         self._register_seen = register.row_keys(rows)
         settings = self._settings()
-        due = register.awaiting_followup(
-            rows,
-            after_days=int(settings.get("followup_days", 2) or 2),
-            max_reminders=int(settings.get("max_reminders", 3) or 3))
+        due = followup.due_rows(settings, rows)
         self._followup_rows = list(due)
         # Only a pick on these three tables is followed. They answered and
         # Order came pick their first row by themselves on every redraw;
@@ -4222,18 +4203,7 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
                        "Email spamming add-on once and enter it."))
             return
 
-        settings = self._settings()
-        subject = (i18n.t("Reminder: our quotation {no}")
-                   .replace("{no}", row.get("Quotation no", "")))
-        body = (i18n.t(
-            "Dear Sir,\n\nWe sent you our quotation {no} on {when} and have "
-            "not yet heard back. Please let us know if you need anything "
-            "clarified, or if the requirement has changed.\n\n"
-            "Regards,\n{signature}")
-            .replace("{no}", row.get("Quotation no", ""))
-            .replace("{when}", row.get("Quotation date", ""))
-            .replace("{signature}", settings.get("signature", "")
-                     or settings.get("company", "")))
+        subject, body = followup.nudge_words(self._settings(), row)
 
         draft = _ReminderDialog(subject, body, address, self, cfg=self.cfg)
         if draft.exec() != QDialog.Accepted:
@@ -4258,12 +4228,7 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         if failed:
             self._explain(failed[0][1])
             return
-        register = CB.get_register()
-        # Count it against the row in the loaded register, not the copy the
-        # list is holding, so the increment survives the save.
-        target = register.find(self._register_rows,
-                               row.get("Inquiry no", "")) or row
-        register.note_reminder(target)
+        followup.count_reminder(self._register_rows, row)
         try:
             self._save_register()
         except Exception as e:
@@ -4276,36 +4241,9 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
             i18n.t("Reminder sent to {who}.").replace(
                 "{who}", row.get("Email", "")))
 
-    _SENT_EVENTS = {
-        "quotation": "Quotation sent",
-        "revised": "Revised quotation sent",
-        "reminder": "Reminder sent",
-        "winback": "Win-back mail sent",
-        "payment": "Payment reminder sent",
-    }
-
     def _log_sent(self, kind: str, row: dict, subject: str, body: str = ""):
-        """Write one line to worklist/sent.json — the readable history the
-        "Sent so far" line and the reminder column are drawn from — and, with
-        the actual mail text, one entry to this inquiry's own history.txt.
-        The register's own "Reminders sent" count stays the engine's
-        schedule; this is written in the same breath so the two cannot
-        disagree. A failure here must never undo a send that already
-        happened, so it is swallowed rather than raised."""
-        folder = self._root()
-        if folder:
-            try:
-                CB.get_worklist().log_sent(
-                    folder, kind, to=row.get("Email", ""), subject=subject,
-                    inquiry_no=row.get("Inquiry no", ""),
-                    quotation_no=row.get("Quotation no", ""))
-            except Exception:           # noqa: BLE001 — see docstring
-                pass
-        inquiry_folder = row.get("Folder") or folder
-        if inquiry_folder and body:
-            CB.get_history().append(
-                inquiry_folder, i18n.t(self._SENT_EVENTS.get(kind, "Mail sent")),
-                who=row.get("Email", ""), subject=subject, body=body)
+        """See service.followup.log_sent."""
+        followup.log_sent(self._root(), kind, row, subject, body)
 
     def _reminder_failed(self, message: str):
         self.remind_btn.setEnabled(True)
@@ -4338,11 +4276,10 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
             return
         if not email_config.can_send(self.cfg):
             return
-        due = [r for r in getattr(self, "_followup_rows", []) if r.get("Email")]
-        if not due:
+        row = followup.next_due(settings, getattr(self, "_followup_rows", []))
+        if row is None:
             return
 
-        row = due[0]
         subject, body = self._reminder_words(row)
         self.status.setText(
             i18n.t("Sending a reminder to {who}…").replace(
@@ -4362,38 +4299,8 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         self._send_worker.start()
 
     def _reminder_words(self, row: dict) -> tuple[str, str]:
-        """Subject and body for the next reminder on this row.
-
-        The attempt number changes the wording. Three identical nudges in six
-        days is not persistence, it is a mail merge, and the customer can
-        tell — so the first is a light touch and the third asks straight out
-        whether to close the file.
-        """
-        settings = self._settings()
-        try:
-            sent = int(str(row.get("Reminders sent") or "0").strip() or 0)
-        except ValueError:
-            sent = 0
-        attempt = sent + 1
-        signature = settings.get("signature", "") or settings.get("company", "")
-        subject = (i18n.t("Reminder: our quotation {no}")
-                   .replace("{no}", row.get("Quotation no", "")))
-        openers = {
-            1: i18n.t("We sent you our quotation {no} on {when}. Just making "
-                      "sure it reached you."),
-            2: i18n.t("Following up on our quotation {no} of {when}. If any "
-                      "part of it does not suit, we are glad to revise it."),
-            3: i18n.t("This is our last note about quotation {no} of {when}. "
-                      "Would you like us to keep this enquiry open, or close "
-                      "it for now? Either is perfectly all right."),
-        }
-        opener = openers.get(attempt, openers[3])
-        body = (i18n.t("Dear Sir,\n\n{opener}\n\nRegards,\n{signature}")
-                .replace("{opener}", opener
-                         .replace("{no}", row.get("Quotation no", ""))
-                         .replace("{when}", row.get("Quotation date", "")))
-                .replace("{signature}", signature))
-        return subject, body
+        """See service.followup.reminder_words."""
+        return followup.reminder_words(self._settings(), row)
 
     # ── winning back a customer who said no ───────────────────────────────
     def _win_back(self):

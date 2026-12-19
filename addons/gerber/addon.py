@@ -29,6 +29,7 @@ MANIFEST = Addon(
     # Everything else still names its current home; this one has moved.
     dialog="addons.gerber.dialog:GerberDialog",
     panel="addons.gerber.panel:GerberPanel",
+    agent="addons.gerber.agent:AGENT",      # Prism Today
     probe="core_bridge:gerber_available",
     kind="gerber",
     run_prefixes=("Gerber — ", "/gerber "),

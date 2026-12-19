@@ -19,4 +19,5 @@ MANIFEST = Addon(
     dialog="addons.leads.dialog:LeadsDialog",
     panel="addons.leads.panel:LeadsPanel",
     kind="leads",
+    agent="addons.leads.agent:AGENT",       # Prism Today
 )

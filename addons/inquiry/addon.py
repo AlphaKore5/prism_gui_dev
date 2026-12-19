@@ -4,6 +4,9 @@ from __future__ import annotations
 from addons import names
 from addons.manifest import OK, RAIL, HOME, Addon
 
+# Named outside MANIFEST so it is not collected as text to translate.
+_TODAY_PAGES = "addons.inquiry.agent:AGENT"
+
 MANIFEST = Addon(
     key="inquiry",
     # "Email inquiry automation", because that is the phrase the customer says when
@@ -25,6 +28,7 @@ MANIFEST = Addon(
     # state of the book, not a working modal. The gate still runs first --
     # the screen reads a register the customer may not own.
     screen="inquiry",
+    agent=_TODAY_PAGES,
     # It hands drawings to whoever measures them, by intent rather than by
     # import -- see addons/boq/contract.py for the other half. Inquiry no
     # longer knows that BOQ exists, only that something might measure a

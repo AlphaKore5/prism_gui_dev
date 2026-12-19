@@ -25,6 +25,7 @@ MANIFEST = Addon(
     screen="step",
     panel="addons.step.panel:StepPanel",
     dialog="addons.step.dialog:StepDialog",
+    agent="addons.step.agent:AGENT",        # Prism Today
     # Unlike Gerber this add-on has a HARD dependency: cadquery, which
     # carries OpenCascade. The probe says so before the first model is
     # dropped, and the dialog's own message names the pip install.
