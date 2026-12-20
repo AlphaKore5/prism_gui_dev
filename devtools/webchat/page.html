@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prism</title>
+<style>
+  @font-face { font-family:Geist; src:url(/geist-Regular.ttf); font-weight:400; }
+  @font-face { font-family:Geist; src:url(/geist-Medium.ttf); font-weight:500; }
+  @font-face { font-family:Geist; src:url(/geist-SemiBold.ttf); font-weight:600 800; }
+  :root { --stone:#EEEDEA; --ink:#111110; --mute:#6B6A65; --faint:#A9A8A3; --line:#E6E5E1; --edge:#D8D7D2; --well:#F6F5F2; --red:#C8161D; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; font:14px/1.5 Geist, system-ui, -apple-system, "Segoe UI", "Nirmala UI", sans-serif; color:var(--ink);
+         background:var(--stone) radial-gradient(rgba(0,0,0,.07) 1px, transparent 1.2px) 0 0/18px 18px; height:100vh; display:flex; flex-direction:column; }
+  #frame { flex:1; display:flex; min-height:0; }
+  button { font:inherit; color:inherit; cursor:pointer; border:1px solid var(--line); background:var(--well); border-radius:999px; padding:6px 15px; }
+  button:hover { border-color:var(--edge); background:#fff; }
+  button:focus-visible, input:focus-visible { outline:2px solid rgba(0,0,0,.4); outline-offset:2px; }
+
+  nav { width:258px; margin:14px 0 14px 14px; background:#fff; border:1px solid var(--line); border-radius:18px; padding:14px 11px; display:flex; flex-direction:column; gap:2px; overflow-y:auto; }
+  .brand { display:flex; gap:12px; align-items:center; padding:0 8px 8px; }
+  .brand img { width:24px; height:32px; object-fit:contain; }
+  .brand b { font-size:19px; font-weight:600; line-height:1.1; display:block; }
+  .brand small { font-size:10px; letter-spacing:.12em; color:var(--mute); }
+  .head { font-size:11px; letter-spacing:.08em; color:var(--mute); padding:12px 9px 6px; }
+  .head::before { content:""; display:inline-block; width:6px; height:6px; background:var(--red); margin-right:7px; vertical-align:1px; }
+  nav button { display:flex; align-items:center; gap:12px; text-align:left; border-radius:12px; border-color:transparent; background:none; padding:8px 12px; color:#2a2a28; }
+  nav button:hover { background:var(--well); border-color:transparent; }
+  nav button.cur { background:var(--stone); font-weight:500; color:var(--ink); }
+  nav button span { width:18px; text-align:center; color:var(--mute); }
+  .dot { border-radius:50%; background:radial-gradient(circle at 40% 35%, #ff5b4d, var(--red)); color:#fff; display:grid; place-items:center; flex:none; }
+  nav #new { background:linear-gradient(#333331, var(--ink)); color:#fff; border-radius:999px; padding:5px; font-weight:500; margin-bottom:4px; box-shadow:0 4px 12px rgba(0,0,0,.2); }
+  #new .dot { width:32px; height:32px; font-size:17px; color:#fff; }
+  nav hr { border:0; border-top:1px solid var(--line); margin:10px 8px; }
+  .foot { margin-top:auto; border-top:1px solid var(--line); padding-top:8px; }
+  .foot { padding-left:12px; } .foot b, .foot small { display:block; font-weight:500; } .foot small { color:var(--mute); font-weight:400; font-size:12px; }
+  nav button.soon { color:var(--mute); } nav button.soon i { margin-left:auto; font-style:normal; font-size:11px; filter:grayscale(1); opacity:.5; }
+  #timer { display:flex; gap:20px; flex-wrap:wrap; color:var(--mute); margin-bottom:12px; }
+  #timer input[type=number] { width:56px; font:inherit; border:1px solid var(--edge); border-radius:6px; padding:1px 5px; }
+
+  main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #scroll { flex:1; overflow-y:auto; padding:18px 24px; }
+  .col { max-width:700px; margin:0 auto; }
+  #hello { text-align:center; margin:7vh 0 22px; }
+  #hello .hi { font-size:20px; margin:0; }
+  #hello h1 { font-size:48px; font-weight:800; margin:0; line-height:1.15; text-transform:uppercase; overflow-wrap:anywhere; }
+  #hello .sub { font-size:18px; margin:2px 0 0; }
+  #hello .sub em { color:var(--faint); font-style:normal; }
+  .msg { display:flex; margin-bottom:12px; }
+  .msg.me { justify-content:flex-end; }
+  .bubble, .card { background:#fff; border:1px solid var(--line); border-radius:18px; padding:14px 18px; max-width:100%; overflow-x:auto; }
+  .me .bubble { background:var(--ink); color:#fff; border-color:var(--ink); padding:9px 16px; }
+  .text { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  button.yes, button.yes:hover { background:var(--ink); color:#fff; border-color:var(--ink); }
+  iframe { width:100%; min-width:480px; height:420px; border:1px solid var(--line); border-radius:12px; margin-top:10px; }
+  table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; }
+  th { color:var(--mute); font-weight:500; font-size:12px; }
+  th, td { border-bottom:1px solid var(--line); padding:7px 10px 7px 0; text-align:left; vertical-align:top; }
+  .bubble form label, .card form label { display:block; margin-top:10px; font-size:12px; color:var(--mute); }
+  form input { font:inherit; width:340px; max-width:100%; padding:8px 11px; border:1px solid var(--edge); border-radius:8px; }
+
+  #panel h2 { font-size:26px; font-weight:400; margin:6px 0 14px; }
+  #panel .col { max-width:1000px; }
+
+  #composer { padding:6px 24px 16px; }
+  #bar { background:#fff; border:1px solid var(--line); border-radius:18px; padding:14px 16px 12px; box-shadow:0 6px 24px rgba(0,0,0,.06); }
+  #box { width:100%; border:0; outline:0; font:inherit; font-size:16px; padding:2px 0 12px; }
+  #bar .tools { display:flex; gap:8px; align-items:center; }
+  #bar .dot { margin-left:auto; width:42px; height:42px; border:5px solid #2a2a28; font-size:18px; padding:0; }
+  #try { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:10px; }
+  #try small { align-self:center; color:var(--mute); letter-spacing:.08em; }
+  #try button { background:rgba(255,255,255,.75); font-weight:500; font-size:13px; }
+  #wait { color:var(--mute); height:19px; font-size:13px; }
+  body > footer { background:#000; color:#8b8b86; font-size:11px; text-align:right; padding:4px 16px; }
+  @media (max-width:760px) { nav { display:none; } }
+</style>
+</head>
+<body>
+<div id="frame">
+<nav aria-label="Prism">
+  <div class="brand"><img src="/logo.svg" alt=""><div><b>Prism</b><small>BY ALPHAKORE</small></div></div>
+  <div class="head">WORK</div>
+  <button id="new"><i class="dot">✦</i>New task</button>
+  <button data-page="home" class="cur"><span>⌂</span>Home</button>
+  <button data-soon="Prism Today" class="soon"><span>✧</span>Prism Today<i>🔒</i></button>
+  <button data-soon="History" class="soon"><span>◷</span>History<i>🔒</i></button>
+  <button data-soon="Artifacts" class="soon"><span>▢</span>Artifacts<i>🔒</i></button>
+  <div class="head">ADD-ONS</div>
+  <button data-page="inquiries"><span>✉</span>Email Inquiries</button>
+  <button data-soon="BOQ" class="soon"><span>▤</span>BOQ<i>🔒</i></button>
+  <button data-soon="Gerber" class="soon"><span>✳</span>Gerber<i>🔒</i></button>
+  <button data-soon="STEP" class="soon"><span>⬡</span>STEP<i>🔒</i></button>
+  <button data-page="outreach"><span>➤</span>Email Outreach</button>
+  <button data-page="leads"><span>☺</span>Leads &amp; Outreach</button>
+  <button data-page="whatsapp"><span>✆</span>WhatsApp</button>
+  <hr>
+  <button data-page="settings"><span>⚙</span>Settings</button>
+  <div class="foot"><b>This computer</b><small>Web preview</small></div>
+</nav>
+<main>
+  <div id="scroll">
+    <section id="home">
+      <div id="hello"><p class="hi" id="greet">Hello,</p><h1>__NAME__,</h1><p class="sub">Let's turn ideas <em>into outcomes.</em></p></div>
+      <div id="log" class="col" aria-live="polite"></div>
+    </section>
+    <section id="panel" hidden><div class="col"><h2 id="title"></h2>
+      <div id="timer" hidden><label>Check mail every <input id="every" type="number" min="5" max="120" value="20"> min</label>
+        <label><input id="quiet" type="checkbox" checked> tell me when nothing is new</label></div><div id="page"></div></div></section>
+  </div>
+  <div id="composer"><div class="col">
+    <div id="wait"></div>
+    <form id="bar">
+      <input id="box" autocomplete="off" placeholder="What can I take care of today?" aria-label="Message">
+      <div class="tools">
+        <button type="button" data-pick="csv">📎 Attach list</button>
+        <button type="button" data-pick="rates">Price list</button>
+        <button class="dot" aria-label="Send">➜</button>
+      </div>
+    </form>
+    <div id="try"><small>TRY:</small>
+      <button type="button">Any enquiries?</button><button type="button">Who is it from?</button>
+      <button type="button">Mail my customers about our new catalogue</button>
+    </div>
+  </div></div>
+</main>
+</div>
+<footer>Prism · by AlphaKore</footer>
+<input id="file" type="file" hidden>
+<script>
+const TOKEN = "__TOKEN__";
+const $ = s => document.querySelector(s);
+const log = $("#log");
+let busy = false, timer = 0;
+
+// everything from mails and the AI goes in with textContent, never as HTML
+function el(tag, text, cls) { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; }
+
+const TITLES = { inquiries: "Email Inquiries", outreach: "Email Outreach", leads: "Leads & Outreach", whatsapp: "WhatsApp", settings: "Settings" };
+
+function show(page) {
+  $("#home").hidden = page !== "home"; $("#panel").hidden = page === "home";
+  $("#composer").hidden = page !== "home";
+  $("#timer").hidden = page !== "inquiries";
+  document.querySelectorAll("nav button").forEach(b => b.id !== "new" && b.classList.toggle("cur", b.dataset.page === page));
+}
+
+async function open(page) {
+  show(page);
+  if (page === "home") return;
+  $("#title").textContent = TITLES[page]; $("#page").replaceChildren(el("p", "Loading…"));
+  try { const reply = await send("/do", JSON.stringify({ do: "view", args: { name: page } })); $("#page").replaceChildren(card(reply, "card")); }
+  catch (e) { $("#page").replaceChildren(el("p", "I could not do that: " + e.message)); }
+}
+
+function add(who, reply) {
+  if (who === "me") { show("home"); $("#hello").hidden = true; }
+  const msg = el("div", null, "msg " + who);
+  msg.append(card(reply, "bubble")); log.append(msg);
+  msg.scrollIntoView({ block: reply.doc || reply.table ? "start" : "end" });
+}
+
+function card(reply, cls) {
+  const bubble = el("div", null, cls);
+  bubble.append(el("div", reply.text, "text"));
+  if (reply.doc) { const f = el("iframe"); f.src = reply.doc; f.title = "Quotation"; const a = el("a", "Open the PDF"); a.href = reply.doc; a.target = "_blank"; bubble.append(f, a); }
+  for (const t of [reply.table, reply.table2]) if (t && t.rows.length) {
+    const table = el("table"), head = el("tr");
+    t.columns.forEach(c => head.append(el("th", c)));
+    table.append(head);
+    t.rows.forEach(r => { const tr = el("tr"); r.forEach(c => tr.append(el("td", c))); table.append(tr); });
+    bubble.append(table);
+  }
+  if (reply.form) {
+    const form = el("form");
+    for (const f of reply.form.fields) {
+      const label = el("label", f.label), input = el("input");
+      input.name = f.name; input.type = f.type; input.value = f.value; input.autocomplete = "off";
+      label.append(el("br"), input); form.append(label);
+    }
+    const row = el("div", null, "row"); row.append(el("button", "Save", "yes")); form.append(row);
+    form.onsubmit = e => {
+      e.preventDefault();
+      const values = Object.fromEntries(new FormData(form));
+      form.querySelectorAll("input[type=password]").forEach(i => i.value = "");   // never left on screen
+      show("home"); $("#hello").hidden = true;
+      call("/form", { name: reply.form.name, values });
+    };
+    bubble.append(form);
+  }
+  if (reply.buttons && reply.buttons.length) {
+    const row = el("div", null, "row");
+    for (const b of reply.buttons) {
+      const button = el("button", b.label, b.label.startsWith("Yes") ? "yes" : "");
+      button.type = "button";
+      button.onclick = () => {
+        if (b.do === "upload") return pick(b.args.kind);
+        if (b.do === "view") return open(b.args.name);
+        if (b.do === "form" && cls === "card") return send("/do", JSON.stringify({ do: "form", args: b.args })).then(r => bubble.append(card(r, "card")));
+        add("me", { text: b.label });
+        call("/do", { do: b.do, args: b.args });
+      };
+      row.append(button);
+    }
+    bubble.append(row);
+  }
+  return bubble;
+}
+
+async function send(path, body, headers = {}) {
+  const res = await fetch(path, { method: "POST", headers: { "X-Prism": TOKEN, ...headers }, body });
+  if (!res.ok) throw new Error(res.status === 403 ? "Please reload this page." : "Error " + res.status);
+  return res.json();
+}
+
+async function call(path, data, headers, raw) {
+  if (busy) return add("bot", { text: "One moment, I am still working on the last one." });
+  busy = true; $("#wait").textContent = "Prism is working…";
+  try { const reply = await send(path, raw || JSON.stringify(data), headers); if (reply) add("bot", reply); }
+  catch (e) { add("bot", { text: "I could not do that: " + e.message }); }
+  finally { busy = false; $("#wait").textContent = ""; }
+}
+
+function pick(kind) {
+  const input = $("#file");
+  input.value = ""; input.accept = kind === "attach" ? "" : kind === "rates" ? ".csv,.xlsx" : ".csv";
+  input.onchange = () => {
+    const file = input.files[0];
+    if (!file) return;
+    add("me", { text: "📎 " + file.name });
+    call("/upload", null, { "X-Kind": kind, "X-Filename": encodeURIComponent(file.name) }, file);
+  };
+  input.click();
+}
+
+$("#bar").onsubmit = e => {
+  e.preventDefault();
+  const text = $("#box").value.trim();
+  if (!text || busy) return;
+  $("#box").value = ""; add("me", { text }); call("/text", { text });
+};
+document.querySelectorAll("nav button[data-page]").forEach(b => b.onclick = () => open(b.dataset.page));
+document.querySelectorAll("nav button[data-soon]").forEach(b => b.onclick = () => {
+  show(""); $("#home").hidden = true; b.classList.add("cur");
+  $("#title").textContent = b.dataset.soon;
+  $("#page").replaceChildren(el("div", b.dataset.soon + " is not on the web yet. Use it in the Prism app.", "card"));
+});
+document.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => pick(b.dataset.pick));
+document.querySelectorAll("#try button").forEach(b => b.onclick = () => { $("#box").value = b.textContent; $("#bar").requestSubmit(); });
+$("#new").onclick = () => { show("home"); log.replaceChildren(); $("#hello").hidden = false; call("/do", { do: "hello", args: {} }); };
+const hour = new Date().getHours();
+$("#greet").textContent = hour < 12 ? "Good morning," : hour < 17 ? "Good afternoon," : "Good evening,";
+
+function schedule() {
+  clearInterval(timer);
+  const minutes = Math.max(5, Number($("#every").value) || 20);
+  timer = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const reply = await send("/tick", "{}");
+      if (reply && ($("#quiet").checked || !reply.text.startsWith("No new"))) add("bot", reply);
+    } catch (e) { /* the next round tries again */ }
+    finally { busy = false; }
+  }, minutes * 60000);
+}
+$("#every").onchange = schedule;
+schedule();
+call("/do", { do: "hello", args: {} });
+</script>
+</body>
+</html>
