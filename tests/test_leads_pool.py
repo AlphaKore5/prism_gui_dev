@@ -242,6 +242,41 @@ class AFreeApolloResultHasNoPlace(unittest.TestCase):
         self.assertEqual(self._shown(self._found(), locations={"include": ["India"]}), 0)
 
 
+class TakingAPlaceOffNeverEmptiesThePage(AFreeApolloResultHasNoPlace):
+    """21-Dec-2026, the team: "when we remove a filter it removes the cards found". A Vadodara + Surat search
+    found 4 people; Surat taken off the Location filter showed 0, and so did an exclusion added for Pune. A
+    free row names no place, so it is kept while the filter agrees with any place the search asked for."""
+
+    ASKED = {"locations": {"include": ["Vadodara", "Surat"]}}
+
+    def test_one_place_taken_off_keeps_them(self):
+        people = self._found(**self.ASKED)
+        self.assertEqual(self._shown(people, locations={"include": ["Vadodara"]}), 1)
+        self.assertEqual(self._shown(people, locations={"include": ["Surat"]}), 1)
+
+    def test_an_exclusion_added_for_another_place_keeps_them(self):
+        people = self._found(**self.ASKED)
+        self.assertEqual(self._shown(people, locations={"include": ["Vadodara", "Surat"],
+                                                       "exclude": ["Pune"]}), 1)
+
+    def test_an_exclusion_alone_keeps_a_row_whose_place_is_unknown(self):
+        self.assertEqual(self._shown(self._found(), locations={"exclude": ["Pune"]}), 1)
+        self.assertEqual(self._shown(self._found(**self.ASKED), locations={"exclude": ["Pune"]}), 1)
+
+    def test_the_company_place_behaves_the_same(self):
+        asked = {"company_hq": {"include": ["Vadodara", "Surat"]}}
+        people = self._found(**asked)
+        self.assertEqual(self._shown(people, company_hq={"include": ["Vadodara"]}), 1)
+
+    def test_the_filter_is_still_a_filter(self):
+        people = self._found(**self.ASKED)
+        self.assertEqual(self._shown(people, locations={"include": ["Mumbai"]}), 0)
+        self.assertEqual(self._shown(people, locations={"exclude": ["Vadodara", "Surat"]}), 0)
+
+    def test_no_filter_shows_everyone(self):
+        self.assertEqual(self._shown(self._found(**self.ASKED)), 1)
+
+
 class TotalNetNewSaved(unittest.TestCase):
     def test_the_three_tabs(self):
         tabs = P.split(_pool())

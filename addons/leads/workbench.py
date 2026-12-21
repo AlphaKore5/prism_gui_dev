@@ -1244,6 +1244,11 @@ class LeadsWorkbench(QWidget):
         if key == "notice":
             return                                  # over the tabs, not in the rail
         self._cockpit.leads.set_filters_shown(True)  # Hide filters folds it away
+        # Find new people sits in the rail's footer, which does not scroll: lay the rail out now, so its box is where it
+        # will be drawn (a window not yet on screen has not placed it, and the step would be skipped).
+        for box in (self._cockpit.leads._rail, self._find_panel.parentWidget(), self._find_panel):
+            if box is not None and box.layout() is not None:
+                box.layout().activate()
         widget = self.help_targets().get(key)
         if widget is not None:
             reveal_in_scroll(widget)
@@ -1276,6 +1281,13 @@ class LeadsWorkbench(QWidget):
                                    on_click=self.clear_scope)
         self._scope_btn.hide()
         nl.addWidget(self._scope_btn)
+        # Right after Find new people: the page shows everyone Prism holds, so what the search just added is
+        # not told apart. This narrows People to those people, and Show everyone (above) widens it again
+        # (21-Dec-2026, the team: "I cannot tell what the search found").
+        self._new_btn = C.button("", "link", on_click=self._show_new_only)
+        self._new_btn.hide()
+        self._new_n = 0
+        nl.addWidget(self._new_btn)
         # Right after a Remove: put them straight back.
         self._undo_btn = C.button(i18n.t("Undo"), "link", on_click=self._undo_remove)
         self._undo_btn.hide()
@@ -1356,6 +1368,8 @@ class LeadsWorkbench(QWidget):
         self._cockpit.buyersShown.connect(self._buyers.on_shown)
         self._cockpit.dueOpenRequested.connect(self._due_open)
         self._cockpit.dueTaskDoneRequested.connect(self._due_task_done)
+        self._cockpit.sendTouchesRequested.connect(self._send_touches)
+        self._cockpit.sendTestRequested.connect(self._send_test_touch)
         frame = QFrame()
         frame.setObjectName("leadsFrame")
         frame.setAttribute(Qt.WA_StyledBackground, True)
@@ -1509,14 +1523,19 @@ class LeadsWorkbench(QWidget):
         counts = {k: len(v) for k, v in tabs.items()}
         rows = P.sort_people(tabs.get(self._tab, tabs["total"]), self._sort)
         info = P.page(rows, self._page)
-        # A new search starts with nobody selected, as Apollo's does; another
-        # page, another sort or the pool re-read keeps whoever was.
+        # Another page, another sort or the pool re-read keeps whoever was ticked. So does a changed filter, tab
+        # or search box, for whoever is still in the result (21-Dec-2026, the team: a filter tweak un-ticked
+        # everyone); a changed scope (an opened session) is a different list, and starts with nobody.
         import json
         signature = (json.dumps(spec.to_dict(), sort_keys=True), self._tab,
                      self._query, self._scope)
         if signature != self._result_sig:
+            changed_scope = self._result_sig is not None and signature[3] != self._result_sig[3]
             self._result_sig = signature
-            self._cockpit.leads.clear_selection()
+            if changed_scope:
+                self._cockpit.leads.clear_selection()
+            else:
+                self._cockpit.leads.keep_selection_in(rows)
         self._page = info["page"]
         if not self._people:
             empty = None                    # the cockpit's own "No people yet"
@@ -1527,7 +1546,7 @@ class LeadsWorkbench(QWidget):
             empty = None
         self._cockpit.leads.set_empty_text()
         self._cockpit.set_people(info["rows"], info, counts, empty, universe=rows)
-        self._cockpit.leads.set_filter_count(spec.active_count())
+        self._cockpit.leads.set_filter_count(spec.active_count() + (1 if self._scope else 0))   # a scope narrows too
 
     def _on_filters_changed(self):
         self._refresh_prepare()
@@ -1549,8 +1568,29 @@ class LeadsWorkbench(QWidget):
         self._query = (text or "").strip()
         self._refilter()
 
+    def _offer_new_only(self, n: int) -> None:
+        """"Show only the N people this search found" — offered after Find new people, until it is used or the
+        next search."""
+        self._new_n = int(n or 0)
+        if self._new_n and self._session_id:
+            self._new_btn.setText(i18n.t("Show only the {n} found").format(n=self._new_n))
+            self._new_btn.show()
+        else:
+            self._new_btn.hide()
+
+    def _show_new_only(self) -> None:
+        """Narrow People to the run on screen — the same scope an opened session sets."""
+        if not self._session_id:
+            return
+        self._scope = self._session_id
+        self._new_btn.hide()
+        self._scope_btn.show()
+        self._status.setText(i18n.t("Showing only the {n} people this search found.").format(n=self._new_n))
+        self._refilter()
+
     def clear_scope(self) -> None:
         """Back to everyone, from one run's people (an opened session)."""
+        self._new_btn.hide()
         self._scope_btn.hide()
         if self._scope:
             self._scope = ""
@@ -2500,8 +2540,10 @@ class LeadsWorkbench(QWidget):
         notice -- nothing went wrong (5-Dec-2026)."""
         if self._job_done():
             self._set_running(False)
+        # In the bar, not in a box: it is news, not a question, and a box made every empty search a click
+        # (21-Dec-2026, the team).
         self._status.setText(i18n.t(msg))
-        QMessageBox.information(self, i18n.t("Find new people"), i18n.t(msg))
+        self._new_btn.hide()
 
     def _on_companies_asked(self, asked: int) -> None:
         """The worker has asked the first `asked` companies of this press:
@@ -2681,11 +2723,15 @@ class LeadsWorkbench(QWidget):
         self._session_mode = self._next_mode
         self._run_params = dict(self._next_params)
         self._page = 0                      # a new search starts at its first page
+        # An opened session left People narrowed to its people: the new run's would then be hidden.
+        self._scope = ""
+        self._scope_btn.hide()
         self._show_result(res, drafts)
         if idle:
             self._set_running(False)
         self._save_session()
         self._record_search_run(res)
+        self._offer_new_only(len(getattr(res, "all_leads", None) or ()) or len(res.dossiers or ()))
         # No sheet is written here any more (11-Dec-2026, a customer: "a new Excel for every search; only when
         # I press Save, and only the people I selected"). The people are on the People page; Export sheets writes
         # a sheet when it is pressed.
@@ -3614,9 +3660,7 @@ class LeadsWorkbench(QWidget):
             return
         self._cockpit.refresh_lists()      # show it on the Lists tab at once
         self._keep_as_contacts([d.lead for d in dossiers], "list", list_name=safe)
-        QMessageBox.information(
-            self, i18n.t("Save to list"),
-            i18n.t("Saved {n} lead(s) to:\n{path}").format(n=n, path=path))
+        self._status.setText(i18n.t("Saved {n} lead(s) to {path}.").format(n=n, path=path))
 
     def _export_selected(self, dossiers):
         """The cockpit's Export — the checked leads to a CSV wherever the user
@@ -3638,9 +3682,7 @@ class LeadsWorkbench(QWidget):
             return
         # Apollo: "When you export prospects, Apollo also saves them as contacts."
         self._keep_as_contacts([d.lead for d in dossiers], "export")
-        QMessageBox.information(
-            self, i18n.t("Export"),
-            i18n.t("Exported {n} lead(s) to:\n{path}").format(n=n, path=path))
+        self._status.setText(i18n.t("Exported {n} lead(s) to {path}.").format(n=n, path=path))
 
     def _draft_for(self, dos):
         """A row's draft: the current run's, else the one the People page
@@ -3790,7 +3832,75 @@ class LeadsWorkbench(QWidget):
             return
         self._run_send(pending)
 
-    def _run_send(self, drafts):
+    def _send_test_touch(self, step) -> None:
+        """Send me a test: the first touch, filled in for a sample person, to the owner's own address — nobody else, and
+        nothing saved as a contact or logged as a send."""
+        if self._jobs:
+            return
+        from addons.leads import sequences as SQ
+        from prospector import reach
+        from prospector.models import Dossier, Lead
+        own = ((self.cfg.get("email") or {}).get("address") or "").strip()
+        if not own or not CB.mailer.is_configured(self.cfg):
+            self._need_account()
+            return
+        subject, body = SQ.render(step, Lead(name="Alex Sample", title="Purchase Manager", company="Sample Co", email=own))
+        draft = reach.Draft(dossier=Dossier(lead=Lead(name="Alex Sample", email=own)),
+                            subject="[Test] " + subject, body=body)
+        self._set_running(True, sending=True)
+        self._status.setText(i18n.t("Sending a test to {to}…").format(to=own))
+        self._send_worker = LeadsSendWorker([draft], self.cfg, followup=True)
+
+        def done(sent, failed):
+            if self._job_done():
+                self._set_running(False)
+            self._status.setText(i18n.t("Test sent to {to}.").format(to=own) if sent else
+                                 i18n.t("The test did not go: {why}").format(
+                                     why=(failed[0][1] if failed else draft.note or i18n.t("no reason given"))))
+        self._send_worker.done.connect(done)
+        self._send_worker.failed.connect(self._on_failed)
+        self._job_started()
+        self._send_worker.start()
+
+    def _confirm_send_touches(self, n: int) -> bool:
+        """Real mail leaves the PC: asked first, in numbers. Tests patch this."""
+        answer = QMessageBox.question(
+            self, i18n.t("Send due touches"),
+            (i18n.t("Send 1 follow-up e-mail now, from your own account?") if n == 1 else
+             i18n.t("Send {n} follow-up e-mails now, from your own account?").format(n=n)),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _send_touches(self, enrolments) -> None:
+        """Due today's Send touch / Send due touches (21-Dec-2026, the team: later touches were drafts to copy and
+        paste). Each goes out as its own message from the owner's account, through the same send floor as Send all,
+        except that it is a FOLLOW-UP: someone this address already wrote to is not refused for that, while an
+        opt-out or a bounce still stops it (prospector.reach.send). Whatever is no longer due, has no address or
+        has been taken off the list is left out."""
+        if self._jobs:
+            return
+        from addons.leads import sequences as SQ
+        from prospector import reach
+        from prospector.models import Dossier
+        drafts = []
+        for e in enrolments or ():
+            step, lead = e.next_step, e.contact.lead
+            if step is None or not e.is_due() or self._is_removed(lead) or not (lead.email or "").strip():
+                continue
+            subject, body = SQ.render(step, lead)
+            drafts.append(reach.Draft(dossier=Dossier(lead=lead), subject=subject, body=body))
+        if not drafts:
+            self._status.setText(i18n.t("Nothing to send: those touches are no longer due, or have no address."))
+            return
+        if not CB.mailer.is_configured(self.cfg):
+            self._need_account()
+            return
+        if not self._confirm_send_touches(len(drafts)):
+            return
+        self._run_send(drafts, followup=True)
+
+    def _run_send(self, drafts, followup: bool = False):
         """Shared sender for 'Send all' and 'Add to sequence' (selected).
         Apollo: "Adding prospects to a sequence saves them as contacts" — so
         everyone about to be written to is saved first, and _on_sent moves
@@ -3798,7 +3908,8 @@ class LeadsWorkbench(QWidget):
         self._keep_as_contacts([dr.dossier.lead for dr in drafts], "sequence")
         self._set_running(True, sending=True)
         self._status.setText(i18n.t("Sending…"))
-        self._send_worker = LeadsSendWorker(drafts, self.cfg)
+        self._send_worker = (LeadsSendWorker(drafts, self.cfg, followup=True) if followup
+                             else LeadsSendWorker(drafts, self.cfg))
         self._send_worker.progress.connect(self._on_send_progress)
         self._send_worker.done.connect(self._on_sent)
         self._send_worker.failed.connect(self._on_failed)
@@ -3826,6 +3937,9 @@ class LeadsWorkbench(QWidget):
             try:
                 CT.log_sent(self._contacts_dir(),
                             [(dr.dossier.lead, dr.subject) for dr in sent_drafts])
+                # The contacts in memory must carry the new "sent" lines, or Due today still lists the touch as due
+                # and a second press mails it again (a sequence counts its touches from those lines).
+                self._contacts = CT.list_contacts(self._contacts_dir())
             except CT.StoreError as e:
                 self._status.setText(str(e))
         moved = self._advance_stage(mailed, "Approaching", ("Cold",)) if mailed else 0
@@ -3837,10 +3951,6 @@ class LeadsWorkbench(QWidget):
         self._save_session()
         self._status.setText(i18n.t("Sent {s}, failed {f}.").format(
             s=len(sent), f=len(failed)))
-        QMessageBox.information(
-            self, i18n.t("Leads & Outreach"),
-            i18n.t("Sent {s} email(s). {f} failed.").format(
-                s=len(sent), f=len(failed)))
 
     # ── shared ───────────────────────────────────────────────────────────────
     def _autosave_dir(self) -> str:
@@ -3976,10 +4086,8 @@ class LeadsWorkbench(QWidget):
             import paths
             paths.open_file(folder, self)
         if self._announce_export:
-            QMessageBox.information(
-                self, i18n.t("Leads & Outreach"),
-                i18n.t("Wrote the leads sheet and the hot list (xlsx), plus "
-                       "outreach.csv, to that folder."))
+            self._status.setText(i18n.t("Wrote the leads sheet and the hot list (xlsx), plus "
+                                        "outreach.csv, to that folder."))
 
     def _sender(self) -> str:
         try:
@@ -4183,6 +4291,7 @@ class LeadsWorkbench(QWidget):
             i18n.t("Showing the people from the session of {when}.").format(when=when)
             if scope else i18n.t("Opened the session from {when}.").format(when=when))
         self._scope_btn.setVisible(bool(self._scope))
+        self._new_btn.hide()
         if scope:
             self._cockpit.show_people_tab()
         refresh = getattr(self._cockpit, "refresh_sessions", None)
