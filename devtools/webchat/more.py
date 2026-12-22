@@ -1,0 +1,502 @@
+"""Reels and posts, WhatsApp broadcast, finding one person's email, and the plan locks.
+
+Same rule as chat.py: anything that spends or sends waits for a yes.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from contextlib import contextmanager
+
+import core_bridge as CB
+import licensing
+import setup_steps as S
+
+# method -> the licence feature it needs. Keys are the add-ons' own frozen feature names.
+NEEDS = {
+    "inbox": ("check", "who", "what", "prepare", "forget", "change", "set_quantities", "open", "_send_quote",
+              "list_new", "list_add", "lists_view"),
+    "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign"),
+    "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open"),
+    "leads": ("leads_ask", "_search_leads", "email_find", "_find_email"),
+    "reel": ("reel", "render_reel", "post"),
+}
+NAMES = {"inbox": "Email Inquiries", "email": "Email Outreach", "marketing": "WhatsApp",
+         "leads": "Leads", "reel": "Prism Studio"}
+PAGES = {"inquiries": "inbox", "outreach": "email", "whatsapp": "marketing", "leads": "leads", "studio": "reel"}
+
+
+def _b(label, do, **args):
+    return {"label": label, "do": do, "args": args}
+
+
+def _say(text, *buttons, **more):
+    return {"text": text, "buttons": list(buttons), **more}
+
+
+def locked(feature: str) -> dict:
+    return _say(f"{NAMES[feature]} is not in your plan.")
+
+
+def lock_to_plan(cls) -> None:
+    for feature, methods in NEEDS.items():
+        for name in methods:
+            def guarded(self, *a, _f=feature, _m=getattr(cls, name), **k):
+                return _m(self, *a, **k) if licensing.has(_f) else locked(_f)
+            setattr(cls, name, guarded)
+
+
+@contextmanager
+def render_turn():
+    """One video at a time on this machine, whoever asks: the others wait their turn."""
+    folder = os.environ.get("PRISM_CHAT_SHARED") or os.path.expanduser("~")
+    with open(os.path.join(folder, "render.lock"), "a+") as f:
+        if os.name == "nt":
+            import msvcrt
+            while True:
+                try:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield                                   # closing the file lets the next one in
+
+
+# a line like this is a request, not an answer
+COMMAND = re.compile(r"\?\s*$|^(any|who|what|show|find|send|mail|make|prepare|check|write|change|email|open|go to|take me)\b", re.I)
+
+
+# words -> (WhatsApp tab, section): what Prism Today opens for "open WhatsApp campaigns", "show my orders"...
+WA_PLACES = [(r"business hours|welcome message|away message", "automations", "replies"), (r"flows?|chat ?bot", "automations", "flows"),
+             (r"ai agents?|ai bot", "automations", "agents"), (r"automatic messages?|birthday|drip", "automations", "auto"),
+             (r"quick repl", "settings", "replies"), (r"opt.?(in|out)|unsubscribe", "settings", "compliance"),
+             (r"business profile", "settings", "profile"), (r"api keys?|webhooks?", "settings", "developers"),
+             (r"orders?", "shop", "orders"), (r"products?|catalog", "shop", "products"), (r"payments?", "shop", "payments"),
+             (r"templates?", "templates", ""), (r"campaigns?|broadcasts?", "campaigns", ""), (r"contacts?|groups?|tags?", "contacts", ""),
+             (r"ads?\b", "ads", ""), (r"forms?", "forms", ""), (r"analytics|reports?|stats", "analytics", ""), (r"settings", "settings", ""),
+             (r"automations?", "automations", ""), (r"inbox|chats?", "inbox", "")]
+WA_OPEN = re.compile(r"\b(open|show|go to|take me to)\b", re.I)
+
+
+def wa_place(said: str):
+    """{"tab", "args"} when the words ask to open a WhatsApp screen, else None."""
+    low = said.lower()
+    if not WA_OPEN.search(low):
+        return None
+    opens = re.search(r"\b(open|go to|take me to)\b", low)
+    for pattern, tab, section in WA_PLACES:
+        if tab == "inbox" and not opens:
+            break                                   # "show WhatsApp chats" is answered in the chat itself
+        if re.search(r"\b(" + pattern + r")", low) and ("whatsapp" in low or tab in ("shop", "templates", "campaigns", "automations", "forms", "ads")):
+            return {"tab": tab, "args": {"sub": section, "section": section} if section else {}, "now": True}
+    return {"tab": "inbox", "args": {}, "now": True} if "whatsapp" in low and opens else None
+
+
+class More:
+    # ── setup: what Prism Today asks once (setup_steps.py) ───────────────
+    def _steps(self, cfg=None):
+        cfg = cfg or self.cfg()
+        return [st for st in S.STEPS if S.applies(st, cfg, licensing.has)]
+
+    def known(self) -> dict:
+        cfg = self.cfg()
+        return {st.key: S.value_of(cfg, st) for st in S.STEPS if S.value_of(cfg, st)}
+
+    def detail(self, key: str) -> str:
+        found = self.known().get(key, "")
+        return "" if found in ("-", "done") else found
+
+    def _open_steps(self, cfg):
+        later = (cfg.get("webprofile") or {}).get("_later")
+        return [st for st in self._steps(cfg) if not S.value_of(cfg, st) and (st.must or not later)]
+
+    def next_question(self, lead: str = "") -> dict | None:
+        cfg = self.cfg()
+        before = json.dumps(cfg, sort_keys=True, default=str)
+        S.derived(cfg)
+        if json.dumps(cfg, sort_keys=True, default=str) != before:
+            self.save(cfg)
+        todo = sorted(self._open_steps(cfg), key=lambda st: not st.must)
+        if not todo:
+            self.asking = ""
+            return None
+        return self.ask_step(todo[0], lead, cfg)
+
+    def ask_step(self, st, lead: str = "", cfg=None) -> dict:
+        cfg = cfg or self.cfg()
+        mine = self._steps(cfg)
+        left = [x for x in mine if not S.value_of(cfg, x)]
+        minutes = max(1, round(sum(x.minutes for x in left)))
+        done = len(mine) - len(left)
+        head = f"{lead}Setup {done + 1} of {len(mine)} · about {minutes} min left · {st.group}\n\n"
+        self.asking = "profile:" + st.key
+        ask, buttons = st.ask, []
+        if st.key == "welcome":
+            company, hours = self.detail("company") or "us", self.detail("hours")
+            words = {"always": "", "mon-sat 10:00-19:00": " (Mon–Sat, 10 to 7)", "mon-fri 09:00-18:00": " (Mon–Fri, 9 to 6)"}
+            self.drafts_wa = {"welcome": f"Namaste, thank you for contacting {company}. Tell us what you need and we will reply shortly.",
+                              "away": f"Thank you for your message. We are closed right now{words.get(hours, '')}; we will reply as soon as we open."}
+            ask = ("When someone writes on WhatsApp, should I send these?\n\nFirst message:\n" + self.drafts_wa["welcome"]
+                   + "\n\nOutside business hours:\n" + self.drafts_wa["away"] + "\n\nType your own words to change them.")
+        if st.kind == "form":
+            buttons.append(_b("Open the boxes", "form", name=st.target))
+        if st.kind == "upload":
+            buttons.append(_b("Upload", "upload", kind=st.target))
+        if st.kind == "screen":
+            ask = f"This one is done on the real screen.\n{st.how}"
+            buttons += [_b("Open the screen", "view", name=st.target), _b("Done", "step_done", key=st.key)]
+        buttons += [_b(label, "pick_step", key=st.key, value=value) for label, value in st.choices]
+        if not st.must:
+            buttons.append(_b("Skip", "skip_detail", key=st.key))
+        if not any(x.must for x in left):
+            buttons.append(_b("Finish the rest later", "later"))
+        return _say(head + ask, *buttons)
+
+    def answer(self, key: str, said: str) -> dict:
+        st = S.BY_KEY[key]
+        said = said.strip()[:600]
+        if st.kind == "number" or (st.kind == "choice" and key in ("gst", "validity")):
+            found = re.search(r"\d+(?:\.\d+)?", said)
+            if not found:
+                return _say("Please type a number, or tap one.", *[_b(l, "pick_step", key=key, value=v) for l, v in st.choices])
+            said = float(found.group()) if "." in found.group() else int(found.group())
+        if key == "gstin" and isinstance(said, str):
+            from addons.inquiry import profile
+            problem = profile.gstin_problem(said.upper().replace(" ", ""))
+            if problem:
+                return _say(f"That GSTIN does not look right: {problem}", _b("Not registered", "pick_step", key=key, value="-"))
+            said = said.upper().replace(" ", "")
+        if key == "welcome":
+            return self._welcome(said)
+        if key in ("pace", "chase", "hours", "pricing") and not any(said == v for _l, v in st.choices):
+            return _say("Please tap one of these.", *[_b(l, "pick_step", key=key, value=v) for l, v in st.choices])
+        return self.pick_step(key, said)
+
+    def pick_step(self, key: str, value) -> dict:
+        st = S.BY_KEY.get(key)
+        if st is None:
+            return _say("I don't know that detail.")
+        if key == "welcome":
+            return self._welcome(value)
+        cfg = self.cfg()
+        S.write(cfg, st, value)
+        self.save(cfg)
+        if key in ("hours", "tone"):
+            self.wa_sync()
+        self.asking = ""
+        return self.next_question("Saved. ") or self.ready()
+
+    def _welcome(self, value) -> dict:
+        drafts = getattr(self, "drafts_wa", {}) or {}
+        if value not in ("ok", "-"):                            # their own words for the first message
+            drafts = {**drafts, "welcome": str(value)}
+        cfg = self.cfg()
+        cfg.setdefault("webprofile", {})["welcome"] = "-" if value == "-" else "ok"
+        if value != "-":
+            cfg["webprofile"]["wa_messages"] = drafts
+        self.save(cfg)
+        self.wa_sync()
+        self.asking = ""
+        return self.next_question("Saved. ") or self.ready()
+
+    def wa_sync(self) -> None:
+        """Hours and automatic messages go to the WhatsApp service once a number is connected; until then they wait here."""
+        profile = self.cfg().get("webprofile") or {}
+        if not licensing.has("marketing") or not profile.get("hours"):
+            return
+        try:
+            current = self._wa("inbox/settings/get").get("settings") or {}
+            messages = profile.get("wa_messages") or {}
+            on = profile.get("welcome") == "ok"
+            current.update(business_hours=S.hours_block(profile["hours"]),
+                           welcome={**(current.get("welcome") or {}), "enabled": on, "text": messages.get("welcome", "")},
+                           off_hours={**(current.get("off_hours") or {}), "enabled": on, "text": messages.get("away", "")})
+            self._wa("inbox/settings/save", settings=current)
+        except Exception:                                       # noqa: BLE001 — not connected yet: tried again next time
+            pass
+
+    def skip_detail(self, key: str) -> dict:
+        st = S.BY_KEY.get(key)
+        if st is None:
+            return _say("I don't know that detail.")
+        if st.must:
+            again = self.ask_step(st)
+            return _say("This one is needed before that part of Prism can work. Do it now, or later.\n\n" + again["text"],
+                        *again["buttons"], _b("Finish setup later", "later"))
+        cfg = self.cfg()
+        S.write(cfg, st, "-")
+        self.save(cfg)
+        self.asking = ""
+        return self.next_question() or self.ready()
+
+    def step_done(self, key: str) -> dict:
+        st = S.BY_KEY.get(key)
+        if st is None:
+            return _say("I don't know that detail.")
+        cfg = self.cfg()
+        if not S.value_of(cfg, st):
+            cfg.setdefault("webprofile", {})[key] = "done"
+            self.save(cfg)
+        self.asking = ""
+        return self.next_question("Thank you. ") or self.ready()
+
+    def later(self) -> dict:
+        cfg = self.cfg()
+        cfg.setdefault("webprofile", {})["_later"] = True
+        self.save(cfg)
+        self.asking = ""
+        return _say("Okay. The rest can wait; say \"setup\" any time to finish it.", _b("See setup", "setup_view"))
+
+    def ready(self) -> dict:
+        self.asking = ""
+        return _say("Setup is done. I will remember all of it. What shall I do?\nSay \"setup\" to see or change anything.",
+                    _b("See setup", "setup_view"))
+
+    def setup_view(self) -> dict:
+        cfg = self.cfg()
+        lines, buttons, group = [], [], ""
+        for st in self._steps(cfg):
+            if st.group != group:
+                group = st.group
+                lines.append(f"\n{group}")
+            value = S.value_of(cfg, st)
+            shown = "skipped" if value == "-" else "done" if value == "done" or st.kind in ("form", "upload", "screen") and value \
+                else (value[:50] if value else ("needed" if st.must else "not yet"))
+            lines.append(f"{'✓' if value and value != '-' else '•'} {st.label}: {shown}")
+        if self._open_steps({**cfg, "webprofile": {**(cfg.get("webprofile") or {}), "_later": False}}):
+            buttons.append(_b("Continue setup", "continue_setup"))
+        buttons.append(_b("Change something", "change_menu"))
+        return _say("Your setup" + "\n".join(lines), *buttons)
+
+    def continue_setup(self) -> dict:
+        cfg = self.cfg()
+        cfg.setdefault("webprofile", {})["_later"] = False
+        self.save(cfg)
+        return self.next_question() or self.ready()
+
+    def change_menu(self) -> dict:
+        return _say("What should I change?", *[_b(st.label, "change_detail", key=st.key) for st in self._steps()])
+
+    def details(self) -> dict:
+        return self.setup_view()
+
+    def change_detail(self, key: str) -> dict:
+        st = S.BY_KEY.get(key)
+        if st is None:
+            return _say("I don't know that detail.")
+        return self.ask_step(st)
+
+    def about_me(self) -> str:
+        """For AI prompts: what the owner told us, so it need not guess."""
+        words = [(name, self.detail(k)) for k, name in (("company", "Business name"), ("sells", "What you sell"),
+                                                         ("contact", "Contact"), ("phone", "Phone"), ("website", "Website"))]
+        return "\n".join(f"{name}: {value}" for name, value in words if value)
+
+    def wa_open(self, said: str) -> dict:
+        place = wa_place(said)
+        name = place["tab"].capitalize() + (" · " + place["args"]["sub"] if place["args"].get("sub") else "")
+        return _say(f"Opening WhatsApp: {name}.", wa=place)
+
+    # ── lists: who you mailed becomes who Email Inquiries listens for ────
+    def lists(self) -> dict:
+        return self.cfg().get("weblists") or {}
+
+    def offer_list(self, people: list, why: str) -> dict:
+        members = sorted({S.member(p["email"]) for p in people if "@" in p.get("email", "")})
+        if not members or not licensing.has("inbox"):
+            return {}
+        self.list_candidates = members
+        return _say(f"{why} Should replies from these {len(members)} companies count as enquiries?",
+                    _b("Make a new list", "list_new"),
+                    *[_b(f"Add to \"{name}\"", "list_add", name=name) for name in list(self.lists())[:5]],
+                    _b("No", "list_skip"))
+
+    def list_new(self) -> dict:
+        self.asking = "listname"
+        return _say("What should I call this list? For example: Ahmedabad dealers, Dec 2026.")
+
+    def list_add(self, name: str, priority: bool | None = None) -> dict:
+        members = getattr(self, "list_candidates", [])
+        if not members:
+            return _say("There is nothing waiting to be added.")
+        name = name.strip()[:60] or "My list"
+        cfg = self.cfg()
+        found = cfg.setdefault("weblists", {}).setdefault(name, {"members": [], "priority": False})
+        found["members"] = sorted(set(found["members"]) | set(members))
+        S.sync_lists(cfg)
+        self.save(cfg)
+        self.list_candidates = []
+        if found.get("priority"):
+            return _say(f"Added {len(members)} to \"{name}\". Their mails come first.", _b("My lists", "lists_view"))
+        return _say(f"Added {len(members)} to \"{name}\". Should mails from this list come first, marked ★?",
+                    _b("Yes, put them first", "list_priority", name=name, on=True), _b("No", "list_priority", name=name, on=False))
+
+    def list_priority(self, name: str, on: bool) -> dict:
+        cfg = self.cfg()
+        if name in (cfg.get("weblists") or {}):
+            cfg["weblists"][name]["priority"] = bool(on)
+            self.save(cfg)
+        return _say("Done." + (" Their mails come first, with a ★." if on else ""), _b("My lists", "lists_view"))
+
+    def list_skip(self) -> dict:
+        self.list_candidates = []
+        return _say("Okay, I added them nowhere.")
+
+    def lists_view(self) -> dict:
+        found = self.lists()
+        if not found:
+            return _say("No lists yet. After you mail a list, I ask whether to keep it.")
+        lines = [f"{'★ ' if v.get('priority') else ''}{k}: {len(v.get('members') or [])} companies" for k, v in found.items()]
+        return _say("Your lists (mails from them count as enquiries):\n" + "\n".join(lines),
+                    *[_b(f"{'Stop putting' if v.get('priority') else 'Put'} \"{k}\" first", "list_priority", name=k,
+                         on=not v.get("priority")) for k, v in found.items()][:8])
+
+    def priority_of(self, email: str) -> str:
+        """The priority list an address belongs to, or ""."""
+        mine = S.member(email or "")
+        return next((name for name, v in self.lists().items() if v.get("priority") and mine in (v.get("members") or [])), "")
+
+    # ── Prism Studio: reels and posts ────────────────────────────────────
+    def reel(self, said: str = "") -> dict:
+        if not self.has_ai():
+            return _say("I need your Prism key.", _b("Add Prism key", "form", name="key"))
+        if len(said.split()) < 4:
+            self.asking = "reel"
+            return _say("What should the reel say? Tell me the offer or news, and your contact.")
+        engine = CB.get_reel()
+        prompt = engine.build_prompt(said + "\n" + self.about_me(), {}, False)
+        if "OUTPUT FORMAT" not in prompt:
+            prompt += "\n\n" + engine.spec_instructions()
+        try:
+            self.spec = engine.parse_spec(self.ai("writer", prompt, timeout=180))
+        except Exception as e:                                  # noqa: BLE001
+            return _say(f"I could not write that reel: {e}", _b("Try again", "reel"))
+        self.offer = "render_reel"
+        words = []
+        for n, scene in enumerate(self.spec.get("scenes", []), 1):
+            text = []
+            for key in ("lines", "heading", "value", "label", "tail", "caption", "name", "tagline", "tagline_lines", "items", "contact"):
+                value = scene.get(key)
+                text += value if isinstance(value, list) else [value] if value else []
+            words.append(f"{n}. " + " · ".join(str(t) for t in text))
+        return _say("This is what the reel will say:\n" + "\n".join(words) + "\n\nShall I make it?",
+                    _b("Yes, make the reel", "render_reel"), _b("Write it again", "reel", said=said))
+
+    def render_reel(self) -> dict:
+        if not self.spec:
+            return self.reel()
+        if self.video["running"]:
+            return _say("A reel is already being made.", _b("Is it ready?", "reel_ready"))
+        path = os.path.join(self.uploads, f"reel_{secrets.token_hex(6)}.mp4")
+        job = self.video = {"running": True, "done": 0, "total": 1, "path": path, "error": "", "seconds": 0.0}
+        spec = self.spec
+
+        def run():
+            try:
+                with render_turn():
+                    started = time.time()
+                    CB.get_reel().render(spec, path, on_progress=lambda d, t: job.update(done=d, total=t or 1))
+                    job["seconds"] = time.time() - started
+            except Exception as e:                              # noqa: BLE001
+                job["error"] = str(e)
+            finally:
+                job["running"] = False
+
+        threading.Thread(target=run, daemon=True).start()
+        return _say("Making your reel. You can carry on with other things.", _b("Is it ready?", "reel_ready"))
+
+    def reel_ready(self) -> dict:
+        job = self.video
+        if job["running"]:
+            return _say(f"Still making it: {100 * job['done'] // job['total']}%.", _b("Is it ready?", "reel_ready"))
+        if job["error"] or not os.path.exists(job["path"]):
+            return _say("The reel failed: " + (job["error"] or "nothing has been made yet."), _b("Try again", "render_reel"))
+        return _say(f"Your reel is ready (made in {job['seconds']:.0f} seconds).", file=self.share(job["path"]), kind="video")
+
+    def post(self, said: str = "") -> dict:
+        if not self.has_ai():
+            return _say("I need your Prism key.", _b("Add Prism key", "form", name="key"))
+        if len(said.split()) < 4:
+            self.asking = "post"
+            return _say("What is the post about?")
+        text = self.ai("writer", "Write one short social media post with a few hashtags. Invent no facts, prices or "
+                       f"offers.\n{self.about_me()}\nAbout: {said[:600]}", timeout=90)
+        return _say(text.strip(), _b("Write another", "post", said=said))
+
+    def share(self, path: str) -> str:
+        doc = secrets.token_urlsafe(8)
+        self.docs[doc] = path
+        return f"/doc/{doc}"
+
+    # ── WhatsApp broadcast ───────────────────────────────────────────────
+    def broadcast(self) -> dict:
+        try:
+            found = self._wa("templates/list").get("templates") or []
+        except Exception as e:                                  # noqa: BLE001
+            return _say(f"I could not reach WhatsApp: {e}")
+        # shortcut: templates with blanks need a value per blank; send those from the desktop app
+        usable = [t for t in found if str(t.get("status", "")).upper() == "APPROVED" and "{{" not in str(t.get("components"))]
+        if not usable:
+            return _say("I found no approved message without blanks. Make one in the WhatsApp screen of the app.")
+        return _say("WhatsApp only allows an approved message. Which one should go to all your contacts?",
+                    *[_b(t["name"], "wa_template", name=t["name"], language=t.get("language") or "en_US") for t in usable[:8]])
+
+    def wa_template(self, name: str, language: str = "en_US") -> dict:
+        try:
+            made = self._wa("campaigns/create", name=f"Web {name} {time.strftime('%d %b %H:%M')}", template_name=name,
+                            language=language, audience={"tags": []}, variables={}, retry={"max": 0})
+            cid = made.get("campaign_id")
+            report = self._wa("campaigns/preflight", campaign_id=cid).get("preflight") or {}
+        except Exception as e:                                  # noqa: BLE001
+            return _say(f"I could not prepare it: {e}")
+        if not report.get("ok"):
+            why = "; ".join(str(x.get("message", "")) for x in report.get("blocking") or []) or "no reason given"
+            return _say(f"This cannot be sent yet: {why}")
+        self.pending = {"id": secrets.token_hex(6), "kind": "wabroadcast", "campaign": cid}
+        cost = (report.get("cost") or {}).get("total")
+        return _say(f"'{name}' will reach {int(report.get('recipients') or 0)} people."
+                    + (f"\nAbout Rs. {cost} in Meta's charges (an estimate)." if cost is not None else "")
+                    + "\nA sent message cannot be recalled. Send it now?",
+                    _b("Yes, send", "confirm", id=self.pending["id"]), _b("Don't send", "cancel"))
+
+    def _send_broadcast(self, p) -> dict:
+        try:
+            self._wa("campaigns/launch", campaign_id=p["campaign"])
+        except Exception as e:                                  # noqa: BLE001
+            return _say(f"Not sent: {e}")
+        return _say("The broadcast has started.")
+
+    # ── one person's email address ───────────────────────────────────────
+    def email_find(self, name: str, domain: str) -> dict:
+        self.pending = {"id": secrets.token_hex(6), "kind": "leademail", "name": name[:80], "domain": domain[:120]}
+        return _say(f"I will look for the email of {name} at {domain}. This uses your Prism credits. Go ahead?",
+                    _b("Yes, find it", "confirm", id=self.pending["id"]), _b("No", "cancel"))
+
+    def _find_email(self, p) -> dict:
+        from prospector import gateway
+        first, _, last = p["name"].partition(" ")
+        rows = gateway.find_emails([{"ref": "1", "first_name": first, "last_name": last, "domain": p["domain"]}])
+        if rows is None:
+            return _say("The search failed. Check your Prism key and credits.")
+        address = str(rows[0].get("email") or "") if rows else ""
+        if not address:
+            return _say("I found no address for that person.")
+        return _say(f"{p['name']}: {address}", _b("Add to my mail list", "add_to_list", name=p["name"], address=address))
+
+    def add_to_list(self, name: str, address: str) -> dict:
+        if all(r["email"] != address for r in self.out["recipients"]):
+            self.out["recipients"].append({"email": address, "name": name})
+            self.out["versions"] = []
+        return _say(f"Added. {len(self.out['recipients'])} on the list.", _b("Write a mail", "outreach"))
+
+
+# a name and a company website, as typed: "find email of Rahul Shah at acme.com"
+FIND_EMAIL = re.compile(r"e-?mail (?:id |address )?(?:of|for) ([\w.' \-]+?) (?:at|from) ([\w\-]+(?:\.[\w\-]+)+)", re.I)

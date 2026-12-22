@@ -1,0 +1,217 @@
+// The WhatsApp dashboard on the web: shared pieces. Every word from a customer goes in as text, never as HTML.
+"use strict";
+
+// ── talking to the WhatsApp service (the same calls the desktop add-on makes) ──
+async function api(route, data = {}) {
+  const r = await fetch("/wa/" + route, { method: "POST", headers: { "X-Prism": TOKEN, "Content-Type": "application/json" },
+                                          body: JSON.stringify(data) });
+  if (r.status === 403) throw new Error("Your session ended. Open Prism again and sign in.");
+  const j = await r.json();
+  if (!j.ok) {
+    const e = new Error(j.error || "That did not work.");
+    e.reason = j.reason; e.detail = j.detail || {};
+    if (j.reason === "plan_feature" || j.reason === "plan_limit") offerPlan(e.message);
+    throw e;
+  }
+  return j.reply;
+}
+
+// run one call; say what went wrong in words. Returns undefined on failure.
+async function act(route, data, done) {
+  try { const r = await api(route, data); if (done) toast(done); return r; }
+  catch (e) { toast(e.message, true); }
+}
+
+// ── building the page ──
+function h(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "class") n.className = v;
+    else if (k === "style") n.style.cssText = v;
+    else if (k in n && typeof v !== "string") n[k] = v;
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid instanceof Node ? kid : String(kid));
+  return n;
+}
+const btn = (label, onclick, cls = "") => h("button", { class: cls, onclick, type: "button" }, label);
+const pill = (text, kind = "") => h("span", { class: "pill " + kind }, text);
+const empty = (text, ...more) => h("div", { class: "empty" }, h("p", null, text), ...more);
+const note = (text, kind = "") => h("div", { class: "note " + kind }, text);
+const loading = () => h("p", { class: "mute" }, "Loading…");
+
+let toastTimer = 0;
+function toast(text, bad = false) {
+  const t = document.getElementById("toast");
+  t.textContent = text; t.className = bad ? "bad" : ""; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, bad ? 6000 : 2800);
+}
+
+function when(iso) {
+  if (!iso) return "";
+  const d = new Date(iso), s = (Date.now() - d) / 1000;
+  if (s > -60 && s < 60) return "just now";
+  if (s > 0 && s < 3600) return Math.round(s / 60) + " min ago";
+  if (s > 0 && s < 86400) return Math.round(s / 3600) + " h ago";
+  return d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+const money = (paise, cur = "INR") => (cur === "INR" ? "₹" : cur + " ") + ((paise || 0) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+const rupees = n => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+const phone = p => p ? "+" + String(p).replace(/^\+/, "") : "";
+const STATUS_KIND = { APPROVED: "good", done: "good", active: "good", captured: "good", paid: "good", live: "good", ACTIVE: "good", CONNECTED: "good",
+  published: "good", delivered: "good", read: "good", PENDING: "warn", pending: "warn", scheduled: "info", sending: "info", draft: "", paused: "warn",
+  awaiting_payment: "warn", REJECTED: "bad", failed: "bad", cancelled: "bad", expired: "bad", requesting: "warn", intervened: "info", PAUSED: "warn" };
+const status = s => pill(String(s || "").replace(/_/g, " ").toLowerCase(), STATUS_KIND[s] || "");
+
+function chips(options, current, onchange) {
+  const box = h("div", { class: "chips" });
+  for (const [key, label] of options)
+    box.append(h("button", { type: "button", class: key === current ? "cur" : "", onclick: () => onchange(key) }, label));
+  return box;
+}
+
+// a table: cols = [[label, row => text|Node], ...]
+function table(cols, rows, onRow, selected) {
+  if (!rows.length) return empty("Nothing here yet.");
+  return h("table", null,
+    h("thead", null, h("tr", null, cols.map(c => h("th", null, c[0])))),
+    h("tbody", null, rows.map(r => h("tr", { class: (onRow ? "click " : "") + (selected && selected(r) ? "sel" : ""),
+                                             onclick: onRow ? e => { if (!e.target.closest("button,input,a,select")) onRow(r); } : null },
+      cols.map(c => { const v = c[1](r); return h("td", null, v == null ? "" : v); })))));
+}
+
+// ── dialogs ──
+function modal(title, body, buttons) {
+  return new Promise(resolve => {
+    const d = h("dialog", null, h("div", { class: "head" }, title), h("div", { class: "body" }, body), h("div", { class: "foot" }));
+    const close = v => { d.close(); d.remove(); resolve(v); };
+    for (const [label, value, cls] of buttons) d.querySelector(".foot").append(btn(label, async () => {
+      if (typeof value === "function") { const v = await value(d); if (v !== undefined) close(v); } else close(value);
+    }, cls || ""));
+    d.addEventListener("cancel", e => { e.preventDefault(); close(null); });
+    document.body.append(d); d.showModal();
+  });
+}
+const confirmIt = (title, text, yes = "Yes", cls = "primary") => modal(title, h("p", null, text), [["Cancel", false], [yes, true, cls]]);
+function info(title, ...body) { return modal(title, h("div", null, ...body), [["Close", null, "primary"]]); }
+
+// fields: [{key, label, type: text|number|textarea|select|check|date|datetime|tags|file, value, options:[[v,l]], hint, required}]
+function field(f) {
+  let input;
+  if (f.type === "textarea") input = h("textarea", { name: f.key, rows: f.rows || 4, placeholder: f.placeholder || "" }, f.value || "");
+  else if (f.type === "select") {
+    input = h("select", { name: f.key }, (f.options || []).map(([v, l]) => h("option", { value: v }, l)));
+    if (f.value != null) input.value = f.value;
+  } else if (f.type === "check") {
+    input = h("input", { type: "checkbox", name: f.key, checked: !!f.value });
+    return h("label", { class: "check" }, input, f.label, f.hint ? h("small", { class: "mute" }, " — " + f.hint) : null);
+  } else if (f.type === "file") input = h("input", { type: "file", name: f.key, accept: f.accept || "" });
+  else input = h("input", { name: f.key, type: { number: "number", date: "date", datetime: "datetime-local", password: "password", time: "time" }[f.type] || "text",
+                            value: f.value == null ? "" : (f.type === "tags" && Array.isArray(f.value) ? f.value.join(", ") : f.value),
+                            placeholder: f.placeholder || "", min: f.min, max: f.max, step: f.step });
+  return h("label", { class: "f" }, h("span", null, f.label + (f.required ? " *" : "")), input, f.hint ? h("small", null, f.hint) : null);
+}
+function readFields(root, fields) {
+  const out = {};
+  for (const f of fields) {
+    const el = root.querySelector(`[name="${f.key}"]`);
+    if (!el) continue;
+    if (f.type === "check") out[f.key] = el.checked;
+    else if (f.type === "number") out[f.key] = el.value === "" ? null : Number(el.value);
+    else if (f.type === "tags") out[f.key] = el.value.split(/[,\n]/).map(s => s.trim()).filter(Boolean);
+    else if (f.type === "file") out[f.key] = el.files[0] || null;
+    else out[f.key] = el.value.trim();
+  }
+  return out;
+}
+// ask for values; `save(values)` may return an error string to keep the dialog open
+function form(title, fields, okLabel = "Save", save, intro) {
+  const body = h("div", null, intro ? h("p", { class: "mute" }, intro) : null, fields.map(field), h("div", { class: "err" }));
+  return modal(title, body, [["Cancel", null], [okLabel, async d => {
+    const v = readFields(d, fields);
+    const missing = fields.find(f => f.required && (v[f.key] == null || v[f.key] === "" || (Array.isArray(v[f.key]) && !v[f.key].length)));
+    const err = d.querySelector(".err");
+    if (missing) { err.replaceChildren(note(missing.label + " is needed.", "bad")); return undefined; }
+    if (!save) return v;
+    const b = d.querySelector(".foot button:last-child"); b.disabled = true;
+    try { const r = await save(v); if (typeof r === "string") { err.replaceChildren(note(r, "bad")); b.disabled = false; return undefined; } return r ?? v; }
+    catch (e) { err.replaceChildren(note(e.message, "bad")); b.disabled = false; return undefined; }
+  }, "primary"]]);
+}
+
+function download(name, text, type = "text/csv") {
+  const a = h("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  document.body.append(a); a.click(); a.remove();
+}
+const fileText = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsText(f); });
+const fileB64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = no; r.readAsDataURL(f); });
+const openOutside = url => window.open(url, "_blank", "noopener");
+
+// a small bar chart, drawn as SVG
+function bars(days, keys) {
+  const W = 760, H = 180, pad = 22, max = Math.max(1, ...days.flatMap(d => keys.map(([k]) => d[k] || 0)));
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("class", "chart");
+  const step = (W - pad) / Math.max(1, days.length), bw = Math.max(2, step / (keys.length + 1));
+  days.forEach((d, i) => keys.forEach(([k, , colour], j) => {
+    const v = d[k] || 0, bh = (H - pad) * v / max, r = document.createElementNS(svg.namespaceURI, "rect");
+    r.setAttribute("x", pad + i * step + j * bw); r.setAttribute("y", H - pad - bh); r.setAttribute("width", bw - 1); r.setAttribute("height", bh);
+    r.setAttribute("fill", colour); const t = document.createElementNS(svg.namespaceURI, "title"); t.textContent = `${d.day}: ${v} ${k}`; r.append(t); svg.append(r);
+  }));
+  return h("div", null, svg, h("div", { class: "row small mute" }, keys.map(([, label, colour]) => h("span", null, h("span", { style: `color:${colour}` }, "■ "), label))));
+}
+
+// ── plan: a locked feature offers the bigger plan, as the desktop does ──
+async function offerPlan(message) {
+  if (await confirmIt("Not in your plan", message + " See the plans?", "See plans")) go("settings", { section: "plan" });
+}
+
+// ── the tabs, and the way Prism Today drives this page ──
+const PAGES = {};          // key -> {title, feature, render(root, args)}
+const ORDER = ["inbox", "contacts", "templates", "campaigns", "automations", "ads", "shop", "forms", "analytics", "settings"];
+let PLAN = { features: [] }, current = "";
+
+function go(tab, args = {}) {
+  if (!PAGES[tab]) tab = "inbox";
+  current = tab;
+  const hash = "#" + tab + (args.section || args.sub ? "/" + (args.section || args.sub) : "");
+  if (location.hash !== hash) history.replaceState(null, "", hash);
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("cur", b.dataset.tab === tab));
+  const main = document.getElementById("main");
+  clearInterval(window.pollTimer);
+  main.replaceChildren(loading());
+  Promise.resolve(PAGES[tab].render(main, args)).catch(e => main.replaceChildren(note(e.message, "bad")));
+  if (EMBEDDED) parent.postMessage({ wa: "opened", tab }, location.origin);
+}
+
+// Prism Today (the page around this one) can open any tab or run one action:
+//   {wa: "go", tab: "campaigns", args: {...}}   {wa: "call", id, route, data} -> {wa: "result", id, ok, reply|error}
+window.addEventListener("message", async e => {
+  if (e.origin !== location.origin || !e.data || !e.data.wa) return;
+  const m = e.data;
+  if (m.wa === "go") go(m.tab, m.args || {});
+  if (m.wa === "call") {
+    try { e.source.postMessage({ wa: "result", id: m.id, ok: true, reply: await api(m.route, m.data || {}) }, location.origin); }
+    catch (err) { e.source.postMessage({ wa: "result", id: m.id, ok: false, error: err.message }, location.origin); }
+  }
+});
+window.PrismWA = { go, api, PAGES };
+
+async function start() {
+  document.getElementById("mode").replaceWith(MODE === "demo" ? pill("Sample data", "warn") : pill("Live", "good"));
+  try { PLAN = await api("usage/plan"); } catch (e) { /* the tabs still open; a locked action explains itself */ }
+  const has = f => !f || !PLAN.features || !PLAN.features.length || PLAN.features.includes(f);
+  const tabs = document.getElementById("tabs");
+  for (const key of ORDER) {
+    const p = PAGES[key];
+    tabs.append(h("button", { type: "button", "data-tab": key, onclick: () => go(key) }, p.title, has(p.feature) ? null : h("i", null, "🔒")));
+  }
+  document.getElementById("plans").onclick = () => go("settings", { section: "plan" });
+  document.getElementById("newCampaign").onclick = () => newCampaign();
+  const back = document.getElementById("back");
+  if (EMBEDDED) { back.hidden = false; back.onclick = () => parent.postMessage({ wa: "back" }, location.origin); }
+  const [tab, section] = location.hash.slice(1).split("/");
+  go(tab || "inbox", section ? { section, sub: section } : {});
+}

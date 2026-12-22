@@ -64,6 +64,9 @@ CB.ai_client.chat = fake_ai
 licensing.state = lambda: SimpleNamespace(license_id="lic_check", has=lambda f: True)
 CB.get_inbox().discover = lambda a, p, host="": ({"address": a, "password": p, "host": "imap.example", "port": 993}, "")
 CB.mailer.verify = lambda cfg: ""
+from addons.email import domaincheck  # noqa: E402
+domaincheck.check = lambda address: {"ok": True, "items": []}
+import setup_steps as S  # noqa: E402
 CB.get_inbox().fetch_new = lambda cfg, state=None, **k: (INBOX[:], state or CB.get_inbox().State(1, 2), "")
 
 
@@ -154,4 +157,67 @@ for name, lines in PHRASES.items():
         chat.text(line)
         assert went == [name], f"{line!r} went to {went}, not {name}"
 assert "not on the web yet" in chat.text("make me a BOQ")["text"]
+# Prism Today asks once, remembers, and does not swallow a request as an answer
+for name in PHRASES:                                     # the real methods back
+    delattr(chat, name)
+r = show("first question", chat.__class__.hello(chat))
+assert chat.asking == "profile:sells", "the business name is already known from setup: " + chat.asking
+r = chat.text("brackets and fasteners")
+assert chat.detail("sells") == "brackets and fasteners"
+typed = {"phone": "98250 00000", "website": "aarav.example", "signature": "Rahul Shah", "address": "Plot 12, GIDC Makarpura",
+         "buyers": "panel builders", "area": "Gujarat", "contact": "98250 00000", "gstin": "24AAACA1234A1Z5"}
+for _ in range(40):
+    if not chat.asking.startswith("profile:"):
+        break
+    key = chat.asking.split(":")[1]
+    step = S.BY_KEY[key]
+    if key in typed:
+        r = chat.text(typed[key])
+    elif step.kind == "screen":
+        r = chat.do("step_done", {"key": key})
+    elif step.choices:
+        r = press(r, step.choices[0][0])
+    else:
+        r = chat.text("skip")
+assert "Setup is done" in r["text"], r["text"]
+cfg = chat.cfg()
+assert cfg["inquiry"]["terms"]["gst_percent"] == 18 and cfg["inquiry"]["followup_days"] == 2
+assert cfg["inquiry"]["profile"]["prepared_by"] == cfg["inquiry"]["signature"] == "Aarav", "a name given once is used for both"
+assert cfg["inquiry"]["profile"]["state"], "the state comes from the GSTIN"
+assert "aarav.example" in cfg["inquiry"]["knowledge"]["own_domains"], "your own domain is worked out, not asked"
+assert cfg["email"]["send"]["max_per_day"] == 50, "a pace already chosen is not asked again"
+assert chat.next_question() is None, "never asked twice"
+chat.change_detail("delivery")
+chat.text("7 days")
+assert chat.cfg()["inquiry"]["terms"]["delivery"] == "7 days"
+chat.change_detail("area")
+went = []
+chat.check = lambda *a, **k: went.append("check") or {"text": "", "buttons": []}
+chat.text("any enquiries?")
+assert went == ["check"] and chat.detail("area") == "Gujarat", "a question was taken as the answer"
+del chat.check
+assert "Your setup" in chat.text("setup")["text"]
+
+# who you mailed becomes who Email Inquiries listens for
+offer = chat.notes.pop()
+assert "2 companies" in offer["text"], offer["text"]
+chat.do("list_new", {})
+r = chat.text("Vadodara dealers")
+r = press(r, "Yes, put them first")
+cfg = chat.cfg()
+assert {"one.example", "two.example"} <= set(cfg["inquiry"]["knowledge"]["customers"])
+assert chat.priority_of("purchase@one.example") == "Vadodara dealers"
+assert S.member("someone@gmail.com") == "someone@gmail.com", "never all of Gmail"
+# Prism Today opens the WhatsApp dashboard where it is asked to
+from more import wa_place  # noqa: E402
+assert wa_place("open whatsapp campaigns")["tab"] == "campaigns"
+assert wa_place("show my orders")["args"]["sub"] == "orders"
+assert wa_place("open WhatsApp business hours")["args"]["sub"] == "replies"
+assert wa_place("open whatsapp")["tab"] == "inbox"
+assert wa_place("any enquiries?") is None and wa_place("show me the quotation") is None
+chat.change_detail("company")
+r = chat.text("open whatsapp templates")
+assert chat.detail("company") != "open whatsapp templates", "a request was saved as the business name"
+assert r["wa"]["tab"] == "templates" and r["wa"]["now"], r
+
 print("\nALL CHECKS PASSED")

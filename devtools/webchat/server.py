@@ -1,4 +1,4 @@
-"""Prism sales chat in the browser, on this computer only.
+"""Prism Sales in the browser: the chat, and the real desktop screens (screen.py).
 
     python devtools/webchat/server.py
 
@@ -13,13 +13,20 @@ import logging
 import os
 import secrets
 import sys
+import threading
+import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 MAX_BODY = 10 * 1024 * 1024
 ASSETS = {"/logo.svg": ("prism-logo.svg", "image/svg+xml")}
+TYPES = {".pdf": "application/pdf", ".mp4": "video/mp4"}
+DASHBOARDS = {"inquiries": "inbox", "outreach": "email", "leads": "leads", "whatsapp": "marketing"}
+LOCK = threading.Lock()                 # one thing at a time: a request, or the mail check
+NEWS: list = []                         # what the mail check found, waiting for the page
 ASSETS.update({f"/geist-{w}.ttf": (f"fonts/Geist-{w}.ttf", "font/ttf") for w in ("Regular", "Medium", "SemiBold")})
 
 
@@ -28,10 +35,76 @@ def start_home() -> str:
     home = os.environ.get("PRISM_CHAT_HOME") or os.path.join(os.path.expanduser("~"), "PrismChat")
     os.makedirs(home, exist_ok=True)
     os.environ["HOME"] = os.environ["USERPROFILE"] = home
-    if sys.platform != "win32":             # Windows' offscreen mode has no fonts: blank PDFs
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     sys.path.insert(0, ROOT)
+    sys.path.insert(0, HERE)
+    if sys.platform != "win32":             # Windows' offscreen mode has no fonts: blank PDFs
+        import screen
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen:configfile=" + screen.screen_config(home))
     return home
+
+
+def lock_passwords(config, home: str) -> None:
+    """Mailbox passwords are never on disk as typed."""
+    from cryptography.fernet import Fernet
+    secret = os.environ.get("PRISM_CHAT_SECRET", "")
+    if not secret:
+        path = os.path.join(home, "secret.key")
+        if not os.path.exists(path):
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "wb") as f:
+                f.write(Fernet.generate_key())
+        with open(path, "rb") as f:
+            secret = f.read().decode()
+    box = Fernet(secret.encode())
+
+    def walk(value, change):
+        if isinstance(value, dict):
+            return {k: change(v) if k == "password" and isinstance(v, str) and v else walk(v, change)
+                    for k, v in value.items()}
+        return [walk(v, change) for v in value] if isinstance(value, list) else value
+
+    load, save = config.load, config.save
+
+    def save_locked(cfg):
+        disk = load()
+        for key in ("webprofile", "webchat", "weblists"):      # a screen holding an older copy must not drop these
+            if key not in cfg and key in disk:
+                cfg = {**cfg, key: disk[key]}
+        save(walk(cfg, lambda v: v if v.startswith("enc:") else "enc:" + box.encrypt(v.encode()).decode()))
+
+    config.load = lambda: walk(load(), lambda v: box.decrypt(v[4:].encode()).decode() if v.startswith("enc:") else v)
+    config.save = save_locked
+
+
+def watch_mail(chat) -> None:
+    """Check the mailbox on the server, whether or not anyone has the page open."""
+    parent, last = os.getppid(), time.time()
+    while True:
+        time.sleep(5)
+        if os.environ.get("PRISM_CHAT_GATE") and os.getppid() != parent:
+            os._exit(0)                 # the front door is gone: do not run on alone
+        try:
+            with LOCK:
+                wish = chat.cfg().get("webchat") or {}
+                if time.time() - last < max(5, int(wish.get("every") or 20)) * 60:
+                    continue
+                last = time.time()
+                import licensing
+                if not licensing.has("inbox") or chat.missing_setup() or chat.pending or (chat.asking and not chat.asking.startswith("profile:")):
+                    continue
+                found = chat.check(quiet=True)
+            if not found or (wish.get("quiet") is False and found["text"].startswith("No new")):
+                continue
+            if NEWS and found["text"].startswith("No new") and NEWS[-1]["text"].startswith("No new"):
+                NEWS.pop()
+            NEWS.append(found)
+            del NEWS[:-50]
+        except Exception:               # noqa: BLE001 — the next round tries again
+            logging.getLogger("prism.webchat").exception("mail check failed")
+
+
+def plan() -> list:
+    import licensing
+    return [f for f in ("inbox", "email", "marketing", "leads", "reel") if licensing.has(f)]
 
 
 def make_chat(home: str):
@@ -45,15 +118,16 @@ def make_chat(home: str):
     store.secretstore.store_key = lambda key: False
     store.secretstore.fetch_key = lambda: ""
     store.secretstore.forget_key = lambda: None
+    lock_passwords(CB.config, home)
     import ai_server
     ai_server.install()
-    sys.path.insert(0, HERE)
     import chat
     return app, chat.Chat(os.path.join(home, "chat"))
 
 
-def handler(chat, port: int, token: str):
+def handler(chat, port: int, token: str, screen=None):
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    gate = os.environ.get("PRISM_CHAT_GATE", "")    # set by front.py: nobody else may talk to this copy
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 15                                # an idle browser connection must not hold the line
@@ -72,32 +146,125 @@ def handler(chat, port: int, token: str):
         def _json(self, value, code: int = 200):
             self._send(code, json.dumps(value, default=str).encode())
 
+        def allowed(self) -> bool:
+            return self.headers.get("Host") in hosts and (not gate or self.headers.get("X-Gate") == gate)
+
         def do_GET(self):
-            if self.headers.get("Host") not in hosts:
+            if not self.allowed():
                 return self._send(403, b"", "text/plain")
             if self.path == "/":
                 with open(os.path.join(HERE, "page.html"), encoding="utf-8") as f:
                     name = html.escape(chat.cfg()["inquiry"].get("company") or "there")
                     page = f.read().replace("__TOKEN__", token).replace("__NAME__", name)
+                    page = page.replace("__PLAN__", json.dumps(plan())).replace("__HOSTED__", "true" if gate else "false")
                     return self._send(200, page.encode(), "text/html; charset=utf-8")
+            if self.path.split("#")[0] == "/wa":          # the WhatsApp dashboard, on the web
+                import wa_web
+                with open(os.path.join(HERE, "wa.html"), encoding="utf-8") as f:
+                    page = f.read().replace("__TOKEN__", token).replace("__MODE__", wa_web.mode())
+                return self._send(200, page.encode(), "text/html; charset=utf-8")
+            if self.path.startswith("/wa-static/"):
+                name = os.path.basename(self.path)
+                path = os.path.join(HERE, "wa-static", name)
+                if name.endswith(".js") and os.path.isfile(path):
+                    with open(path, "rb") as f:
+                        return self._send(200, f.read(), "text/javascript; charset=utf-8")
             if self.path in ASSETS:                       # the app's own logo and font
                 name, kind = ASSETS[self.path]
                 with open(os.path.join(ROOT, "assets", name), "rb") as f:
                     return self._send(200, f.read(), kind)
+            if self.path.startswith("/screen") and screen:
+                return self.screen_get()
             path = chat.docs.get(self.path[len("/doc/"):]) if self.path.startswith("/doc/") else None
             if path and os.path.exists(path):
                 with open(path, "rb") as f:
-                    return self._send(200, f.read(), "application/pdf")
+                    return self._send(200, f.read(), TYPES.get(os.path.splitext(path)[1], "application/octet-stream"))
             self._send(404, b"", "text/plain")
 
         def do_POST(self):
-            if self.headers.get("Host") not in hosts or self.headers.get("X-Prism") != token:
+            if not self.allowed() or (self.path != "/activate" and self.headers.get("X-Prism") != token):
                 return self._send(403, b"", "text/plain")
             size = int(self.headers.get("Content-Length") or 0)
             if size > MAX_BODY:
                 return self._json({"text": "That file is too big (10 MB at most).", "buttons": []})
             raw = self.rfile.read(size)
+            if self.path.startswith("/screen/") and screen:
+                return self.screen_post(raw)        # never waits behind a long chat answer
+            if self.path.startswith("/wa/"):            # the WhatsApp dashboard: its own calls, not queued behind the chat
+                import wa_web
+                try:
+                    data = json.loads(raw or b"{}")
+                    return self._json(wa_web.call(self.path[len("/wa/"):], data if isinstance(data, dict) else {}))
+                except Exception as e:                  # noqa: BLE001
+                    logging.getLogger("prism.webchat").exception("whatsapp request failed")
+                    return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
+            with LOCK:
+                self.route(raw)
+
+        # ── the real desktop screens ─────────────────────────────────────
+        def screen_get(self):
+            url = urlsplit(self.path)
+            if url.path == "/screen":
+                seen = (parse_qs(url.query).get("seen") or [""])[0]
+                tag, image = screen.run(lambda: screen.frame(seen))
+                if not image:
+                    return self._send(204, b"", "text/plain")
+                self.send_response(200)
+                for name, value in (("Content-Type", "image/jpeg"), ("Content-Length", str(len(image))),
+                                    ("Cache-Control", "no-store"), ("X-Tag", tag)):
+                    self.send_header(name, value)
+                self.end_headers()
+                return self.wfile.write(image)
+            if url.path == "/screen/events":
+                out = []
+                while not screen.events.empty():
+                    e = screen.events.get()
+                    if e["do"] == "download":
+                        e = {"do": "download", "url": chat.share(e["path"]), "name": os.path.basename(e["path"])}
+                    out.append(e)
+                return self._json(out)
+            self._send(404, b"", "text/plain")
+
+        def screen_post(self, raw):
+            import licensing
             try:
+                if self.path == "/screen/open":
+                    body = json.loads(raw)
+                    name = body.get("name", "")
+                    if name not in DASHBOARDS:
+                        return self._send(404, b"", "text/plain")
+                    if not licensing.has(DASHBOARDS[name]):
+                        return self._json({"ok": False})
+                    screen.post(lambda: screen.open(name, int(body.get("w", 1280)), int(body.get("h", 800))))
+                    return self._json({"ok": True})
+                if self.path == "/screen/input":
+                    events = json.loads(raw)[:50]
+                    for e in events:
+                        screen.post(lambda e=e: screen.act(e))
+                    return self._json({})
+                if self.path == "/screen/upload":           # the answer to a file picker
+                    ident = self.headers.get("X-Pick", "")
+                    got = screen.picked_so_far = getattr(screen, "picked_so_far", {})
+                    if raw:
+                        import re
+                        name = re.sub(r"[^\w.\- ]", "_", os.path.basename(unquote(self.headers.get("X-Filename", ""))))[:80]
+                        path = os.path.join(chat.uploads, name or "file")
+                        with open(path, "wb") as f:
+                            f.write(raw)
+                        got.setdefault(ident, []).append(path)
+                    if self.headers.get("X-Done") == "1":
+                        screen.uploaded(ident, got.pop(ident, []))
+                    return self._json({})
+                self._send(404, b"", "text/plain")
+            except Exception as e:                  # noqa: BLE001
+                logging.getLogger("prism.webchat").exception("screen request failed")
+                self._json({"error": str(e)}, 500)
+
+        def route(self, raw):
+            try:
+                if self.path == "/activate" and gate:       # the front door asks: is this key good?
+                    reply = chat.submit("key", {"key": json.loads(raw).get("key", "")})
+                    return self._json({"ok": reply["text"].startswith("Prism key accepted"), "text": reply["text"]})
                 if self.path == "/upload":
                     from urllib.parse import unquote
                     return self._json(chat.upload(self.headers.get("X-Kind", ""),
@@ -110,8 +277,14 @@ def handler(chat, port: int, token: str):
                 if self.path == "/form":
                     return self._json(chat.submit(body.get("name", ""), body.get("values") or {}))
                 if self.path == "/tick":
-                    ready = chat.has_ai() and not chat.missing_setup()
-                    return self._json(chat.check(quiet=True) if ready and not chat.pending and not chat.asking else None)
+                    cfg = chat.cfg()
+                    wish = {"every": max(5, min(120, int(body.get("every") or 20))), "quiet": bool(body.get("quiet", True))}
+                    if cfg.get("webchat") != wish:
+                        cfg["webchat"] = wish
+                        chat.save(cfg)
+                    found, NEWS[:] = NEWS[:] + chat.notes, []
+                    chat.notes.clear()
+                    return self._json(found)
                 self._send(404, b"", "text/plain")
             except Exception as e:                  # noqa: BLE001 — say it in the chat, keep running
                 logging.getLogger("prism.webchat").exception("request failed")
@@ -122,15 +295,29 @@ def handler(chat, port: int, token: str):
 
 def main() -> int:
     home = start_home()
-    _app, chat = make_chat(home)
+    app, chat = make_chat(home)
+    import core_bridge as CB
+    import screen as screen_mod
+    screen = None
+    if sys.platform != "win32":
+        downloads = os.path.join(home, "Downloads")
+        os.makedirs(downloads, exist_ok=True)
+        screen = screen_mod.Screen(app, CB.config.load, chat.uploads, downloads)
+        screen_mod.style(app, CB.config.load())
+        save = chat.save
+        chat.save = lambda cfg: (save(cfg), screen._call.emit(screen.refresh_cfg))
     port = int(os.environ.get("PRISM_CHAT_PORT", "8765"))
-    server = HTTPServer(("127.0.0.1", port), handler(chat, port, secrets.token_urlsafe(24)))
+    server = ThreadingHTTPServer(("127.0.0.1", port), BaseHTTPRequestHandler)
+    server.daemon_threads = True
+    port = server.server_port                               # port 0 means "any free one"
+    server.RequestHandlerClass = handler(chat, port, secrets.token_urlsafe(24), screen)
+    threading.Thread(target=watch_mail, args=(chat,), daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
     print(f"Prism chat is at {url}   (data in {home})", flush=True)
     if "--no-browser" not in sys.argv:
         webbrowser.open(url)
-    server.serve_forever()
-    return 0
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return app.exec()                                       # the screens need Qt's own loop on this thread
 
 
 if __name__ == "__main__":

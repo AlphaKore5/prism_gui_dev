@@ -1,0 +1,240 @@
+"""The front door: enter a Prism key, get your own copy of Prism in the browser.
+
+    python devtools/webchat/front.py
+
+Each key has its own folder and its own running copy (server.py), so one
+customer can never see another's mail. Copies keep checking mail after the
+page is closed. This computer only (127.0.0.1) until it has HTTPS.
+
+shortcut: the key alone is the login, sessions are forgotten on restart and
+there is one render queue; add a second factor before putting this online.
+"""
+from __future__ import annotations
+
+import atexit
+import base64
+import hashlib
+import http.client
+import importlib.util
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+MAX_BODY = 10 * 1024 * 1024
+
+# the key's own rules, loaded on their own: importing the licensing package would read real settings
+_spec = importlib.util.spec_from_file_location("keyformat", os.path.join(ROOT, "licensing", "keyformat.py"))
+keyformat = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(keyformat)
+
+LOGIN = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prism</title><style>body{margin:0;height:100vh;display:grid;place-items:center;background:#EEEDEA;font:15px system-ui,sans-serif}
+form{background:#fff;border:1px solid #E6E5E1;border-radius:18px;padding:28px;width:340px;max-width:90vw}
+input,button{box-sizing:border-box;width:100%;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid #D8D7D2;margin-top:10px}
+button{background:#111110;color:#fff;cursor:pointer}p{color:#6B6A65;min-height:20px}</style>
+<form><h2>Prism</h2><label for="k">Enter your Prism key</label><input id="k" type="password" autocomplete="off" required>
+<button>Open Prism</button><p id="m" role="status"></p></form><script>
+document.querySelector("form").onsubmit = async e => {
+  e.preventDefault();
+  const m = document.querySelector("#m"); m.textContent = "Checking your key…";
+  const r = await fetch("/login", { method: "POST", headers: { "X-Login": "1" }, body: JSON.stringify({ key: document.querySelector("#k").value }) });
+  const out = await r.json();
+  if (out.ok) location.reload(); else m.textContent = out.text;
+};</script></html>"""
+
+
+class Front:
+    def __init__(self, base: str, worker: list | None = None):
+        self.base = base
+        self.spaces = os.path.join(base, "spaces")
+        os.makedirs(self.spaces, exist_ok=True)
+        self.worker = worker or [sys.executable, os.path.join(HERE, "server.py")]
+        self.gate = secrets.token_urlsafe(24)
+        self.secret = os.environ.get("PRISM_CHAT_SECRET") or self._secret()
+        self.copies: dict = {}          # space id -> (process, port)
+        self.sessions: dict = {}        # cookie -> space id
+        self.wrong: list = []           # times of refused keys
+        self.lock = threading.Lock()
+        atexit.register(self.close)
+
+    def _secret(self) -> str:
+        """Locks the mailbox passwords. On a real server set PRISM_CHAT_SECRET, so it is not beside the data."""
+        path = os.path.join(self.base, "secret.key")
+        if not os.path.exists(path):
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "wb") as f:
+                f.write(base64.urlsafe_b64encode(os.urandom(32)))
+        with open(path, "rb") as f:
+            return f.read().decode()
+
+    def start(self, space: str) -> int:
+        running = self.copies.get(space)
+        if running and running[0].poll() is None:
+            return running[1]
+        home = os.path.join(self.spaces, space)
+        os.makedirs(home, exist_ok=True)
+        env = dict(os.environ, PRISM_CHAT_HOME=home, PRISM_CHAT_PORT="0", PRISM_CHAT_GATE=self.gate,
+                   PRISM_CHAT_SECRET=self.secret, PRISM_CHAT_SHARED=self.base, PYTHONUNBUFFERED="1")
+        with open(os.path.join(home, "worker.log"), "a") as log:
+            proc = subprocess.Popen(self.worker + ["--no-browser"], env=env, stdout=subprocess.PIPE, stderr=log, text=True)
+        port = 0
+        for line in proc.stdout:
+            if "Prism chat is at" in line:
+                port = int(line.split("127.0.0.1:")[1].split("/")[0])
+                break
+        if not port:
+            raise RuntimeError(f"Prism could not start. See {home}/worker.log")
+        threading.Thread(target=proc.stdout.read, daemon=True).start()      # or a chatty copy fills the pipe and stops
+        self.copies[space] = (proc, port)
+        return port
+
+    def stop(self, space: str) -> None:
+        running = self.copies.pop(space, None)
+        if running:
+            running[0].terminate()
+            running[0].wait(timeout=10)
+
+    def close(self) -> None:
+        for space in list(self.copies):
+            self.stop(space)
+
+    def resume(self) -> None:
+        """After a restart, every customer's mail checking carries on without them logging in."""
+        for space in os.listdir(self.spaces):
+            if os.path.exists(os.path.join(self.spaces, space, "active")):
+                try:
+                    self.start(space)
+                except Exception as e:                          # noqa: BLE001
+                    print(e, flush=True)
+
+    def ask(self, port: int, method: str, path: str, body: bytes = b"", headers: dict | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=300)
+        try:
+            conn.request(method, path, body=body, headers={**(headers or {}), "X-Gate": self.gate})
+            res = conn.getresponse()
+            return res.status, res.getheader("Content-Type", "text/plain"), res.read(), res.getheader("X-Tag", "")
+        finally:
+            conn.close()
+
+    def login(self, typed: str) -> tuple[str, str]:
+        """(cookie, "") when the key is good, ("", why) when it is not."""
+        key = keyformat.normalise(typed)
+        if not keyformat.is_well_formed(key):
+            return "", "That does not look like a Prism key. Please check it."
+        with self.lock:
+            self.wrong = [t for t in self.wrong if time.time() - t < 600]
+            if len(self.wrong) >= 10:
+                return "", "Too many wrong keys. Try again in ten minutes."
+            space = hashlib.sha256(key.encode()).hexdigest()[:24]
+            home = os.path.join(self.spaces, space)
+            new = not os.path.exists(os.path.join(home, "active"))
+            port = self.start(space)
+            _status, _kind, raw, _tag = self.ask(port, "POST", "/activate", json.dumps({"key": key}).encode())
+            answer = json.loads(raw)
+            if not answer.get("ok"):
+                self.wrong.append(time.time())
+                if new:                                         # nothing of anyone's was ever in it
+                    self.stop(space)
+                    shutil.rmtree(home, ignore_errors=True)
+                return "", answer.get("text", "That key did not work.")
+            open(os.path.join(home, "active"), "w").close()
+            cookie = secrets.token_urlsafe(32)
+            self.sessions[cookie] = space
+            return cookie, ""
+
+
+def handler(front: Front, port: int):
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 15
+
+        def log_message(self, *a):                  # nothing typed is ever logged
+            pass
+
+        def _send(self, code: int, body: bytes, kind: str = "application/json", cookie: str | None = None, tag: str = ""):
+            self.send_response(code)
+            if tag:
+                self.send_header("X-Tag", tag)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if cookie is not None:
+                age = "" if cookie else "; Max-Age=0"
+                self.send_header("Set-Cookie", f"prism={cookie}; HttpOnly; SameSite=Strict; Path=/{age}")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _cookie(self) -> str:
+            found = SimpleCookie(self.headers.get("Cookie", "")).get("prism")
+            return found.value if found else ""
+
+        def _forward(self, method: str, body: bytes = b""):
+            space = front.sessions.get(self._cookie())
+            if not space:
+                return self._send(403, b"", "text/plain")
+            with front.lock:
+                copy = front.start(space)
+            keep = {k: v for k, v in self.headers.items() if k.lower() in ("x-prism", "x-kind", "x-filename", "content-type", "x-pick", "x-done")}
+            keep["Host"] = f"127.0.0.1:{copy}"
+            status, kind, answer, tag = front.ask(copy, method, self.path, body, keep)
+            self._send(status, answer, kind, tag=tag)
+
+        def do_GET(self):
+            if self.headers.get("Host") not in hosts:
+                return self._send(403, b"", "text/plain")
+            if self.path == "/" and self._cookie() not in front.sessions:
+                return self._send(200, LOGIN.encode(), "text/html; charset=utf-8")
+            self._forward("GET")
+
+        def do_POST(self):
+            if self.headers.get("Host") not in hosts or self.path == "/activate":
+                return self._send(403, b"", "text/plain")
+            size = int(self.headers.get("Content-Length") or 0)
+            if size > MAX_BODY:
+                return self._send(200, json.dumps({"text": "That file is too big (10 MB at most).", "buttons": []}).encode())
+            body = self.rfile.read(size)
+            if self.path not in ("/login", "/logout"):
+                return self._forward("POST", body)
+            if self.headers.get("X-Login") != "1":          # another website cannot add this header
+                return self._send(403, b"", "text/plain")
+            if self.path == "/logout":
+                front.sessions.pop(self._cookie(), None)
+                return self._send(200, b"{}", cookie="")
+            try:
+                cookie, why = front.login(str(json.loads(body or b"{}").get("key", ""))[:100])
+            except Exception as e:                          # noqa: BLE001
+                cookie, why = "", str(e)
+            self._send(200, json.dumps({"ok": bool(cookie), "text": why}).encode(), cookie=cookie or None)
+
+    return Handler
+
+
+def main() -> int:
+    base = os.environ.get("PRISM_CHAT_HOME") or os.path.join(os.path.expanduser("~"), "PrismChat")
+    front = Front(base)
+    port = int(os.environ.get("PRISM_CHAT_PORT", "8765"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), handler(front, port))
+    front.resume()
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Prism is at {url}   (data in {base})", flush=True)
+    if "--no-browser" not in sys.argv:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    finally:
+        front.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

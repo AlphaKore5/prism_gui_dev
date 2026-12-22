@@ -61,6 +61,12 @@
   .bubble form label, .card form label { display:block; margin-top:10px; font-size:12px; color:var(--mute); }
   form input { font:inherit; width:340px; max-width:100%; padding:8px 11px; border:1px solid var(--edge); border-radius:8px; }
 
+  #live { flex:1; min-height:0; display:flex; flex-direction:column; padding:14px 14px 10px 14px; }
+  #live .bar { display:flex; gap:10px; align-items:center; margin-bottom:8px; color:var(--mute); font-size:13px; }
+  #wa { flex:1; min-height:0; display:flex; }
+  #wa iframe { flex:1; border:0; width:100%; height:100%; }
+  #liveBox { flex:1; min-height:0; overflow:auto; background:#fff; border:1px solid var(--line); border-radius:14px; }
+  #screen { display:block; outline:none; cursor:default; user-select:none; -webkit-user-drag:none; }
   #panel h2 { font-size:26px; font-weight:400; margin:6px 0 14px; }
   #panel .col { max-width:1000px; }
 
@@ -88,18 +94,25 @@
   <button data-soon="History" class="soon"><span>◷</span>History<i>🔒</i></button>
   <button data-soon="Artifacts" class="soon"><span>▢</span>Artifacts<i>🔒</i></button>
   <div class="head">ADD-ONS</div>
-  <button data-page="inquiries"><span>✉</span>Email Inquiries</button>
+  <button data-page="inquiries" data-need="inbox"><span>✉</span>Email Inquiries</button>
   <button data-soon="BOQ" class="soon"><span>▤</span>BOQ<i>🔒</i></button>
   <button data-soon="Gerber" class="soon"><span>✳</span>Gerber<i>🔒</i></button>
   <button data-soon="STEP" class="soon"><span>⬡</span>STEP<i>🔒</i></button>
-  <button data-page="outreach"><span>➤</span>Email Outreach</button>
-  <button data-page="leads"><span>☺</span>Leads &amp; Outreach</button>
-  <button data-page="whatsapp"><span>✆</span>WhatsApp</button>
+  <button data-page="outreach" data-need="email"><span>➤</span>Email Outreach</button>
+  <button data-page="leads" data-need="leads"><span>☺</span>Leads &amp; Outreach</button>
+  <button data-page="whatsapp" data-need="marketing"><span>✆</span>WhatsApp</button>
+  <button data-page="studio" data-need="reel"><span>▶</span>Reels &amp; Posts</button>
   <hr>
   <button data-page="settings"><span>⚙</span>Settings</button>
+  <button id="logout" hidden><span>⏻</span>Log out</button>
   <div class="foot"><b>This computer</b><small>Web preview</small></div>
 </nav>
 <main>
+  <section id="live" hidden>
+    <div class="bar"><button type="button" id="toChat">← Ask Prism instead</button><span id="liveNote">This is your real Prism screen. Click and type as in the app.</span></div>
+    <div id="liveBox"><img id="screen" tabindex="0" alt="Prism screen" draggable="false"></div>
+  </section>
+  <section id="wa" hidden><iframe id="waFrame" title="WhatsApp"></iframe></section>
   <div id="scroll">
     <section id="home">
       <div id="hello"><p class="hi" id="greet">Hello,</p><h1>__NAME__,</h1><p class="sub">Let's turn ideas <em>into outcomes.</em></p></div>
@@ -114,14 +127,14 @@
     <form id="bar">
       <input id="box" autocomplete="off" placeholder="What can I take care of today?" aria-label="Message">
       <div class="tools">
-        <button type="button" data-pick="csv">📎 Attach list</button>
-        <button type="button" data-pick="rates">Price list</button>
+        <button type="button" data-pick="csv" data-plan="email">📎 Attach list</button>
+        <button type="button" data-pick="rates" data-plan="inbox">Price list</button>
         <button class="dot" aria-label="Send">➜</button>
       </div>
     </form>
     <div id="try"><small>TRY:</small>
-      <button type="button">Any enquiries?</button><button type="button">Who is it from?</button>
-      <button type="button">Mail my customers about our new catalogue</button>
+      <button type="button" data-plan="inbox">Any enquiries?</button><button type="button" data-plan="inbox">Who is it from?</button>
+      <button type="button" data-plan="email">Mail my customers about our new catalogue</button>
     </div>
   </div></div>
 </main>
@@ -130,6 +143,7 @@
 <input id="file" type="file" hidden>
 <script>
 const TOKEN = "__TOKEN__";
+const PLAN = __PLAN__;
 const $ = s => document.querySelector(s);
 const log = $("#log");
 let busy = false, timer = 0;
@@ -137,9 +151,27 @@ let busy = false, timer = 0;
 // everything from mails and the AI goes in with textContent, never as HTML
 function el(tag, text, cls) { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; }
 
-const TITLES = { inquiries: "Email Inquiries", outreach: "Email Outreach", leads: "Leads & Outreach", whatsapp: "WhatsApp", settings: "Settings" };
+const TITLES = { inquiries: "Email Inquiries", outreach: "Email Outreach", leads: "Leads & Outreach", whatsapp: "WhatsApp", settings: "Settings", studio: "Reels & Posts" };
+
+const LIVE = { inquiries: 1, outreach: 1, leads: 1 };
+
+// WhatsApp is a real web dashboard (wa.html), opened here; Prism Today can point it at any tab: {tab, args}
+function openWA(where = {}) {
+  show("whatsapp");
+  const f = $("#waFrame"), tab = where.tab || "inbox", args = where.args || {};
+  if (!f.src) f.src = "/wa#" + tab + (args.sub || args.section ? "/" + (args.sub || args.section) : "");
+  else f.contentWindow.postMessage({ wa: "go", tab, args }, location.origin);
+}
+window.addEventListener("message", e => {
+  if (e.origin === location.origin && e.data && e.data.wa === "back") open("home");
+});
+let livePage = "", liveTag = "", liveTimer = 0;
 
 function show(page) {
+  const live = !!LIVE[page];
+  $("#live").hidden = !live; $("#scroll").hidden = live || page === "whatsapp";
+  $("#wa").hidden = page !== "whatsapp";
+  if (!live) { livePage = ""; clearInterval(liveTimer); }
   $("#home").hidden = page !== "home"; $("#panel").hidden = page === "home";
   $("#composer").hidden = page !== "home";
   $("#timer").hidden = page !== "inquiries";
@@ -149,6 +181,8 @@ function show(page) {
 async function open(page) {
   show(page);
   if (page === "home") return;
+  if (LIVE[page]) return openLive(page);
+  if (page === "whatsapp") return openWA();
   $("#title").textContent = TITLES[page]; $("#page").replaceChildren(el("p", "Loading…"));
   try { const reply = await send("/do", JSON.stringify({ do: "view", args: { name: page } })); $("#page").replaceChildren(card(reply, "card")); }
   catch (e) { $("#page").replaceChildren(el("p", "I could not do that: " + e.message)); }
@@ -158,12 +192,14 @@ function add(who, reply) {
   if (who === "me") { show("home"); $("#hello").hidden = true; }
   const msg = el("div", null, "msg " + who);
   msg.append(card(reply, "bubble")); log.append(msg);
+  if (reply.wa && reply.wa.now) return openWA(reply.wa);
   msg.scrollIntoView({ block: reply.doc || reply.table ? "start" : "end" });
 }
 
 function card(reply, cls) {
   const bubble = el("div", null, cls);
   bubble.append(el("div", reply.text, "text"));
+  if (reply.file) { const v = el("video"); fetch(reply.file).then(r => r.blob()).then(b => v.src = URL.createObjectURL(b)); v.controls = true; v.style.cssText = "display:block;max-height:420px;margin-top:10px"; const a = el("a", "Download the reel"); a.href = reply.file; a.download = "reel.mp4"; bubble.append(v, a); }
   if (reply.doc) { const f = el("iframe"); f.src = reply.doc; f.title = "Quotation"; const a = el("a", "Open the PDF"); a.href = reply.doc; a.target = "_blank"; bubble.append(f, a); }
   for (const t of [reply.table, reply.table2]) if (t && t.rows.length) {
     const table = el("table"), head = el("tr");
@@ -189,6 +225,7 @@ function card(reply, cls) {
     };
     bubble.append(form);
   }
+  if (reply.wa) reply.buttons = [...(reply.buttons || []), { label: "Open in WhatsApp", do: "view", args: { name: "whatsapp", ...reply.wa } }];
   if (reply.buttons && reply.buttons.length) {
     const row = el("div", null, "row");
     for (const b of reply.buttons) {
@@ -196,6 +233,7 @@ function card(reply, cls) {
       button.type = "button";
       button.onclick = () => {
         if (b.do === "upload") return pick(b.args.kind);
+        if (b.do === "view" && b.args.name === "whatsapp") return openWA(b.args);
         if (b.do === "view") return open(b.args.name);
         if (b.do === "form" && cls === "card") return send("/do", JSON.stringify({ do: "form", args: b.args })).then(r => bubble.append(card(r, "card")));
         add("me", { text: b.label });
@@ -217,14 +255,14 @@ async function send(path, body, headers = {}) {
 async function call(path, data, headers, raw) {
   if (busy) return add("bot", { text: "One moment, I am still working on the last one." });
   busy = true; $("#wait").textContent = "Prism is working…";
-  try { const reply = await send(path, raw || JSON.stringify(data), headers); if (reply) add("bot", reply); }
+  try { const reply = await send(path, raw || JSON.stringify(data), headers); if (reply) add("bot", reply); if (path === "/form" && data.name === "key") location.reload(); }
   catch (e) { add("bot", { text: "I could not do that: " + e.message }); }
   finally { busy = false; $("#wait").textContent = ""; }
 }
 
 function pick(kind) {
   const input = $("#file");
-  input.value = ""; input.accept = kind === "attach" ? "" : kind === "rates" ? ".csv,.xlsx" : ".csv";
+  input.value = ""; input.accept = { attach: "", rates: ".csv,.xlsx", csv: ".csv", customers: ".csv", logo: ".png,.jpg,.jpeg", policy: ".pdf,.docx,.txt,.csv,.xlsx" }[kind] ?? ".csv";
   input.onchange = () => {
     const file = input.files[0];
     if (!file) return;
@@ -252,21 +290,103 @@ $("#new").onclick = () => { show("home"); log.replaceChildren(); $("#hello").hid
 const hour = new Date().getHours();
 $("#greet").textContent = hour < 12 ? "Good morning," : hour < 17 ? "Good afternoon," : "Good evening,";
 
-function schedule() {
-  clearInterval(timer);
-  const minutes = Math.max(5, Number($("#every").value) || 20);
-  timer = setInterval(async () => {
-    if (busy) return;
-    busy = true;
-    try {
-      const reply = await send("/tick", "{}");
-      if (reply && ($("#quiet").checked || !reply.text.startsWith("No new"))) add("bot", reply);
-    } catch (e) { /* the next round tries again */ }
-    finally { busy = false; }
-  }, minutes * 60000);
+// ── the real desktop screen ─────────────────────────────────────────────
+async function openLive(page) {
+  const box = $("#liveBox");
+  $("#liveNote").textContent = "Opening your " + TITLES[page] + " screen…";
+  const r = await send("/screen/open", JSON.stringify({ name: page, w: box.clientWidth - 2, h: box.clientHeight - 2 }));
+  if (!r.ok) { $("#liveNote").textContent = TITLES[page] + " is not in your plan."; return; }
+  $("#liveNote").textContent = "This is your real Prism screen. Click and type as in the app.";
+  livePage = page; liveTag = ""; clearInterval(liveTimer);
+  liveTimer = setInterval(pull, 300); pull(); $("#screen").focus();
 }
-$("#every").onchange = schedule;
-schedule();
+let pulling = false;
+async function pull() {
+  if (!livePage || pulling || document.hidden) return;
+  pulling = true;
+  try {
+    const res = await fetch("/screen?seen=" + liveTag, { headers: { "X-Prism": TOKEN } });
+    if (res.status === 200) {
+      liveTag = res.headers.get("X-Tag") || "";
+      const old = $("#screen").src; $("#screen").src = URL.createObjectURL(await res.blob());
+      if (old) URL.revokeObjectURL(old);
+    }
+    const events = await (await fetch("/screen/events", { headers: { "X-Prism": TOKEN } })).json();
+    events.forEach(happen);
+  } catch (e) { /* next time */ } finally { pulling = false; }
+}
+let queued = [], sending = false;
+function input(e) {
+  queued.push(e);
+  if (sending) return;
+  sending = true;
+  setTimeout(async () => {
+    const batch = queued; queued = [];
+    try { await send("/screen/input", JSON.stringify(batch)); } catch (err) {}
+    sending = false; if (queued.length) input(queued.pop()); setTimeout(pull, 60);
+  }, 16);
+}
+const img = $("#screen");
+const at = (e, t) => ({ t, x: e.offsetX, y: e.offsetY, b: e.button, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey });
+img.onmousedown = e => { e.preventDefault(); img.focus(); input(at(e, "down")); };
+img.onmouseup = e => { e.preventDefault(); input(at(e, "up")); };
+img.ondblclick = e => { e.preventDefault(); input(at(e, "dbl")); };
+img.oncontextmenu = e => e.preventDefault();
+let lastMove = 0;
+img.onmousemove = e => { const now = Date.now(); if (now - lastMove > (e.buttons ? 30 : 120)) { lastMove = now; input(at(e, "move")); } };
+img.addEventListener("wheel", e => { e.preventDefault(); input({ ...at(e, "wheel"), dy: e.deltaY }); }, { passive: false });
+img.onkeydown = e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v") return;      // the paste event brings the text
+  e.preventDefault();
+  if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) input({ t: "text", text: e.key });
+  else input({ t: "key", key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey });
+};
+img.addEventListener("paste", e => { e.preventDefault(); input({ t: "text", text: e.clipboardData.getData("text") }); });
+document.addEventListener("paste", e => { if (livePage && document.activeElement === img) { e.preventDefault(); input({ t: "text", text: e.clipboardData.getData("text") }); } });
+
+function happen(e) {
+  if (e.do === "open") window.open(e.url, "_blank", "noopener");
+  if (e.do === "say") $("#liveNote").textContent = e.text;
+  if (e.do === "download") { const a = el("a"); a.href = e.url; a.download = e.name; document.body.append(a); a.click(); a.remove();
+    $("#liveNote").textContent = "Downloaded " + e.name + "."; }
+  if (e.do === "pick") {
+    const f = $("#file"); f.value = ""; f.accept = e.accept || ""; f.multiple = !!e.many;
+    $("#liveNote").textContent = "Choose the file on your computer.";
+    const finish = async files => {
+      for (let i = 0; i < files.length; i++)
+        await send("/screen/upload", files[i], { "X-Pick": e.id, "X-Filename": encodeURIComponent(files[i].name), "X-Done": i === files.length - 1 ? "1" : "0" });
+      if (!files.length) await send("/screen/upload", "", { "X-Pick": e.id, "X-Done": "1" });
+      f.multiple = false; $("#liveNote").textContent = files.length ? "Sent " + files.length + " file(s) to Prism." : "Nothing chosen.";
+    };
+    f.onchange = () => finish(Array.from(f.files));
+    f.oncancel = () => finish([]);
+    f.click();
+  }
+}
+$("#toChat").onclick = () => open("home");
+
+// the server checks the mail; the page only collects what it found
+async function collect() {
+  if (busy) return;
+  busy = true;
+  try {
+    const found = await send("/tick", JSON.stringify({ every: Number($("#every").value) || 20, quiet: $("#quiet").checked }));
+    for (const reply of found || []) add("bot", reply);
+  } catch (e) { /* the next round tries again */ }
+  finally { busy = false; }
+}
+$("#every").onchange = $("#quiet").onchange = collect;
+setInterval(collect, 30000);
+document.querySelectorAll("nav button[data-need]").forEach(b => {
+  if (PLAN.includes(b.dataset.need)) return;
+  b.classList.add("soon"); b.append(el("i", "🔒"));
+});
+document.querySelectorAll("[data-plan]").forEach(b => b.hidden = !PLAN.includes(b.dataset.plan));
+$("#try").hidden = !document.querySelector("#try button:not([hidden])");
+if (__HOSTED__) {
+  $("#logout").hidden = false;
+  $("#logout").onclick = async () => { await fetch("/logout", { method: "POST", headers: { "X-Login": "1" } }); location.reload(); };
+}
 call("/do", { do: "hello", args: {} });
 </script>
 </body>
