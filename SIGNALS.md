@@ -28,12 +28,13 @@ Copy `licensing/meter.py`'s discipline exactly, because it is already correct:
 | Already instrumented | Emits | Where |
 |---|---|---|
 | Agents pipeline, per stage | `meter.record("stage", tool, stage, ok)` | `main_window.py` `_on_stage_event` (≈1159, 1201, 1211) |
+| Add-on opened | `meter.record("addon", stage=feature)` then `report_usage` | `main_window.py` `_authorized_then` |
 | Groq tokens | `meter.record("groq", …)` | `licensing/meter.py` `install_groq_meter` |
 | Flush | `report_usage(run_id)` | `_on_run_done` (≈1322), `_on_run_failed` (≈1352), `closeEvent` (≈1410) |
 
 | **Not instrumented — the blind spot** | |
 |---|---|
-| BOQ / Email / Reel / Inquiry dialogs | open via `_authorized_then` then `.exec()` — **emit nothing** |
+| BOQ / Email / Reel / Inquiry dialogs | the opening is counted (above); what happens inside them **emits nothing** |
 | Run-level start/outcome + input shape | only per-stage exists today |
 | Output kept vs discarded | nowhere |
 | Retention / session frame | nowhere |
