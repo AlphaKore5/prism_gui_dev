@@ -1714,6 +1714,12 @@ class MainWindow(QMainWindow):
                 else:
                     QMessageBox.warning(self, "Licence", auth.message)
                 return
+            if action == "addon":
+                # Counted here because nothing else counts it: a valid lease
+                # opens an add-on with no round trip, so the server never hears
+                # of it. Which add-on and when; nothing done inside it.
+                licensing.meter.record("addon", stage=feature)
+                licensing.report_usage(self._run_id)
             then()
 
         worker = AuthorizeWorker(feature, action)
