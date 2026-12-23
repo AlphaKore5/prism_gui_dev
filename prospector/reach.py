@@ -390,8 +390,11 @@ def _suppress(emails, sender: str | None = None) -> None:
     """Record addresses. With a `sender`: "this address has now written to
     them" (scoped). Without: a machine-wide, every-sender suppression."""
     if sender is None:
-        path = _suppression_path()
-        _append(path, emails, _read_list(path))
+        # Machine-wide: a hard bounce. Through the shared list so the reason is kept
+        # and Email honours it too (suppression.py); the path stays this module's own,
+        # which is what the tests patch.
+        import suppression
+        suppression.add(emails, "bounced for good", "Leads send", path=_suppression_path())
     else:
         path = _contacted_path(sender)
         _append(path, emails, _read_list(path) | _read_list(_suppression_path()))
@@ -405,6 +408,18 @@ def _with_optout(body: str) -> str:
         return body
     return (body or "") + ("\n\n—\nNot the right person, or prefer not to hear "
                            "from us? Reply STOP and we'll remove you.")
+
+
+def _credit_back(draft, email: str) -> int:
+    """An address Prism paid for bounced for good: ask for that one person's share of the charge back.
+    Only an address a lookup delivered carries the charge that paid for it (lead.extra["charge_ref"]), so a
+    pasted or imported address is never reported. 0 when there is nothing to take back."""
+    lead = getattr(getattr(draft, "dossier", None), "lead", None)
+    ref = str((getattr(lead, "extra", None) or {}).get("charge_ref") or "")
+    if not ref:
+        return 0
+    from prospector import gateway
+    return gateway.report_bad_data(ref, email, "email")
 
 
 def _is_bounce(err: str) -> bool:
@@ -447,8 +462,9 @@ def send(drafts: list[Draft], cfg: dict, on_progress=None, should_stop=None):
         today = send_ledger.sent_today(cfg, sender)
     except Exception:                                       # noqa: BLE001
         today = 0
+    import suppression
     waiting = [d for d in drafts
-               if (d.recipient["email"] or "").strip().lower() not in suppressed
+               if not suppression.matches(d.recipient["email"] or "", suppressed)
                and (d.recipient["email"] or "").strip()]
     allowed, reasons = email_config.plan_send(policy, len(waiting), today)
     tried = 0
@@ -460,7 +476,7 @@ def send(drafts: list[Draft], cfg: dict, on_progress=None, should_stop=None):
         if not email:
             d.status = "skipped"
             continue
-        if email in suppressed:
+        if suppression.matches(email, suppressed):          # an address, or its whole company
             d.status = "skipped"
             d.note = "on the suppression list (already contacted from this address, or opted out / bounced)"
             if on_progress:
@@ -504,6 +520,9 @@ def send(drafts: list[Draft], cfg: dict, on_progress=None, should_stop=None):
             if _is_bounce(d.error):
                 _suppress([email])                 # a hard bounce → never retry, for any sender
                 suppressed.add(email)              # …not even a repeat in this batch
+                given = _credit_back(d, email)
+                if given:
+                    d.note = "bounced for good — %d credit%s given back" % (given, "" if given == 1 else "s")
         if on_progress:
             on_progress(i, total, d)
     return sent, failed

@@ -351,6 +351,7 @@ class _Line(QLabel):
             self._on_change()
 
 
+
 class _SearchSettings(PrismDialog):
     """Apollo's "Search settings", Prism's way: what every search on the
     People page runs with — which database, how far a search goes, how many
@@ -1311,6 +1312,7 @@ class LeadsWorkbench(QWidget):
         self._cockpit.stageRequested.connect(self._set_stage_selected)
         self._cockpit.removeRequested.connect(self._remove_selected)
         self._cockpit.removedRequested.connect(self._open_removed)
+        self._cockpit.dncRequested.connect(self._open_dnc)
         self._cockpit.importRequested.connect(self._import)
         self._cockpit.tabChanged.connect(self._on_tab)
         self._cockpit.pageRequested.connect(self._on_page)
@@ -1657,6 +1659,8 @@ class LeadsWorkbench(QWidget):
         for contact in self._contacts:
             if not wanted.isdisjoint(keys_of(contact.lead)):
                 contact.stage = stage
+        if stage == "Do Not Contact":
+            self._opt_out(leads, "marked Do Not Contact")
         self._rebuild_pool_keep_page()
         self._status.setText(
             i18n.t("Moved {n} to {stage}.").format(n=moved, stage=stage) if moved
@@ -1685,6 +1689,7 @@ class LeadsWorkbench(QWidget):
         self._removed = list(records or ())
         self._removed_keys = RM.keys(self._removed)
         self._cockpit.leads.set_removed_count(len(self._removed))
+        self._sync_dnc_count()
 
     def _reload_removed(self) -> None:
         from addons.leads import removed as RM
@@ -1760,6 +1765,30 @@ class LeadsWorkbench(QWidget):
         from addons.leads.removed_dialog import RemovedDialog
         dlg = RemovedDialog(records, parent=self)
         return dlg.chosen_ids() if dlg.exec() == QDialog.Accepted else []
+
+    # ── Do not contact (suppression.py) ──────────────────────────────────────
+    def _dnc_dialog(self) -> None:
+        """The do-not-contact window. Tests patch this."""
+        from addons.leads.dnc_dialog import DncDialog
+        DncDialog(parent=self).exec()
+
+    def _open_dnc(self) -> None:
+        """The rail's "Do not contact": see, add, import, remove."""
+        self._dnc_dialog()
+        self._sync_dnc_count()
+        self._refresh_send()                # a person added there is no longer sendable
+
+    def _sync_dnc_count(self) -> None:
+        import suppression
+        self._cockpit.leads.set_dnc_count(len(suppression.load()))
+
+    def _opt_out(self, leads, why: str) -> int:
+        """Put these people's addresses on the do-not-contact list; how many were new."""
+        import suppression
+        emails = [str(getattr(l, "email", "") or "").strip() for l in leads or ()]
+        added = suppression.add([e for e in emails if e], why, "Leads")
+        self._sync_dnc_count()
+        return added
 
     def _open_removed(self) -> None:
         """The rail's "N removed · Restore"."""
@@ -1867,6 +1896,8 @@ class LeadsWorkbench(QWidget):
         saved = CT.find(self._contacts, lead)
         if saved is not None:
             saved.stage = stage
+        if stage == "Do Not Contact":
+            self._opt_out([lead], "marked Do Not Contact")
         self._panel_done(i18n.t("Moved {name} to {stage}.").format(
             name=lead.name or i18n.t("them"), stage=stage), rebuild=True)
 
@@ -2009,8 +2040,16 @@ class LeadsWorkbench(QWidget):
         saved = CT.find(self._contacts, lead)
         if saved is not None:
             saved.stage = "Bad Data"
-        self._panel_done(i18n.t("Flagged {name} as inaccurate — their stage is Bad Data.")
-                         .format(name=lead.name or i18n.t("them")), rebuild=True)
+        said = i18n.t("Flagged {name} as inaccurate — their stage is Bad Data.").format(
+            name=lead.name or i18n.t("them"))
+        ref = str((getattr(lead, "extra", None) or {}).get("charge_ref") or "")
+        if ref and (getattr(lead, "email", "") or "").strip():
+            from prospector import gateway
+            given = gateway.report_bad_data(ref, lead.email, "email")
+            if given:                                   # the address Prism paid for is wrong: its credit comes back
+                said += " " + i18n.t("The credit for their e-mail was given back.")
+                self._refresh_credits()
+        self._panel_done(said, rebuild=True)
 
     def _panel_delete(self, lead) -> None:
         """Delete contact: out of the contacts store — someone a search found
@@ -3835,12 +3874,17 @@ class LeadsWorkbench(QWidget):
         if moved or getattr(self, "_res", None) is not None:
             self._rebuild_pool_keep_page()      # …and a new stage under Stage
         self._save_session()
+        back = sum(1 for dr in getattr(worker, "drafts", None) or ()
+                   if "given back" in (getattr(dr, "note", "") or ""))
+        extra = (" " + i18n.t("{n} bounced for good, and its credit was given back.").format(n=back)
+                 if back == 1 else
+                 " " + i18n.t("{n} bounced for good, and their credits were given back.").format(n=back)) if back else ""
         self._status.setText(i18n.t("Sent {s}, failed {f}.").format(
-            s=len(sent), f=len(failed)))
+            s=len(sent), f=len(failed)) + extra)
         QMessageBox.information(
             self, i18n.t("Leads & Outreach"),
             i18n.t("Sent {s} email(s). {f} failed.").format(
-                s=len(sent), f=len(failed)))
+                s=len(sent), f=len(failed)) + extra)
 
     # ── shared ───────────────────────────────────────────────────────────────
     def _autosave_dir(self) -> str:
@@ -4068,12 +4112,16 @@ class LeadsWorkbench(QWidget):
         for. A guessed one is set aside when a lead is read back (24-Sep-2026),
         and reach.send skips a draft with no address — so the count says the
         same."""
+        import suppression
+        blocked = suppression.load()          # the do-not-contact list: Send all would skip them anyway
         out = []
         for d in self._pending(drafts):
             lead = getattr(getattr(d, "dossier", None), "lead", None)
             if lead is None or self._is_removed(lead):
                 continue
             if not (getattr(lead, "email", "") or "").strip():
+                continue
+            if suppression.matches(lead.email, blocked):
                 continue
             out.append(d)
         return out

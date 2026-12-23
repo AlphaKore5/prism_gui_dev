@@ -414,6 +414,8 @@ def _lead_of(person, industry: str = "") -> Lead | None:
     lead.extra["location"] = _where(person)
     lead.extra["linkedin"] = _text(person.get("linkedin_url"))
     lead.extra["apollo_id"] = _text(person.get("id"))
+    if _text(person.get("_charge_ref")):
+        lead.extra["charge_ref"] = _text(person.get("_charge_ref"))      # which charge paid for this address
     if email:
         lead.extra["email_check"] = _check_of(person)
         # Who sold us this address. Apollo's own status is only "verified" for

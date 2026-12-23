@@ -543,7 +543,32 @@ def apollo_reveal(details: list) -> list:
     them. Charged per person found. Raises GatewayError (OutOfCredits when the pool is spent)."""
     out = _call("apollo-reveal", people=[d for d in (details or []) if isinstance(d, dict)][:10])
     matches = (out.get("result") or {}).get("matches")
-    return [m if isinstance(m, dict) else {} for m in matches] if isinstance(matches, list) else []
+    if not isinstance(matches, list):
+        return []
+    ref = out.get("ref") if isinstance(out.get("ref"), str) else ""
+    # Remember which charge paid for each person, so an address that later bounces can be taken back
+    # (report_bad_data). A server that does not send a ref (an older one) simply gives no credit-back.
+    return [dict(m, _charge_ref=ref) if (isinstance(m, dict) and m and ref) else (m if isinstance(m, dict) else {})
+            for m in matches]
+
+
+def report_bad_data(ref: str, item: str, kind: str = "email") -> int:
+    """Tell the server an address (or number) it delivered is no good, so one person's share of the
+    charge that paid for it is given back. Returns the credits given back: 0 when it was already
+    given back, is too old, is over the month's limit, the server does not have this yet, or the
+    call failed. It never raises: a bounce must not be turned into an error."""
+    if not ref or not str(item or "").strip():
+        return 0
+    try:
+        out = _raw_call("/v1/leads/bad-data", _auth_body(ref=str(ref)[:120], item=str(item).strip()[:200],
+                                                         kind="phone" if kind == "phone" else "email"))
+    except GatewayError:
+        return 0
+    _note(out)
+    try:
+        return max(0, int(out.get("refunded") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _follow(follow_on: bool) -> dict:

@@ -288,8 +288,12 @@ class LayoutStates(unittest.TestCase):
         self.assertIs(rail.itemAt(0).widget(), c._tabs_frame)
         self.assertIs(rail.itemAt(1).widget(), c._removed_link)
         self.assertTrue(c._removed_link.isHidden())
-        self.assertIs(rail.itemAt(2).layout(), c._search_slot)
-        self.assertIs(rail.itemAt(3).layout(), c._find_slot)
+        # Then "Do not contact" (suppression.py): always there, because an empty list is still
+        # where an owner goes to add someone who asked to stop.
+        self.assertIs(rail.itemAt(2).widget(), c._dnc_link)
+        self.assertFalse(c._dnc_link.isHidden())
+        self.assertIs(rail.itemAt(3).layout(), c._search_slot)
+        self.assertIs(rail.itemAt(4).layout(), c._find_slot)
 
 
 class TableFeel(unittest.TestCase):
