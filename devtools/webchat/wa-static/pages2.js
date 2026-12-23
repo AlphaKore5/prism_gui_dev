@@ -27,39 +27,8 @@ const STEP_TYPES = [["send_text", "Say something"], ["buttons", "Ask with button
   ["send_location", "Send a location"], ["location_request", "Ask for their location"], ["webhook", "Tell another system"], ["capi_event", "Tell Meta about a result"],
   ["send_products", "Show products"], ["send_form", "Send a form"], ["request_payment", "Ask for payment"]];
 const stepName = t => (STEP_TYPES.find(s => s[0] === t) || [t, t])[1];
-const triggerWords = t => t ? (TRIGGERS.find(x => x[0] === t.type) || [, t.type])[1] + (t.keywords ? ": " + t.keywords.join(", ") : "") : "";
 
-async function flowsView(body, args) {
-  if (args.flow_id) return flowEditor(body, args.flow_id);
-  const flows = (await api("flows/list")).flows || [];
-  body.replaceChildren(h("div", { class: "bar" }, h("span", { class: "mute grow" }, "A flow answers customers by itself: greet them, ask questions, save the answers, hand over to your team."),
-    btn("Ready-made", async () => {
-      const lib = (await api("flows/library")).library || [];
-      await modal("Ready-made flows", h("div", null, lib.map(x => h("div", { class: "card" }, h("b", null, x.title), h("p", { class: "small mute" }, x.description),
-        btn("Use this", async () => { const r = await act("flows/from_library", { key: x.key }, "Added."); if (r) { const d = document.querySelector("dialog"); d.close(); d.remove(); go("automations", { sub: "flows", flow_id: r.flow_id }); } }, "small")))), [["Close", null]]);
-    }),
-    btn("Write with AI", async () => {
-      const v = await form("Write a flow with AI", [{ key: "description", label: "What should it do?", type: "textarea", required: true, placeholder: "e.g. Greet new customers, ask if they want a quote or a site visit, take their city, then hand over" },
-        { key: "business", label: "Your business, in a line" }, { key: "language", label: "Language", type: "select", options: [["en", "English"], ["hi", "Hindi"], ["gu", "Gujarati"]] }], "Write");
-      if (!v) return;
-      const r = await act("flows/generate", v);
-      if (r && (r.flow || r.graph)) {
-        const f = r.flow || r;
-        const made = await act("flows/create", { name: f.name || "New flow", trigger: f.trigger || { type: "keyword", match: "contains", keywords: ["hello"] }, graph: f.graph }, "Written. Check it, then publish.");
-        if (made) flowsView(body, { flow_id: made.flow_id });
-      }
-    }),
-    btn("New flow", async () => {
-      const r = await act("flows/create", { name: "New flow", trigger: { type: "keyword", match: "contains", keywords: ["hello"] }, graph: { entry: "welcome", order: ["welcome"], nodes: { welcome: { type: "send_text", text: "" } } } });
-      if (r) flowsView(body, { flow_id: r.flow_id });
-    }, "primary")),
-    table([["Name", f => h("b", null, f.name)], ["Starts when", f => triggerWords(f.trigger)], ["Status", f => f.enabled ? pill("On", "good") : pill("Off")],
-           ["Runs", f => (f.total_runs || 0) + (f.live ? " · " + f.live + " now" : "")], ["Published", f => f.published_at ? when(f.published_at) : "Not yet"],
-           ["", f => h("div", { class: "row" }, btn(f.enabled ? "Switch off" : "Switch on", async () => { if (await act("flows/set_enabled", { flow_id: f.id, enabled: !f.enabled }, f.enabled ? "The flow is off." : "The flow is on.")) flowsView(body, {}); }, "small"),
-             btn("Delete", async () => { if (await confirmIt("Delete " + f.name + "?", "People in it now stop where they are.", "Delete", "danger") && await act("flows/delete", { flow_id: f.id }, "Deleted.")) flowsView(body, {}); }, "small danger"))]],
-      flows, f => flowsView(body, { flow_id: f.id })));
-}
-
+let flowsView;                                                        // flows.js
 async function flowEditor(body, id) {
   const r = await api("flows/get", { flow_id: id }), f = r.flow;
   const graph = JSON.parse(JSON.stringify(f.graph || { entry: "", order: [], nodes: {} }));
@@ -70,30 +39,20 @@ async function flowEditor(body, id) {
   const ids = () => order();
   const nextSel = (value, onchange) => h("select", { onchange: e => onchange(e.target.value) }, h("option", { value: "" }, "— then stop —"),
     ids().map(k => h("option", { value: k, selected: k === value }, k)));
-  function drawSteps() {
-    steps.replaceChildren(...order().map((key, i) => {
-      const n = graph.nodes[key], set = (k, v) => { if (v === "" || v == null) delete n[k]; else n[k] = v; };
-      const lines = (n.options || n.rows || []).map(o => (o.title || o.id) + (o.next ? " -> " + o.next : "")).join("\n");
-      const kids = [h("div", { class: "row" }, h("b", null, (key === graph.entry ? "▶ " : "") + key), pill(stepName(n.type)), h("span", { class: "grow" }),
-        key !== graph.entry ? btn("Make first", () => { graph.entry = key; drawSteps(); }, "small link") : null,
-        i ? btn("↑", () => { const o = order(); [o[i - 1], o[i]] = [o[i], o[i - 1]]; graph.order = o; drawSteps(); }, "small") : null,
-        btn("Delete", () => { delete graph.nodes[key]; graph.order = order(); drawSteps(); }, "small danger"))];
-      if ("text" in n || ["send_text", "buttons", "list", "ask", "handoff", "media", "send_form", "send_products"].includes(n.type))
-        kids.push(h("label", { class: "f" }, h("span", null, "Message"), h("textarea", { rows: 2, oninput: e => set("text", e.target.value) }, n.text || "")));
-      if (n.type === "buttons" || n.type === "list")
-        kids.push(h("label", { class: "f" }, h("span", null, (n.type === "buttons" ? "Buttons (up to 3)" : "Choices (up to 10)") + ", one per line — write  Choice -> step  to go somewhere"),
-          h("textarea", { rows: 3, oninput: e => { const opts = e.target.value.split("\n").map(s => s.trim()).filter(Boolean).map((s, j) => { const [t, nx] = s.split("->").map(x => x.trim()); return { id: (t || "opt").toLowerCase().replace(/\W+/g, "_").slice(0, 40) || "opt" + j, title: t, ...(nx ? { next: nx } : {}) }; }); if (n.type === "list") n.rows = opts; else n.options = opts; } }, lines)));
-      if (n.type === "ask") kids.push(h("label", { class: "f" }, h("span", null, "Keep the answer as (e.g. attr:City)"), h("input", { value: n.save_as || "", oninput: e => set("save_as", e.target.value) })));
-      if (n.type === "add_tag" || n.type === "remove_tag") kids.push(h("label", { class: "f" }, h("span", null, "Tag"), h("input", { value: n.tag || "", oninput: e => set("tag", e.target.value) })));
-      if (n.type === "delay") kids.push(h("label", { class: "f" }, h("span", null, "Wait (minutes)"), h("input", { type: "number", value: n.minutes || n.delay_minutes || 5, oninput: e => set("minutes", Number(e.target.value)) })));
-      if (n.type === "handoff") kids.push(h("label", { class: "f" }, h("span", null, "Why (your team sees this)"), h("input", { value: n.reason || "", oninput: e => set("reason", e.target.value) })));
-      if (!["buttons", "list", "end", "condition"].includes(n.type)) kids.push(h("label", { class: "f" }, h("span", null, "Then go to"), nextSel(n.next || "", v => set("next", v))));
-      const raw = pre(n);
-      kids.push(h("details", null, h("summary", { class: "small mute" }, "Every setting of this step"), raw,
-        btn("Use these settings", () => { try { graph.nodes[key] = JSON.parse(raw.value); drawSteps(); } catch (e) { toast("That is not valid: " + e.message, true); } }, "small")));
-      return h("div", { class: "flow-node" }, ...kids);
-    }));
-  }
+  // the desktop's step cards (flowsteps.js): every kind with its own fields
+  let issueMap = {};
+  const setIssues = list => { issueMap = {}; for (const i of list || []) if (i.node) (issueMap[i.node] = issueMap[i.node] || []).push(i);
+    const bad = (list || []).filter(i => i.severity === "error").length, soft = (list || []).length - bad;
+    issues.replaceChildren(h("b", { style: `color:var(--${bad ? "err" : soft ? "warn" : "ok"}-ink)` }, bad ? `${bad} problems to fix before publishing` : soft ? `Ready to publish — with ${soft} things to look at` : "No problems found"), ...(list || []).map(i => note((i.node ? i.node + ": " : "") + (i.message || String(i)), i.severity === "error" ? "bad" : ""))); };
+  setIssues(r.issues);
+  const ctx = { graph, flowId: id, templates: [], agents: [], flows: [], products: [], forms: [], get issues() { return issueMap; },
+    edited: () => {}, shape: () => drawView(),
+    move: (nid, d) => { const o = order(), i = o.indexOf(nid), j = i + d; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; graph.order = o; drawSteps(); } };
+  Promise.all([api("templates/list").then(x => ctx.templates = (x.templates || []).filter(t => String(t.status).toUpperCase() === "APPROVED")),
+    api("ai/agents/list").then(x => ctx.agents = x.agents || []), api("flows/list").then(x => ctx.flows = x.flows || []),
+    api("forms/list").then(x => ctx.forms = (x.forms || []).filter(f => f.status === "published")), api("catalog/list").then(x => ctx.products = x.products || [])]
+    .map(p => p.catch(() => {}))).then(() => { if (flowView === "list") drawSteps(); });
+  function drawSteps() { steps.replaceChildren(...order().map(key => stepCard(key, ctx))); }
   drawSteps();
   const viewBar = h("div"), picture = h("div");
   const drawView = () => {
@@ -102,64 +61,47 @@ async function flowEditor(body, id) {
     if (flowView === "list") { picture.replaceChildren(); return drawSteps(); }
     picture.replaceChildren(flowCanvas(graph, nid => {            // a click on a box opens that step in the list
       flowView = "list"; drawView();
-      const el = [...steps.children].find(c => (c.querySelector("b") || {}).textContent === nid || (c.querySelector("b") || {}).textContent === "▶ " + nid);
+      const el = steps.querySelector(`[data-nid="${nid}"]`);
       if (el) { el.scrollIntoView({ block: "center" }); el.style.outline = "2px solid #C8161D"; setTimeout(() => el.style.outline = "", 1500); }
     }, () => {}));
   };
   drawView();
   const trigBox = h("div");
-  const drawTrigger = () => trigBox.replaceChildren(h("div", { class: "row" }, h("b", null, "Starts when: "), triggerWords(trigger), btn("Change", async () => {
-    const v = await form("What starts this flow", [{ key: "type", label: "When", type: "select", value: trigger.type, options: TRIGGERS },
-      { key: "keywords", label: "Keywords (for a keyword), separated by commas", type: "tags", value: trigger.keywords || [] },
-      { key: "match", label: "Match", type: "select", value: trigger.match || "contains", options: [["contains", "The message contains a keyword"], ["exact", "The message is exactly a keyword"]] },
-      { key: "pattern", label: "Pattern (for a pattern)", value: trigger.pattern || "" }]);
-    if (v) { trigger = { type: v.type }; if (v.type === "keyword") Object.assign(trigger, { keywords: v.keywords, match: v.match }); if (v.type === "regex") trigger.pattern = v.pattern; drawTrigger(); }
-  }, "small")));
+  const drawTrigger = () => trigBox.replaceChildren(h("div", { class: "row" }, h("b", null, "Starts when: "), flowTrigger(trigger), btn("Change", async () => { const v = await triggerDialog(trigger); if (v) { trigger = v; drawTrigger(); } }, "small"),
+    trigger.type === "keyword" && (trigger.keywords || []).length ? btn("Link and QR code", () => flowLinkDialog(trigger.keywords), "small") : null));
   drawTrigger();
   const save = async quiet => {
     graph.order = order();
     const res = await act("flows/update", { flow_id: id, name: name.value.trim() || f.name, trigger, graph }, quiet ? null : "Saved.");
-    if (res) issues.replaceChildren(...(res.issues || []).map(i => note(i.message || String(i), i.severity === "error" ? "bad" : "")));
+    if (res) { setIssues(res.issues); if (flowView === "list") drawSteps(); }
     return res;
   };
-  body.replaceChildren(h("div", { class: "bar" }, btn("← All flows", () => go("automations", { sub: "flows" }), "small"), name, f.enabled ? pill("On", "good") : pill("Off"), h("span", { class: "grow" }),
-      btn("Test", async () => {
-        graph.order = order();
-        const inputs = [], chat = h("div", { class: "msgs", style: "min-height:220px;border-radius:10px" }), say = h("input", { placeholder: "What the customer sends" });
-        const run = async () => {
-          try {
-            const r = await api("flows/test", { graph, trigger, inputs, name: "Asha Patel" });
-            if (r.state === "invalid") return chat.replaceChildren(...(r.issues || []).map(i => note(i.message, "bad")));
-            chat.replaceChildren(...(r.transcript || []).map(m => h("div", { class: "bubble " + (m.from === "customer" ? "in" : "out") },
-              m.text || (m.kind ? "[" + m.kind + "]" : ""), m.options ? h("div", { class: "small mute" }, m.options.map(o => o.title).join(" · ")) : null)));
-            chat.scrollTop = chat.scrollHeight;
-          } catch (e) { chat.replaceChildren(note(e.message, "bad")); }
-        };
-        const send = () => { if (say.value.trim()) { inputs.push(say.value.trim()); say.value = ""; run(); } };
-        say.onkeydown = e => e.key === "Enter" && send();
-        inputs.push((trigger.keywords || ["hello"])[0]); run();
-        await modal("Try the flow (nothing is sent)", h("div", null, chat, h("div", { class: "row", style: "margin-top:8px" }, say, btn("Send", send, "primary"))), [["Close", null]]);
-      }),
+  body.replaceChildren(h("div", { class: "bar" }, btn("← All flows", () => go("automations", { sub: "flows" }), "small"), name, flowStatus({ ...f, version: f.version || r.version }), h("span", { class: "grow" }),
+      btn("Try it", () => { graph.order = order(); flowTry(graph, trigger, setIssues); }),
       btn("Versions", async () => {
         const vr = await api("flows/versions", { flow_id: id }), v = vr.versions || [];
-        await modal("Published versions", table([["Version", x => x.version], ["When", x => when(x.published_at)], ["", x => btn("Go back to this", async () => { if (await act("flows/rollback", { flow_id: id, version: x.version }, "Restored.")) { document.querySelector("dialog").remove(); flowEditor(body, id); } }, "small")]], v), [["Close", null]]);
+        const live = f.version || Math.max(0, ...v.map(x => x.version));
+        await modal("Earlier versions", h("div", null, h("p", { class: "mute" }, "Bring one back and it becomes the live version. Customers already in the flow finish the version they started."),
+          ...(v.length ? v.map(x => h("div", { class: "row", style: "margin:6px 0" }, h("b", null, "Version " + x.version), h("span", { class: "grow small mute" }, when(x.published_at)), x.version === live ? pill("Live", "good")
+            : btn("Bring it back", async e => { const d = e.currentTarget.closest("dialog"); if (await act("flows/rollback", { flow_id: id, version: x.version }, "Restored.")) { d.close(); d.remove(); flowEditor(body, id); } }, "small"))) : [h("p", { class: "mute" }, "It has never been published.")])), [["Close", null]]);
       }),
       btn("Results", () => flowResults(id)),
       btn("Save", () => save(), ""), btn("Publish", async () => {
         if (!await save(true)) return;
-        try { await api("flows/publish", { flow_id: id }); toast("Published. New chats use this version."); flowEditor(body, id); }
-        catch (e) { toast(e.message, true); issues.replaceChildren(...((e.detail || {}).issues || [{ message: e.message, severity: "error" }]).map(i => note(i.message, "bad"))); }
+        try { const pr = await api("flows/publish", { flow_id: id }); toast(`Published as version ${pr.version || (f.version || 0) + 1}.` + (f.enabled ? "" : " Switch it on to start answering customers.")); flowEditor(body, id); }
+        catch (e) { toast(e.message, true); setIssues((e.detail || {}).issues || [{ message: e.message, severity: "error" }]); if (flowView === "list") drawSteps(); }
       }, "primary"),
       btn(f.enabled ? "Switch off" : "Switch on", async () => { if (await act("flows/set_enabled", { flow_id: id, enabled: !f.enabled })) flowEditor(body, id); })),
     issues, h("div", { class: "card" }, trigBox), viewBar, picture, steps,
-    h("div", { class: "row" }, h("select", { id: "addType" }, STEP_TYPES.map(([v, l]) => h("option", { value: v }, l))), btn("Add step", () => {
-      const type = body.querySelector("#addType").value; let k = type, i = 2;
+    h("div", { class: "row" }, btn("+ Add step", e => addStepMenu(e.currentTarget, type => {
+      let k = type, i = 2;
       while (graph.nodes[k]) k = type + "_" + i++;
-      graph.nodes[k] = { type, ...(type === "send_text" ? { text: "" } : {}) };
+      graph.nodes[k] = newStepNode(type);
       const o = order(); const last = o[o.length - 1];
       if (last && graph.nodes[last] && !graph.nodes[last].next && !["buttons", "list", "end"].includes(graph.nodes[last].type)) graph.nodes[last].next = k;
-      graph.order = [...o, k]; if (!graph.entry) graph.entry = k; drawView();
-    })));
+      graph.order = [...o, k]; if (!graph.entry) graph.entry = k; flowView = "list"; drawView();
+      setTimeout(() => { const el = steps.querySelector(`[data-nid="${k}"]`); if (el) el.scrollIntoView({ block: "center" }); }, 0);
+    }), "primary")));
 }
 
 // ── AI agents ──
@@ -177,6 +119,7 @@ async function agentsView(body, args) {
              a.is_default ? null : btn("Make default", async () => { if (await act("ai/agents/set_default", { agent_id: a.id }, "This agent answers new chats.")) agentsView(body, {}); }, "small"),
              btn("Delete", async () => { if (await confirmIt("Delete " + a.name + "?", "What it learned goes too.", "Delete", "danger") && await act("ai/agents/delete", { agent_id: a.id }, "Deleted.")) agentsView(body, {}); }, "small danger"))]],
       list, a => agentsView(body, { agent_id: a.id })));
+  if (!list.length) body.lastElementChild.replaceWith(emptyState("🤖", "No AI agent yet", "Make one, teach it about your business, and it answers customers day and night.", btn("New agent", () => body.querySelector(".bar .primary").click(), "primary")));
 }
 
 async function agentGaps() {
@@ -245,63 +188,6 @@ const AUTO_PRESETS = [["birthday", "date", "Birthday message", "Every year, on t
   ["welcome", "drip", "Welcome series", "For everyone who gets a tag; three messages over a week.", { trigger: { type: "tag", tag: "new-lead" }, steps: [{ delay_minutes: 0 }, { delay_minutes: 2880 }, { delay_minutes: 7200 }], stop: { on_reply: true, tags: [] } }],
   ["followup", "drip", "Follow-up after an enquiry", "You add the people; two messages.", { trigger: { type: "manual" }, steps: [{ delay_minutes: 0 }, { delay_minutes: 4320 }], stop: { on_reply: true, tags: [] } }]];
 
-async function autosView(body, args) {
-  const list = (await api("autos/list")).autos || [];
-  const startNew = async key => { const p = AUTO_PRESETS.find(x => x[0] === key); autoEditor(body, { id: null, kind: p[1], name: p[2], enabled: false, config: JSON.parse(JSON.stringify(p[4])) }); };
-  if (args.auto) return autoEditor(body, args.auto);
-  body.replaceChildren(h("div", { class: "bar" }, h("span", { class: "mute grow" }, "Messages that go by themselves: on a birthday or a due date, or a series after someone gets a tag."),
-    h("select", { onchange: e => e.target.value && startNew(e.target.value) }, h("option", { value: "" }, "New automatic message…"), AUTO_PRESETS.map(p => h("option", { value: p[0] }, p[2] + " — " + p[3])))),
-    table([["Name", x => h("b", null, x.name)], ["Kind", x => x.kind === "date" ? "On a date" : "Drip"], ["Status", x => x.enabled ? pill("On", "good") : pill("Off")],
-           ["", x => h("div", { class: "row" }, btn(x.enabled ? "Switch off" : "Switch on", async () => { if (await act("autos/set_enabled", { auto_id: x.id, enabled: !x.enabled })) autosView(body, {}); }, "small"),
-             btn("Delete", async () => { if (await confirmIt("Delete " + x.name + "?", "Messages already sent stay sent.", "Delete", "danger") && await act("autos/delete", { auto_id: x.id }, "Deleted.")) autosView(body, {}); }, "small danger"))]],
-      list, async x => autoEditor(body, (await api("autos/get", { auto_id: x.id })).auto || x)));
-}
-
-async function autoEditor(body, auto) {
-  const [templates, attrs] = await Promise.all([api("templates/list").then(r => (r.templates || []).filter(t => t.status === "APPROVED")), api("attributes/list").then(r => r.attributes || [])]);
-  const cfg = auto.config || {};
-  const tplSel = (cur, onpick) => h("select", { onchange: e => onpick(e.target.value ? { name: e.target.value, language: (templates.find(t => t.name === e.target.value) || {}).language || "en_US", body: [] } : {}) },
-    h("option", { value: "" }, "Choose an approved template"), templates.map(t => h("option", { value: t.name, selected: cur && cur.name === t.name }, t.name)));
-  const name = h("input", { value: auto.name });
-  const box = h("div");
-  if (auto.kind === "date") {
-    const dates = attrs.filter(a => a.type === "date");
-    box.append(h("label", { class: "f" }, h("span", null, "The date it goes by (a detail on each contact)"),
-        h("select", { onchange: e => cfg.attribute = e.target.value }, dates.length ? dates.map(a => h("option", { value: a.key, selected: a.key === cfg.attribute }, a.key)) : h("option", { value: "" }, "No date detail yet — add one in Settings → Tags and attributes"))),
-      h("label", { class: "f" }, h("span", null, "Days from that date (−1 = the day before)"), h("input", { type: "number", value: cfg.offset_days || 0, oninput: e => cfg.offset_days = Number(e.target.value) })),
-      h("label", { class: "f" }, h("span", null, "At"), h("input", { type: "time", value: cfg.time || "10:00", oninput: e => cfg.time = e.target.value })),
-      h("label", { class: "f" }, h("span", null, "How often"), h("select", { onchange: e => cfg.match = e.target.value }, [["yearly", "Every year"], ["once", "Once"]].map(([v, l]) => h("option", { value: v, selected: v === cfg.match }, l)))),
-      h("label", { class: "f" }, h("span", null, "Message"), tplSel(cfg.template, t => cfg.template = t)));
-    if (!cfg.attribute && dates[0]) cfg.attribute = dates[0].key;
-    cfg.tz = cfg.tz || "Asia/Kolkata";
-  } else {
-    const trig = cfg.trigger || (cfg.trigger = { type: "manual" });
-    box.append(h("label", { class: "f" }, h("span", null, "Who joins"), h("select", { onchange: e => { trig.type = e.target.value; } }, [["tag", "Anyone who gets a tag"], ["manual", "People I add"]].map(([v, l]) => h("option", { value: v, selected: v === trig.type }, l)))),
-      h("label", { class: "f" }, h("span", null, "The tag (if by tag)"), h("input", { value: trig.tag || "", oninput: e => trig.tag = e.target.value.trim() })),
-      h("label", { class: "check" }, h("input", { type: "checkbox", checked: (cfg.stop || {}).on_reply !== false, onchange: e => (cfg.stop = cfg.stop || {}).on_reply = e.target.checked }), "Stop when they reply"));
-    const stepsBox = h("div");
-    const drawSteps = () => stepsBox.replaceChildren(...cfg.steps.map((s, i) => h("div", { class: "flow-node row" }, h("b", null, "Message " + (i + 1)),
-      h("span", null, "after"), h("input", { type: "number", style: "width:80px", value: Math.round((s.delay_minutes || 0) / 1440 * 10) / 10, oninput: e => s.delay_minutes = Math.round(Number(e.target.value) * 1440) }), h("span", null, "days"),
-      tplSel(s.template, t => s.template = t), btn("Remove", () => { cfg.steps.splice(i, 1); drawSteps(); }, "small danger"))),
-      btn("Add a message", () => { cfg.steps.push({ delay_minutes: 1440, template: {} }); drawSteps(); }, "small"));
-    drawSteps(); box.append(stepsBox);
-  }
-  const log = h("div");
-  body.replaceChildren(h("div", { class: "bar" }, btn("← All automatic messages", () => go("automations", { sub: "auto" }), "small"), name, h("span", { class: "grow" }),
-      auto.kind === "drip" && auto.id ? btn("Add people", async () => {
-        const v = await form("Add people to " + auto.name, [{ key: "tags", label: "Everyone with these tags", type: "tags", required: true }], "Add");
-        if (v) act("autos/enrol", { auto_id: auto.id, filter: { field: "tags", op: "has_any", value: v.tags } }, "Added.");
-      }) : null,
-      btn("Save", async () => {
-        const v = { name: name.value.trim() || auto.name, config: cfg };
-        const r = auto.id ? await act("autos/update", { auto_id: auto.id, ...v }, "Saved.") : await act("autos/create", { kind: auto.kind, ...v }, "Saved. Switch it on when ready.");
-        if (r && !auto.id) { auto.id = r.auto_id || (r.auto || {}).id; autoEditor(body, { ...auto, ...v }); }
-      }, "primary"),
-      auto.id ? btn(auto.enabled ? "Switch off" : "Switch on", async () => { const r = await act("autos/set_enabled", { auto_id: auto.id, enabled: !auto.enabled }); if (r) { auto.enabled = !auto.enabled; autoEditor(body, auto); } }) : null),
-    h("div", { class: "card" }, box), auto.id ? h("div", { class: "card" }, h("h3", null, "What it did"), log) : null);
-  if (auto.id) api("autos/log", { auto_id: auto.id }).then(r => log.replaceChildren(table([["Who", x => x.contact_name || x.contact_id || ""], ["When", x => when(x.at || x.sent_at)], ["What", x => x.status || x.kind || ""]], r.log || r.entries || []))).catch(e => log.replaceChildren(note(e.message, "bad")));
-}
-
 // ── welcome, away, business hours (inbox settings) ──
 const DAYS = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]];
 async function autoRepliesView(body) {
@@ -310,19 +196,63 @@ async function autoRepliesView(body) {
   const always = h("input", { type: "checkbox", checked: !hours });
   const rows = DAYS.map(([k, l]) => { const span = hours && hours.days && hours.days[k] && hours.days[k][0];
     return { k, on: h("input", { type: "checkbox", checked: !!span || (!hours && !["sun"].includes(k)) }), a: h("input", { type: "time", value: span ? span[0] : "10:00" }), b: h("input", { type: "time", value: span ? span[1] : "19:00" }), l }; });
-  const block = (title, x, hint) => { const on = h("input", { type: "checkbox", checked: !!x.enabled }), text = h("textarea", { rows: 3 }, x.text || ""), every = h("input", { type: "number", value: x.once_per_hours || 12, style: "width:80px" });
-    return { node: h("div", { class: "card" }, h("h3", null, title), h("p", { class: "small mute" }, hint), h("label", { class: "check" }, on, "Send it"), text, h("div", { class: "row small mute" }, "At most once every", every, "hours to the same person")),
-             value: () => ({ ...x, enabled: on.checked, text: text.value.trim(), once_per_hours: Number(every.value) || 12 }) }; };
+  const tpls = api("templates/list").then(r => (r.templates || []).filter(t => String(t.status).toUpperCase() === "APPROVED")).catch(() => []);
+  // auto_reply.py: words (and a file if you like) or an approved template
+  const block = (title, x, hint) => {
+    const on = h("input", { type: "checkbox", role: "switch", checked: !!x.enabled, "aria-label": "Send it" });
+    const mode = h("select", { "aria-label": "What is sent" }, h("option", { value: "text" }, "Words, and a file if you like"), h("option", { value: "template" }, "An approved template"));
+    mode.value = x.template ? "template" : "text";
+    const text = h("textarea", { rows: 3 }, x.text || ""), every = h("input", { type: "number", min: 1, max: 168, value: x.once_per_hours || 12, style: "width:80px" });
+    let assetId = x.asset_id || null;
+    const fileName = h("span", { class: "grow small" }, assetId ? "File " + assetId : "No file — words only");
+    if (assetId) api("media/list").then(r => { const a = (r.assets || []).find(m => m.id === assetId); if (a) fileName.textContent = a.name || a.file_name || a.id; }).catch(() => {});
+    const words = h("div", null, text, h("label", { class: "f" }, h("span", null, "File under the words"), h("div", { class: "row" }, fileName,
+      btn("Choose…", async () => { const a = await pickMedia(); if (a) { assetId = a.id; fileName.textContent = a.name || a.file_name || a.id; } }, "small"),
+      btn("Remove", () => { assetId = null; fileName.textContent = "No file — words only"; }, "ghost small")), h("small", null, "With a file, the words become its caption.")));
+    const picker = h("select", { "aria-label": "Template" }), blanks = h("div"); let list = [], edits = [];
+    const drawBlanks = () => {
+      const t = list[picker.value], saved = x.template && t && x.template.name === t.name ? x.template.body || [] : [];
+      const ns = t ? [...new Set((bodyText(t).match(/\{\{\s*(\d+)\s*\}\}/g) || []).map(m => Number(m.replace(/\D/g, ""))))].sort((p, q) => p - q) : [];
+      edits = ns.map((n, k) => h("input", { value: saved[k] || "", placeholder: "What to put for value " + n }));
+      blanks.replaceChildren(...edits.map((e, k) => h("label", { class: "f" }, h("span", null, "Value " + ns[k]), e)));
+    };
+    picker.onchange = drawBlanks;
+    tpls.then(ts => { list = ts; picker.replaceChildren(h("option", { value: "" }, ts.length ? "Choose a template" : "No approved template yet"), ...ts.map((t, i) => h("option", { value: i }, t.name + " · " + (t.language || "")))); 
+      const i = x.template ? ts.findIndex(t => t.name === x.template.name) : -1; picker.value = i >= 0 ? i : ""; drawBlanks(); });
+    const tpl = h("div", null, picker, blanks);
+    const show = () => { words.hidden = mode.value === "template"; tpl.hidden = mode.value !== "template"; };
+    mode.onchange = show; show();
+    return { node: h("div", { class: "card" }, h("div", { class: "row" }, h("h3", { class: "grow", style: "margin:0" }, title), on), h("p", { class: "small mute" }, hint), mode, words, tpl,
+        h("div", { class: "row small mute" }, "At most once every", every, "hours to the same person")),
+      value: () => { const t = list[picker.value];
+        return { ...x, enabled: on.checked, once_per_hours: Number(every.value) || 12, text: text.value.trim(), asset_id: mode.value === "text" ? assetId : null,
+          template: mode.value === "template" && t ? { name: t.name, language: t.language || "en_US", body: edits.map(e => e.value.trim()) } : null }; } };
+  };
   const welcome = block("Welcome message", w, "Sent when someone writes to you for the first time."), away = block("Away message", o, "Sent when someone writes outside business hours or on a holiday.");
-  const holidays = h("input", { value: (st.holidays || []).map(x => x.date || x).join(", "), placeholder: "e.g. 2026-10-20, 2026-11-08" });
+  // holidays.py: a dated list, at most 60, each day once
+  const hol = (st.holidays || []).map(x => typeof x === "string" ? { date: x, name: "" } : { date: x.date, name: x.name || "" });
+  const holBox = h("div");
+  const drawHol = () => holBox.replaceChildren(...(hol.length ? hol.map((d, i) => h("div", { class: "row", style: "flex-wrap:nowrap;margin:4px 0" },
+      h("input", { type: "date", value: d.date, style: "width:170px", oninput: e => d.date = e.target.value }),
+      h("input", { value: d.name, maxlength: 60, placeholder: "What it is, e.g. Diwali", oninput: e => d.name = e.target.value }),
+      btn("✕", () => { hol.splice(i, 1); drawHol(); }, "ghost small"))) : [h("p", { class: "small mute" }, "No holidays. Add the days you are closed and a flow can answer differently on them.")]),
+    h("div", { class: "row" }, hol.length < 60 ? btn("+ Add a day", () => { hol.push({ date: new Date().toISOString().slice(0, 10), name: "" }); drawHol(); }, "ghost small") : null,
+      btn("Add national holidays", () => {
+        const t = new Date(), iso = d => d.toISOString().slice(0, 10), fixed = [[0, 26, "Republic Day"], [7, 15, "Independence Day"], [9, 2, "Gandhi Jayanti"]];
+        const year = fixed.some(([m, d]) => new Date(t.getFullYear(), m, d, 12) >= t) ? t.getFullYear() : t.getFullYear() + 1;
+        for (const [m, d, n] of fixed) { const day = new Date(Date.UTC(year, m, d)); if ((year !== t.getFullYear() || day >= new Date(iso(t))) && !hol.some(x => x.date === iso(day))) hol.push({ date: iso(day), name: n }); }
+        hol.sort((p, q) => p.date.localeCompare(q.date)); drawHol();
+      }, "ghost small")));
+  drawHol();
+  const cleanHol = () => { const seen = new Set(); return hol.filter(x => x.date && !seen.has(x.date) && seen.add(x.date)).map(x => x.name.trim() ? { date: x.date, name: x.name.trim().slice(0, 60) } : { date: x.date })
+    .sort((p, q) => p.date.localeCompare(q.date)).slice(0, 60); };
   body.replaceChildren(h("div", { class: "card" }, h("h3", null, "Business hours"), h("label", { class: "check" }, always, "Always open"),
-      h("div", null, rows.map(r => h("div", { class: "row", style: "margin:4px 0" }, h("label", { class: "check", style: "width:140px;margin:0" }, r.on, r.l), r.a, h("span", null, "to"), r.b))),
-      h("label", { class: "f" }, h("span", null, "Holidays (closed all day), separated by commas"), holidays)),
+      h("div", { class: "hoursbox" }, rows.map(r => h("div", { class: "row", style: "margin:4px 0" }, h("label", { class: "check", style: "width:140px;margin:0" }, r.on, r.l), r.a, h("span", null, "to"), r.b))),
+      h("div", { class: "sect" }, "Holidays"), h("div", null, holBox, h("small", null, "Days you are closed. A flow can check “Is today a holiday?” and answer differently."))),
     welcome.node, away.node,
     h("div", { class: "row end", style: "margin-top:12px" }, btn("Save", async () => {
       const days = {}; rows.forEach(r => { if (r.on.checked) days[r.k] = [[r.a.value, r.b.value]]; });
-      const settings = { ...st, business_hours: always.checked ? null : { tz: "Asia/Kolkata", days }, welcome: welcome.value(), off_hours: away.value(),
-                         holidays: holidays.value.split(",").map(s => s.trim()).filter(Boolean).map(date => ({ date })) };
+      const settings = { ...st, business_hours: always.checked ? null : { tz: "Asia/Kolkata", days }, welcome: welcome.value(), off_hours: away.value(), holidays: cleanHol() };
       act("inbox/settings/save", { settings }, "Saved.");
     }, "primary")));
 }
@@ -332,190 +262,80 @@ PAGES.ads = {
   title: "Ads", feature: "ads_manager",
   render(root, args) { subTabs(root, args, [["ads", "Ads"], ["audiences", "Audiences"], ["suggestions", "Suggestions"]], (sub, body) => ({ ads: adsView, audiences: audiencesView, suggestions: suggestionsView })[sub](body)); },
 };
-async function adsView(body) {
-  const accounts = (await api("ads/accounts")).accounts || [];
-  if (!accounts.length) return body.replaceChildren(empty("Connect your Facebook ad account to make ads that open a WhatsApp chat with you.", btn("Connect Facebook", () => adsConnect(body), "primary")));
-  const ads = (await api("ads/list")).ads || [];
-  body.replaceChildren(h("div", { class: "bar" }, h("span", { class: "mute grow" }, accounts.length + " ad account(s) connected."), btn("Connect another", () => adsConnect(body)), btn("New ad", () => newAd(accounts, () => adsView(body)), "primary")),
-    table([["Ad", a => h("b", null, a.name)], ["Kind", a => ({ ctwa: "WhatsApp chats", website: "Website visits", leadform: "Facebook leads" })[a.kind] || a.kind], ["Status", a => status(a.status)],
-           ["Budget", a => a.daily_budget ? money(a.daily_budget) + " a day" : a.lifetime_budget ? money(a.lifetime_budget) + " in all" : ""],
-           ["", a => h("div", { class: "row" }, String(a.status).toUpperCase() === "ACTIVE" ? btn("Pause", async () => { if (await act("ads/pause", { ad_id: a.id }, "Paused.")) adsView(body); }, "small") : btn("Start", async () => { if (await act("ads/activate", { ad_id: a.id }, "Started.")) adsView(body); }, "small"),
-             btn("Results", () => adResults(a), "small"),
-             btn("Copy", async () => { if (await act("ads/copy", { ad_id: a.id }, "Copied.")) adsView(body); }, "small"))]], ads));
-}
-async function audiencesView(body) {
-  const list = (await api("audiences/list")).audiences || [];
-  const segs = (await api("segments/list")).segments || [];
-  body.replaceChildren(h("div", { class: "bar" }, h("span", { class: "mute grow" }, "Show ads to your own contacts, or to people like them."),
-    btn("From a saved group", async () => { const v = await form("Make an audience", [{ key: "segment_id", label: "Saved group", type: "select", options: segs.map(s => [s.id, s.name]) }]); if (v && await act("audiences/from_segment", v, "Made.")) audiencesView(body); }, "primary")),
-    table([["Audience", a => h("b", null, a.name)], ["Size", a => a.size || a.approximate_count || ""], ["", a => h("div", { class: "row" },
-      btn("People like them", async () => { if (await act("audiences/lookalike", { audience_id: a.id }, "Made.")) audiencesView(body); }, "small"),
-      btn("Delete", async () => { if (await act("audiences/delete", { audience_id: a.id }, "Deleted.")) audiencesView(body); }, "small danger"))]], list));
-}
-async function suggestionsView(body) {
-  const list = (await api("ads/suggestions")).suggestions || [];
-  body.replaceChildren(h("div", { class: "bar" }, h("span", { class: "grow" }), btn("Look for ideas", async () => { if (await act("ads/suggest", {}, "Looking. Ideas appear here.")) suggestionsView(body); }, "primary")),
-    list.length ? list.map(s => h("div", { class: "card" }, h("b", null, s.title || s.kind), h("p", null, s.text || s.reason || ""),
-      h("div", { class: "row" }, btn("Do it", async () => { if (await act("ads/decide", { suggestion_id: s.id, decision: "accept" }, "Done.")) suggestionsView(body); }, "small primary"),
-        btn("No", async () => { if (await act("ads/decide", { suggestion_id: s.id, decision: "reject" })) suggestionsView(body); }, "small")))) : empty("No ideas yet."));
-}
-
 // ═════════════════════════════ Shop ═════════════════════════════
 PAGES.shop = {
   title: "Shop", feature: "commerce",
   render(root, args) { subTabs(root, args, [["products", "Products"], ["orders", "Orders"], ["payments", "Payments"], ["settings", "Settings"]], (sub, body) => ({ products: productsView, orders: ordersView, payments: paymentsView, settings: shopSettings })[sub](body)); },
 };
-async function pickContact(title) {
-  const people = (await api("contacts/list", { filter: { all: [] }, limit: 500 })).contacts || [];
-  const v = await form(title, [{ key: "id", label: "Who", type: "select", options: people.map(k => [k.id, (k.name || "—") + " · " + phone(k.phone)]) }], "Choose");
-  return v && v.id;
+// shop_orders.py: one order, from orders/get, with its payments and the moves its state allows
+const ORDER_NEXT = { draft: ["awaiting_payment", "cancelled"], awaiting_payment: ["paid", "failed", "cancelled", "draft"], failed: ["awaiting_payment", "cancelled", "draft"],
+  paid: ["processing", "shipped", "completed", "refunded", "cancelled"], processing: ["shipped", "completed", "refunded", "cancelled"], shipped: ["completed", "refunded"], completed: ["refunded"] };
+async function orderDialog(orderId) {
+  const box = h("div", null, loading()), msg = h("input", { placeholder: "Optional words for the customer, like a tracking number" }), err = h("div");
+  const say = (t, bad) => err.replaceChildren(note(t, bad ? "bad" : "good"));
+  const run = async (route, data, done) => { try { const r = await api(route, data); say(done); draw(r.order || (await api("orders/get", { order_id: orderId })).order); } catch (e) { say(e.message, true); } };
+  function draw(o) {
+    const cur = o.currency, m = v => money(v, cur), pays = o.payments || [], st = o.status;
+    const sums = [["Items", "subtotal_paise"], ["Discount", "discount_paise"], ["Tax", "tax_paise"], ["Shipping", "shipping_paise"]].filter(([, k]) => o[k] || k === "subtotal_paise")
+      .map(([l, k]) => h("div", { class: "row small mute" }, h("span", { class: "grow" }, l), m(k === "discount_paise" ? -o[k] : o[k])));
+    const acts = [];
+    if (["draft", "failed", "awaiting_payment"].includes(st) && o.contact_id) acts.push(
+      btn(st === "awaiting_payment" ? "Ask again in the chat" : "Ask the customer to pay", () => run("payments/request", { order_id: o.id, send: true }, "Asked in the chat."), "primary"),
+      btn("Make a link only", () => run("payments/request", { order_id: o.id, send: false }, "Link made. Copy it from the payment below.")));
+    else if (["draft", "failed"].includes(st)) acts.push(h("span", { class: "small mute" }, "Choose a customer for this order before asking for payment."));
+    for (const s of (ORDER_NEXT[st] || []).filter(x => ["processing", "shipped", "completed"].includes(x)))
+      acts.push(btn("Mark: " + { processing: "Being prepared", shipped: "Shipped", completed: "Done" }[s], () => run("orders/status", { order_id: o.id, status: s, note: msg.value.trim() }, "Updated. The customer was told in the chat.")));
+    if (!["cancelled", "refunded", "completed"].includes(st)) acts.push(btn("Cancel order", async () => {
+      if (await confirmIt("Cancel order", `Cancel order ${o.reference_id}? Any open payment request is cancelled too.`, "Cancel order", "danger")) run("orders/cancel", { order_id: o.id }, "Cancelled."); }, "ghost danger"));
+    box.replaceChildren(h("div", { class: "row" }, h("b", { class: "grow" }, (o.contact_name || "No customer chosen") + (o.contact_phone ? "  ·  " + phone(o.contact_phone) : "")), orderPill(st)),
+      ...(o.items || []).map(i => h("div", { class: "row" }, h("span", { class: "grow" }, i.quantity + " × " + i.name), m(i.line_paise))), ...sums,
+      h("div", { class: "row" }, h("b", { class: "grow" }, "Total"), h("b", null, m(o.total_paise))), o.note ? h("p", { class: "small mute" }, "Note: " + o.note) : null,
+      h("div", { class: "sect" }, "Payments"),
+      ...(pays.length ? pays.map(p => h("div", { class: "row", title: ["failed", "expired"].includes(p.status) ? p.last_error || "" : "" },
+        h("span", { class: "grow small" }, [PAY_HOW[p.provider] || p.provider, m(p.amount_paise), (p.method || "").toUpperCase(), p.refunded_paise ? m(p.refunded_paise) + " given back" : "", when(p.paid_at || p.created_at)].filter(Boolean).join("  ·  ")), payPill(p.status),
+        ["created", "pending"].includes(p.status) && p.link_url ? btn("Copy link", () => navigator.clipboard.writeText(p.link_url).then(() => toast("Copied the payment link.")), "ghost small") : null,
+        ["created", "pending"].includes(p.status) ? btn("Check", () => run("payments/check", { payment_id: p.id }, "Checked."), "ghost small") : null,
+        ["captured", "partially_refunded"].includes(p.status) ? btn("Give money back…", async () => { if (await refundDialog(p.id)) { say("Recorded."); draw((await api("orders/get", { order_id: o.id })).order); } }, "ghost small") : null))
+        : [h("p", { class: "small mute" }, "No payment asked for yet.")]),
+      h("label", { class: "f" }, h("span", null, "Tell the customer"), msg), h("div", { class: "row" }, ...acts), err);
+  }
+  api("orders/get", { order_id: orderId }).then(r => draw(r.order)).catch(e => box.replaceChildren(note(e.message, "bad")));
+  await modal("Order", box, [["Close", null, "primary"]]);
 }
-async function productsView(body) {
-  const list = (await api("catalog/list")).products || [];
-  const edit = p => form(p ? "Edit product" : "New product", [{ key: "name", label: "Name", value: p && p.name, required: true }, { key: "price", label: "Price (₹)", value: p ? p.price_paise / 100 : "", required: true },
-      { key: "sale_price", label: "Sale price (₹, optional)", value: p && p.sale_price_paise ? p.sale_price_paise / 100 : "" }, { key: "retailer_id", label: "Your item code", value: p && p.retailer_id },
-      { key: "category", label: "Category", value: p && p.category }, { key: "description", label: "Description", type: "textarea", value: p && p.description },
-      { key: "image_url", label: "Picture link", value: p && p.image_url }, { key: "url", label: "Web page", value: p && p.url }, { key: "available", label: "In stock", type: "check", value: p ? p.available : true }],
-    "Save", async v => { if (!v.sale_price) delete v.sale_price; await api("catalog/save", p ? { ...v, id: p.id } : v); toast("Saved."); productsView(body); return true; });
-  body.replaceChildren(h("div", { class: "bar" }, h("span", { class: "mute grow" }, "Products customers can see and order inside WhatsApp."),
-      btn("Bring from Meta", async () => { const r = await act("catalog/pull", {}, "Brought from Meta."); if (r) productsView(body); }),
-      btn("Send to Meta", () => act("catalog/push", {}, "Sent to Meta.")),
-      btn("Import CSV", async () => { const v = await form("Import products", [{ key: "file", label: "CSV with name, price, retailer_id…", type: "file", accept: ".csv" }], "Import"); if (v && v.file) { const r = await act("catalog/import", { csv: await fileText(v.file) }); if (r) { toast("Imported."); productsView(body); } } }),
-      btn("Send the catalogue", async () => { const id = await pickContact("Send your catalogue to"); if (id) act("catalog/send", { kind: "catalog", contact_id: id, body: "Here is our catalogue." }, "Sent."); }),
-      btn("New product", () => edit(null), "primary")),
-    table([["Product", p => h("div", null, h("b", null, p.name), h("div", { class: "small mute" }, p.retailer_id || ""))], ["Price", p => p.sale_price_paise ? h("span", null, h("s", { class: "faint" }, money(p.price_paise)), " ", money(p.sale_price_paise)) : money(p.price_paise)],
-           ["Category", p => p.category || ""], ["Stock", p => p.available ? pill("In stock", "good") : pill("Out of stock", "bad")], ["At Meta", p => p.synced_at ? when(p.synced_at) : "Not sent yet"],
-           ["", p => h("div", { class: "row" }, btn("Send", async () => { const id = await pickContact("Send " + p.name + " to"); if (id) act("catalog/send", { kind: "product", retailer_id: p.retailer_id, contact_id: id, body: "" }, "Sent."); }, "small"),
-             btn("Delete", async () => { if (await confirmIt("Delete " + p.name + "?", "It comes off your WhatsApp shop.", "Delete", "danger") && await act("catalog/delete", { product_id: p.id }, "Deleted.")) productsView(body); }, "small danger"))]],
-      list, edit));
-}
-async function ordersView(body) {
-  const list = (await api("orders/list")).orders || [];
-  const open = async o => {
-    const STAT = [["draft", "Draft"], ["awaiting_payment", "Waiting for payment"], ["paid", "Paid"], ["packed", "Packed"], ["shipped", "Shipped"], ["delivered", "Delivered"], ["cancelled", "Cancelled"]];
-    const msg = h("input", { placeholder: "Message to the customer (optional)" });
-    await modal("Order " + o.reference_id, h("div", null, h("p", null, (o.contact_name || "") + " · " + phone(o.contact_phone)),
-      table([["Item", i => i.name], ["Qty", i => i.quantity], ["Each", i => money(i.unit_paise)], ["Total", i => money(i.line_paise)]], o.items || []),
-      h("p", null, "Tax " + money(o.tax_paise) + " · Shipping " + money(o.shipping_paise) + " · ", h("b", null, "Total " + money(o.total_paise))),
-      h("div", { class: "row" }, "Status:", status(o.status)), h("label", { class: "f" }, h("span", null, "Move to"), h("select", { id: "st" }, STAT.map(([v, l]) => h("option", { value: v, selected: v === o.status }, l)))), msg),
-      [["Close", null], ["Cancel order", async () => { if (await act("orders/cancel", { order_id: o.id }, "Cancelled.")) { ordersView(body); return true; } }, "danger"],
-       ["Ask for payment", async () => { if (await act("payments/request", { order_id: o.id, send: true }, "Payment link sent.")) { ordersView(body); return true; } }],
-       ["Save", async d => { if (await act("orders/status", { order_id: o.id, status: d.querySelector("#st").value, note: msg.value.trim() }, "Saved.")) { ordersView(body); return true; } }, "primary"]]);
+// RefundDialog: payments/get, then give back through Razorpay or just record it
+async function refundDialog(paymentId) {
+  let p; try { p = (await api("payments/get", { payment_id: paymentId })).payment; } catch (e) { toast(e.message, true); return false; }
+  const left = p.amount_paise - (p.refunded_paise || 0), cur = p.currency;
+  const amount = h("input", { value: (left / 100).toFixed(2), inputmode: "decimal" }), speed = h("select", null, h("option", { value: "normal" }, "Normal (about 5 to 7 days)"), h("option", { value: "instant" }, "Instant, when the bank allows it"));
+  const reason = h("input", { placeholder: "For your records" }), err = h("div");
+  const go = async recordOnly => {
+    const v = Number(amount.value); if (!(v > 0) || Math.round(v * 100) > left) { err.replaceChildren(note("Write an amount up to " + money(left, cur) + ".", "bad")); return undefined; }
+    try { await api("payments/refund", { payment_id: p.id, amount: amount.value.trim(), speed: speed.value, reason: reason.value.trim(), record_only: recordOnly }); return true; }
+    catch (e) { err.replaceChildren(note(e.message, "bad")); return undefined; }
   };
-  body.replaceChildren(h("div", { class: "bar" }, h("span", { class: "grow" }), btn("New order", async () => {
-      const products = (await api("catalog/list")).products || [];
-      const id = await pickContact("New order for"); if (!id) return;
-      const v = await form("Items", [...products.map(p => ({ key: "q:" + p.retailer_id, label: p.name + " · " + money(p.sale_price_paise || p.price_paise), type: "number", value: 0, min: 0 })),
-        { key: "shipping", label: "Shipping (₹)", value: "0" }, { key: "discount", label: "Discount (₹)", value: "0" }, { key: "note", label: "Note" }], "Make order");
-      if (!v) return;
-      const items = Object.entries(v).filter(([k, q]) => k.startsWith("q:") && q > 0).map(([k, q]) => ({ retailer_id: k.slice(2), quantity: q }));
-      if (!items.length) return toast("Add at least one item.", true);
-      if (await act("orders/create", { contact_id: id, items, shipping: v.shipping, discount: v.discount, ...(v.note ? { note: v.note } : {}) }, "Order made.")) ordersView(body);
-    }, "primary")),
-    table([["Order", o => h("b", null, o.reference_id)], ["Customer", o => o.contact_name || phone(o.contact_phone)], ["Items", o => (o.items || []).map(i => i.quantity + " × " + i.name).join(", ")],
-           ["Total", o => money(o.total_paise)], ["Status", o => status(o.status)], ["When", o => when(o.created_at)]], list, open));
+  return !!await modal("Give money back", h("div", null, h("p", { class: "mute" }, `Received ${money(p.amount_paise, cur)} for order ${p.reference_id || ""}.`),
+    h("label", { class: "f" }, h("span", null, "Amount (Rs)"), amount, h("small", null, "Up to " + money(left, cur) + ", what is left of this payment.")),
+    h("label", { class: "f" }, h("span", null, "How fast"), speed), h("label", { class: "f" }, h("span", null, "Reason"), reason),
+    h("p", { class: "small mute" }, "If you already refunded this in your Razorpay dashboard, record it instead."), err),
+    [["Cancel", null], ["I refunded it elsewhere — just record it", () => go(true)], ["Give it back", () => go(false), "primary"]]);
 }
-async function paymentsView(body) {
-  const [d, list] = await Promise.all([api("payments/dashboard"), api("payments/list").then(r => r.payments || [])]);
-  const stat = (v, l) => h("div", { class: "stat" }, h("b", null, v), h("span", null, l));
-  body.replaceChildren(h("div", { class: "stats" }, stat(money(d.received_paise), d.received_count + " received"), stat(money(d.refunded_paise), "given back"), stat(money((d.pending || {}).paise), (d.pending || {}).count + " waiting"),
-      stat(d.abandoned || 0, "carts left"), stat((d.conversion_percent || 0) + "%", "of orders paid")),
-    h("div", { class: "bar" }, h("span", { class: "grow" }), btn("Remind people who did not pay", () => act("payments/retarget", {}, "Reminders sent."))),
-    table([["Order", p => p.reference_id], ["Customer", p => p.contact_name || phone(p.contact_phone)], ["Amount", p => money(p.amount_paise) + (p.refunded_paise ? " (−" + money(p.refunded_paise) + ")" : "")],
-           ["Status", p => status(p.status)], ["How", p => p.method || ""], ["When", p => when(p.paid_at || p.created_at)],
-           ["", p => h("div", { class: "row" }, btn("Check", async () => { if (await act("payments/check", { payment_id: p.id }, "Checked.")) paymentsView(body); }, "small"),
-             p.link_url ? btn("Link", () => openOutside(p.link_url), "small") : null,
-             p.status === "captured" ? btn("Give back", async () => {
-               const v = await form("Give money back", [{ key: "amount", label: "How much (₹)", value: (p.amount_paise - p.refunded_paise) / 100 }, { key: "reason", label: "Why" },
-                 { key: "speed", label: "Speed", type: "select", options: [["normal", "Normal (free)"], ["optimum", "Instant if possible (Razorpay charges)"]] }, { key: "record_only", label: "I already gave it back myself; just note it", type: "check" }], "Give back");
-               if (v && await act("payments/refund", { payment_id: p.id, ...v }, "Done.")) paymentsView(body);
-             }, "small") : null)]], list));
-}
-async function shopSettings(body) {
-  const c = (await api("commerce/config/get")).config || {};
-  const fields = [{ key: "catalog_id", label: "Meta catalogue ID", value: c.catalog_id }, { key: "catalog_name", label: "Catalogue name", value: c.catalog_name }, { key: "currency", label: "Currency", value: c.currency || "INR" },
-    { key: "tax_percent", label: "Tax %", value: c.tax_percent }, { key: "shipping", label: "Shipping (₹)", value: (c.shipping_paise || 0) / 100 }, { key: "order_expiry_hours", label: "An unpaid order expires after (hours)", value: c.order_expiry_hours },
-    { key: "gateway", label: "Payments through", type: "select", value: c.gateway, options: [["razorpay", "Razorpay payment links"], ["meta", "WhatsApp Pay (Meta)"], ["", "None — I collect myself"]] },
-    { key: "payment_configuration", label: "WhatsApp Pay configuration name (for WhatsApp Pay)", value: c.payment_configuration || "" },
-    { key: "razorpay_key_id", label: "Razorpay key ID", value: c.razorpay_key_id || "" },
-    { key: "razorpay_secret", label: "Razorpay key secret" + (c.razorpay_secret_set ? " (saved — leave empty to keep)" : ""), type: "password" },
-    { key: "razorpay_webhook_secret", label: "Razorpay webhook secret" + (c.razorpay_webhook_set ? " (saved — leave empty to keep)" : ""), type: "password" }];
-  const box = h("div", null, fields.map(field));
-  body.replaceChildren(h("div", { class: "card" }, c.ready ? note("Your shop is ready to take payments.", "good") : note("Fill these in to take payments on WhatsApp."), box,
-    c.webhook_url ? h("p", { class: "small" }, "In Razorpay, send webhooks to: ", h("code", null, c.webhook_url), " ", btn("Copy", () => navigator.clipboard.writeText(c.webhook_url).then(() => toast("Copied.")), "small link")) : null,
-    h("div", { class: "row end" }, btn("Save", async () => { const v = readFields(box, fields); if (!v.razorpay_secret) delete v.razorpay_secret; if (!v.razorpay_webhook_secret) delete v.razorpay_webhook_secret; if (await act("commerce/config/save", v, "Saved.")) shopSettings(body); }, "primary"))));
-}
-
 // ═════════════════════════════ Forms ═════════════════════════════
-PAGES.forms = {
-  title: "Forms", feature: "forms",
-  async render(root, args) {
-    if (args.form_id) return formEditor(root, args.form_id);
-    const [list, resp] = await Promise.all([api("forms/list").then(r => r.forms || []), api("forms/responses", {}).then(r => r.responses || []).catch(() => [])]);
-    root.replaceChildren(h("div", { class: "bar" }, h("span", { class: "mute grow" }, "Forms open inside the chat: an enquiry, a booking, feedback. Answers come here."),
-      btn("New form", async () => {
-        const t = (await api("forms/templates")).templates || [];
-        const v = await form("New form", [{ key: "template", label: "Start from", type: "select", options: [["", "An empty form"], ...t.map(x => [x.key, x.name + " — " + x.about])] }], "Make it");
-        if (!v) return;
-        const r = await act("forms/create", v.template ? { template: v.template } : { name: "New form", screens: [{ id: "SCREEN_A", title: "Your details", button: "Send", texts: [], fields: [] }] }, "Made.");
-        if (r) go("forms", { form_id: r.form.id });
-      }, "primary")),
-      table([["Form", f => h("b", null, f.name)], ["Kind", f => (f.categories || []).join(", ").toLowerCase().replace(/_/g, " ")], ["Status", f => status(f.status || (f.published_at ? "published" : "draft"))],
-             ["", f => h("div", { class: "row" }, btn("Send", () => sendForm(f), "small"), btn("Copy", async () => { if (await act("forms/duplicate", { form_id: f.id }, "Copied.")) go("forms"); }, "small"),
-               btn("Answers CSV", async () => { const r = await act("forms/export", { form_id: f.id }); if (r) download(f.name + ".csv", r.csv || ""); }, "small"),
-               btn("Delete", async () => { if (await confirmIt("Delete " + f.name + "?", "Its answers stay in the CSV you downloaded, if any.", "Delete", "danger") && await act("forms/delete", { form_id: f.id }, "Deleted.")) go("forms"); }, "small danger"))]],
-        list, f => go("forms", { form_id: f.id })),
-      h("h3", null, "Latest answers"), table([["Form", r => r.form], ["Who", r => r.contact_name || (r.answers || {}).name || ""], ["Answers", r => Object.entries(r.answers || {}).map(([k, v]) => k + ": " + v).join(" · ")], ["When", r => when(r.created_at)]], resp));
-  },
-};
-async function sendForm(f) {
-  const id = await pickContact("Send " + f.name + " to"); if (!id) return;
-  const v = await form("Send " + f.name, [{ key: "body", label: "Message with it", value: "Please fill this in." }, { key: "button", label: "Button words", value: "Open" }], "Send");
-  if (v) act("forms/send", { form_id: f.id, contact_id: id, ...v }, "Sent.");
-}
+PAGES.forms = { title: "Forms", feature: "forms" };                  // render: shop.js
 const FIELD_KINDS = [["text", "Short answer"], ["paragraph", "Long answer"], ["phone", "Phone"], ["email", "Email"], ["number", "Number"], ["date", "Date"], ["dropdown", "Pick one (list)"],
                      ["radio", "Pick one (buttons)"], ["checkbox", "Pick several"], ["optin", "Agree box"]];
-async function formEditor(root, id) {
-  const f = (await api("forms/get", { form_id: id })).form;
-  const screens = JSON.parse(JSON.stringify(f.screens || []));
-  const name = h("input", { value: f.name }), box = h("div");
-  const draw = () => box.replaceChildren(...screens.map((s, si) => h("div", { class: "card" },
-    h("div", { class: "row" }, h("b", null, "Screen " + (si + 1)), h("input", { value: s.title || "", oninput: e => s.title = e.target.value, style: "max-width:320px" }), h("span", { class: "grow" }),
-      screens.length > 1 ? btn("Remove screen", () => { screens.splice(si, 1); draw(); }, "small danger") : null),
-    h("label", { class: "f" }, h("span", null, "Words at the top"), h("textarea", { rows: 2, oninput: e => s.texts = e.target.value ? [{ style: "body", text: e.target.value }] : [] }, (s.texts || []).map(t => t.text).join("\n"))),
-    ...(s.fields || []).map((fd, fi) => h("div", { class: "flow-node row" },
-      h("select", { onchange: e => fd.kind = e.target.value }, FIELD_KINDS.map(([v, l]) => h("option", { value: v, selected: v === fd.kind }, l))),
-      h("input", { value: fd.label || "", placeholder: "Question", oninput: e => { fd.label = e.target.value; if (!fd.name) fd.name = e.target.value.toLowerCase().replace(/\W+/g, "_").slice(0, 40); }, style: "max-width:260px" }),
-      ["dropdown", "radio", "checkbox"].includes(fd.kind) ? h("input", { value: (fd.options || []).map(o => o.title).join(", "), placeholder: "Choices, separated by commas",
-        oninput: e => fd.options = e.target.value.split(",").map(x => x.trim()).filter(Boolean).map(t => ({ id: t.toLowerCase().replace(/\W+/g, "_"), title: t })), style: "max-width:260px" }) : null,
-      h("label", { class: "check", style: "margin:0" }, h("input", { type: "checkbox", checked: !!fd.required, onchange: e => fd.required = e.target.checked }), "Needed"),
-      btn("✕", () => { s.fields.splice(fi, 1); draw(); }, "small danger"))),
-    h("div", { class: "row" }, btn("Add a question", () => { (s.fields = s.fields || []).push({ kind: "text", name: "", label: "", required: false }); draw(); }, "small"),
-      h("label", { class: "f", style: "margin:0" }, h("span", null, "Button"), h("input", { value: s.button || "Next", oninput: e => s.button = e.target.value, style: "width:140px" }))))),
-    btn("Add a screen", () => { screens.push({ id: "SCREEN_" + String.fromCharCode(65 + screens.length), title: "More", button: "Send", texts: [], fields: [] }); draw(); }, "small"));
-  draw();
-  const save = quiet => act("forms/update", { form_id: id, name: name.value.trim() || f.name, screens, categories: f.categories }, quiet ? null : "Saved.");
-  root.replaceChildren(h("div", { class: "bar" }, btn("← All forms", () => go("forms"), "small"), name, status(f.status || (f.published_at ? "published" : "draft")), h("span", { class: "grow" }),
-      btn("Check", async () => { if (!await save(true)) return; const r = await act("forms/check", { form_id: id }); if (r) info("Check", ...((r.issues || []).length ? r.issues.map(i => note(i.message || String(i), "bad")) : [note("No problems found.", "good")])); }),
-      btn("Preview", async () => { if (!await save(true)) return; const r = await act("forms/preview", { form_id: id }); if (r && (r.url || r.preview_url)) openOutside(r.url || r.preview_url); }),
-      btn("Save", () => save()), btn("Publish", async () => { if (await save(true) && await act("forms/publish", { form_id: id }, "Published. You can send it now.")) formEditor(root, id); }, "primary"),
-      f.published_at ? btn("Retire", async () => { if (await confirmIt("Retire this form?", "People who already have it can no longer send it.", "Retire", "danger") && await act("forms/retire", { form_id: id }, "Retired.")) formEditor(root, id); }) : null,
-      btn("Answers", async () => { const r = (await api("forms/responses", { form_id: id })).responses || []; info("Answers", table([["Who", x => x.contact_name || ""], ["Answers", x => Object.entries(x.answers || {}).map(([k, v]) => k + ": " + v).join(" · ")], ["When", x => when(x.created_at)]], r)); })),
-    box);
-}
+let formEditor;                                                       // settings.js
 
 // ═════════════════════════════ Analytics ═════════════════════════════
 let range = "30";
 PAGES.analytics = {
   title: "Analytics",
   async render(root) {
-    const until = new Date(), since = new Date(until - Number(range) * 86400e3);
-    const r = await api("reports/dashboard", { since: since.toISOString().slice(0, 19) + "Z", until: until.toISOString().slice(0, 19) + "Z" });
+    const span = isoDays(range), r = await api("reports/dashboard", span);
     const days = (r.overview || {}).days || [];
     const sum = k => days.reduce((a, d) => a + (d[k] || 0), 0);
     const stat = (v, l) => h("div", { class: "stat" }, h("b", null, v), h("span", null, l));
-    const dl = kind => btn("Download " + kind, async () => { const x = await act("reports/download", { kind, since: since.toISOString().slice(0, 19) + "Z", until: until.toISOString().slice(0, 19) + "Z" }); if (x) download(kind + ".csv", x.csv || ""); }, "small");
-    root.replaceChildren(h("div", { class: "bar" }, chips([["7", "7 days"], ["30", "30 days"], ["90", "90 days"]], range, v => { range = v; PAGES.analytics.render(root); }), h("span", { class: "grow" }),
+    const dl = kind => btn("Download " + kind, async () => { const x = await act("reports/download", { kind, ...span }); if (x) download(kind + ".csv", x.csv || ""); }, "small");
+    root.replaceChildren(h("div", { class: "bar" }, chips([["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["month", "This month"]], range, v => { range = v; PAGES.analytics.render(root); }), h("span", { class: "grow" }),
         r.can_download ? h("div", { class: "row" }, dl("messages"), dl("campaigns"), dl("agents")) : null),
       h("div", { class: "stats" }, stat(sum("sent"), "Sent"), stat(sum("delivered"), "Delivered"), stat(sum("read"), "Read"), stat(sum("received"), "Received"), stat(sum("failed"), "Failed"),
         stat(sum("new_chats"), "New chats"), stat(sum("new_contacts"), "New contacts"), stat(r.open_chats ?? 0, "Open chats now")),
@@ -544,16 +364,22 @@ function usageCard(u) {
 const SETTINGS = [["connection", "Connection"], ["test", "Test message"], ["team", "Team and inbox"], ["replies", "Quick replies"], ["media", "Media library"], ["tags", "Tags and attributes"],
   ["compliance", "Opt-in and opt-out"], ["profile", "Business profile"], ["plan", "Plan and usage"], ["acquire", "Links and QR"], ["bluetick", "Blue tick"], ["stores", "Stores"],
   ["developers", "Developers"], ["capi", "Meta conversions"], ["audit", "Audit log"], ["sso", "Single sign-on"], ["partner", "Branding and resellers"]];
+const SETTING_GROUPS = [["Your number", ["connection", "test", "profile", "bluetick", "acquire"]], ["Daily work", ["team", "replies", "media", "tags", "notifications", "compliance"]],
+  ["Plan and business", ["plan", "stores", "partner"]], ["Advanced", ["developers", "capi", "audit", "sso"]]];
 PAGES.settings = {
   title: "Settings",
   render(root, args) {
     const cur = SETTINGS.some(s => s[0] === args.section) ? args.section : "connection";
-    const body = h("div", null, loading());
-    root.replaceChildren(h("div", { class: "split" }, h("div", { class: "menu" }, SETTINGS.map(([k, l]) => h("button", { type: "button", class: k === cur ? "cur" : "", onclick: () => go("settings", { section: k }) }, l))), body));
+    const body = h("div", null, loading()), placed = SETTING_GROUPS.flatMap(g => g[1]);
+    const groups = [...SETTING_GROUPS, ["More", SETTINGS.map(s => s[0]).filter(k => !placed.includes(k))]].map(([g, ks]) => [g, SETTINGS.filter(s => ks.includes(s[0])).sort((a, b) => ks.indexOf(a[0]) - ks.indexOf(b[0]))]).filter(g => g[1].length);
+    const pick = h("select", { class: "menupick", "aria-label": "Settings page", onchange: () => go("settings", { section: pick.value }) }, groups.map(([g, ks]) => h("optgroup", { label: g }, ks.map(([k, l]) => h("option", { value: k }, l)))));      // phones
+    pick.value = cur;
+    root.replaceChildren(h("div", { class: "split" }, h("div", { class: "menu" }, groups.flatMap(([g, ks]) => [h("div", { class: "sect" }, g), ...ks.map(([k, l]) => h("button", { type: "button", class: k === cur ? "cur" : "", onclick: () => go("settings", { section: k }) }, l))])), pick, body));
     Promise.resolve(SECTION[cur](body)).catch(e => body.replaceChildren(note(e.message, "bad")));
   },
 };
 const card = (title, ...kids) => h("div", { class: "card" }, h("h3", null, title), ...kids);
+const scopeWords = s => ({ "messages:send": "Send messages", "messages:read": "Read messages", "template_messages:send": "Send template messages", "contacts:read": "Read contacts", "contacts:write": "Add and change contacts", "templates:read": "Read templates", "campaigns:read": "Read campaigns", "campaigns:write": "Create and send campaigns" })[s] || s;
 const SECTION = {
   async connection(b) {
     const n = await api("numbers/limits"), co = await api("coexistence/numbers").catch(() => ({ numbers: [] }));
@@ -678,13 +504,14 @@ const SECTION = {
   async developers(b) {
     const [k, w, ac] = await Promise.all([api("api_keys/list"), api("webhooks/list"), api("api_campaigns/list").catch(() => ({ campaigns: [] }))]);
     b.replaceChildren(card("API keys", h("p", { class: "mute small" }, "Let your own software send messages. Base address: ", h("code", null, k.base_url || "")),
-        table([["Name", x => h("b", null, x.name)], ["Can", x => (x.scopes || []).join(", ")], ["Made", x => when(x.created_at)], ["Last used", x => when(x.last_used_at) || "Never"],
-               ["", x => btn("Revoke", async () => { if (await confirmIt("Revoke " + x.name + "?", "Software using it stops working at once.", "Revoke", "danger") && await act("api_keys/revoke", { key_id: x.id }, "Revoked.")) SECTION.developers(b); }, "small danger")]], k.keys || []),
+        ...((k.keys || []).length ? k.keys.map(x => h("div", { class: "card" }, h("div", { class: "row" }, h("b", { class: "grow" }, x.name || ""), x.revoked_at ? pill("Revoked") : pill("Active", "good")), h("div", { class: "small mute" }, (x.prefix || "") + "…  ·  " + (x.last_used_at ? "last used " + when(x.last_used_at) : "never used")), h("div", { class: "small" }, (x.scopes || []).map(scopeWords).join(", ")),
+          x.revoked_at ? null : h("div", { class: "row end" }, btn("Revoke", async () => { if (await confirmIt("Revoke key", `Revoke “${x.name}”? Anything using it stops working at once. This can't be undone.`, "Revoke", "danger") && await act("api_keys/revoke", { key_id: x.id }, "Revoked.")) SECTION.developers(b); }, "ghost small danger")))) : [h("p", { class: "mute" }, "No keys yet.")]),
         h("div", { class: "row", style: "margin-top:10px" }, btn("New API key", async () => {
-          const v = await form("New API key", [{ key: "name", label: "Name", required: true }, ...(k.scopes || []).map(s => ({ key: "s:" + s, label: s, type: "check", value: s.endsWith(":read") })), { key: "rate", label: "Most calls a minute", type: "number", value: 60 }], "Make key");
+          const v = await form("New API key", [{ key: "name", label: "Name", required: true, placeholder: "What it is for, e.g. Website contact form" }, ...(k.scopes || []).map(s => ({ key: "s:" + s, label: scopeWords(s), type: "check" })), { key: "rate", label: "Limit (calls a minute)", type: "number", min: 1, max: 6000, value: 60, hint: "Calls beyond this in a minute are refused." }], "Create key",
+            x => (k.scopes || []).some(s => x["s:" + s]) ? x : "Choose at least one thing it may do.", "Choose what this key may do. You can't change it later — make a new key instead.");
           if (!v) return;
-          const r = await act("api_keys/create", { name: v.name, scopes: (k.scopes || []).filter(s => v["s:" + s]), rate_limit_per_minute: v.rate });
-          if (r) { await info("Your new key", note("Copy it now. It is shown only once.", "bad"), h("code", { style: "word-break:break-all" }, r.key || r.secret || ""), btn("Copy", () => navigator.clipboard.writeText(r.key || r.secret || "").then(() => toast("Copied.")), "small")); SECTION.developers(b); }
+          const r = await act("api_keys/create", { name: v.name, scopes: (k.scopes || []).filter(s => v["s:" + s]), rate_limit_per_minute: Math.min(6000, Math.max(1, v.rate || 60)) }), made = r && (r.key && typeof r.key === "object" ? r.key : r), secret = made && (made.secret || made.key || made.token || "");
+          if (r) { await info("The API key", note("Copy it now. This is the only time it is shown.", "bad"), h("code", { style: "word-break:break-all" }, secret), btn("Copy", () => navigator.clipboard.writeText(secret).then(() => toast("Copied.")), "small"), h("p", { class: "small mute" }, "Send it with each request as the header  Authorization: Bearer <key>.  Keep it out of web pages and shared files.")); SECTION.developers(b); }
         }, "primary"))),
       card("Webhooks", h("p", { class: "mute small" }, "Prism tells your server when something happens."),
         table([["Address", x => h("b", null, x.url)], ["Tells it about", x => (x.events || []).join(", ")], ["Status", x => x.enabled === false ? pill("Off") : pill("On", "good")],

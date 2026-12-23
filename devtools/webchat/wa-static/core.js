@@ -10,7 +10,11 @@ async function api(route, data = {}) {
   if (!j.ok) {
     const e = new Error(j.error || "That did not work.");
     e.reason = j.reason; e.detail = j.detail || {};
-    if (j.reason === "plan_feature" || j.reason === "plan_limit") offerPlan(e.message);
+    if (j.reason === "sso_required" && !api.signing) {           // the workspace asks everyone to sign in with the company account
+      api.signing = true;
+      ssoSignIn().then(who => { api.signing = false; if (who) go(current); });
+    }
+    if (j.reason === "plan_feature" || j.reason === "plan_limit") offerPlan(e.message, { ...(j.detail || {}), reason: j.reason });
     throw e;
   }
   return j.reply;
@@ -40,11 +44,13 @@ function h(tag, attrs, ...kids) {
   for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid instanceof Node ? kid : String(kid));
   return n;
 }
-const btn = (label, onclick, cls = "") => h("button", { class: cls, onclick, type: "button" }, label);
+// the red plus means "make something new"; Save, Send and Close are plain
+const MAKES = /^(\+|New|Add|Connect|Make|Upload|Start|Import|Create|Ready-made)/;
+const btn = (label, onclick, cls = "") => h("button", { class: cls + (/\bprimary\b/.test(cls) && !MAKES.test(label) ? " plain" : ""), onclick, type: "button" }, label);
 const pill = (text, kind = "") => h("span", { class: "pill " + kind }, text);
 const empty = (text, ...more) => h("div", { class: "empty" }, h("p", null, text), ...more);
 const note = (text, kind = "") => h("div", { class: "note " + kind }, text);
-const loading = () => h("p", { class: "mute" }, "Loading…");
+const loading = (text = "Loading…") => h("p", { class: "mute" }, text);
 
 let toastTimer = 0;
 function toast(text, bad = false) {
@@ -61,13 +67,19 @@ function when(iso) {
   if (s > 0 && s < 86400) return Math.round(s / 3600) + " h ago";
   return d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
-const money = (paise, cur = "INR") => (cur === "INR" ? "₹" : cur + " ") + ((paise || 0) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+const money = (paise, cur = "INR") => (cur === "INR" ? "₹" : cur + " ") + ((paise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0, maximumFractionDigits: 2 });
 const rupees = n => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 const phone = p => p ? "+" + String(p).replace(/^\+/, "") : "";
 const STATUS_KIND = { APPROVED: "good", done: "good", active: "good", captured: "good", paid: "good", live: "good", ACTIVE: "good", CONNECTED: "good",
   published: "good", delivered: "good", read: "good", PENDING: "warn", pending: "warn", scheduled: "info", sending: "info", draft: "", paused: "warn",
   awaiting_payment: "warn", REJECTED: "bad", failed: "bad", cancelled: "bad", expired: "bad", requesting: "warn", intervened: "info", PAUSED: "warn" };
-const status = s => pill(String(s || "").replace(/_/g, " ").toLowerCase(), STATUS_KIND[s] || "");
+const CAMPAIGN_WORDS = { draft: ["Draft", ""], scheduled: ["Scheduled", "info"], sending: ["Sending", "info"], paused: ["Paused", "warn"], done: ["Sent", "good"], cancelled: ["Cancelled", ""], failed: ["Failed", "bad"] };
+const campaignPill = s => pill(...(CAMPAIGN_WORDS[s] || [s || "—", ""]));
+const capital = s => String(s || "").replace(/_/g, " ").toLowerCase().replace(/^./, c => c.toUpperCase());
+const status = s => pill(capital(s), STATUS_KIND[s] || "");
+const quality = q => { const [w, k] = { GREEN: ["High", "good"], YELLOW: ["Medium", "warn"], RED: ["Low", "bad"] }[String(q || "").toUpperCase()] || ["Not rated yet", ""]; return pill(w, k); };
+const dateTime = iso => new Date(iso).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const dayWords = d => new Date(d + "T00:00").toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
 
 function chips(options, current, onchange) {
   const box = h("div", { class: "chips" });
@@ -79,11 +91,11 @@ function chips(options, current, onchange) {
 // a table: cols = [[label, row => text|Node], ...]
 function table(cols, rows, onRow, selected) {
   if (!rows.length) return empty("Nothing here yet.");
-  return h("table", null,
+  return h("table", { class: "cards" },          // on a phone each row is a card, with the column name beside each value
     h("thead", null, h("tr", null, cols.map(c => h("th", null, c[0])))),
     h("tbody", null, rows.map(r => h("tr", { class: (onRow ? "click " : "") + (selected && selected(r) ? "sel" : ""),
                                              onclick: onRow ? e => { if (!e.target.closest("button,input,a,select")) onRow(r); } : null },
-      cols.map(c => { const v = c[1](r); return h("td", null, v == null ? "" : v); })))));
+      cols.map(c => { const v = c[1](r); return h("td", { "data-label": c[0] || null, class: c[0] ? null : "acts" }, v == null ? "" : v); })))));
 }
 
 // ── dialogs ──
@@ -157,14 +169,18 @@ const openOutside = url => window.open(url, "_blank", "noopener");
 function bars(days, keys) {
   const W = 760, H = 180, pad = 22, max = Math.max(1, ...days.flatMap(d => keys.map(([k]) => d[k] || 0)));
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("class", "chart");
-  const step = (W - pad) / Math.max(1, days.length), bw = Math.max(2, step / (keys.length + 1));
+  svg.setAttribute("viewBox", `0 0 ${W} ${H - pad}`); svg.setAttribute("class", "chart"); svg.setAttribute("preserveAspectRatio", "none");
+  const step = (W - pad) / Math.max(1, days.length), bw = Math.min(26, Math.max(2, step / (keys.length + 1)));          // one busy day must not become a wall of red
   days.forEach((d, i) => keys.forEach(([k, , colour], j) => {
     const v = d[k] || 0, bh = (H - pad) * v / max, r = document.createElementNS(svg.namespaceURI, "rect");
     r.setAttribute("x", pad + i * step + j * bw); r.setAttribute("y", H - pad - bh); r.setAttribute("width", bw - 1); r.setAttribute("height", bh);
     r.setAttribute("fill", colour); const t = document.createElementNS(svg.namespaceURI, "title"); t.textContent = `${d.day}: ${v} ${k}`; r.append(t); svg.append(r);
   }));
-  return h("div", null, svg, h("div", { class: "row small mute" }, keys.map(([, label, colour]) => h("span", null, h("span", { style: `color:${colour}` }, "■ "), label))));
+  // the scale and the dates sit outside the drawing, so stretching it never stretches the letters
+  const day = d => /^\d{4}-\d\d-\d\d$/.test(d) ? new Date(d + "T12:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : String(d ?? "");
+  const every = Math.max(1, Math.ceil(days.length / 6)), marks = days.filter((d, i) => i % every === 0).map((d, i) => [day(d.day), Math.min(every, days.length - i * every)]);
+  const top = max >= 1000 ? Math.round(max).toLocaleString("en-IN") : String(Math.round(max));
+  return h("div", { class: "chartbox" }, h("small", { class: "mute" }, "Highest: " + top), svg, h("div", { class: "axis small mute" }, marks.map(([m, n]) => h("span", { style: `flex:${n} 0 0` }, m))), h("div", { class: "row small mute" }, keys.map(([, label, colour]) => h("span", null, h("span", { style: `color:${colour}` }, "■ "), label))));
 }
 
 // ── plan: a locked feature offers the bigger plan, as the desktop does ──
@@ -210,14 +226,22 @@ async function drawGuide() {
       h("span", { class: "tick" }, isDone ? "✓" : String(i + 1)), label)))));
 }
 
+// the connection pill at the right of the tabs: Live, Demo data, or unreachable
+function setConn(state) {
+  if (MODE === "demo") state = "demo";
+  const [text, kind] = { checking: ["Connecting…", ""], live: ["Live", "good"], demo: ["Demo data", "warn"], offline: ["Can't reach WhatsApp data", "bad"] }[state] || ["", ""];
+  const c = document.getElementById("conn"); if (c) { c.textContent = text; c.className = "pill " + kind; }
+}
 function go(tab, args = {}) {
   if (!PAGES[tab]) tab = "inbox";
   current = tab;
   const hash = "#" + tab + (args.section || args.sub ? "/" + (args.section || args.sub) : "");
   if (location.hash !== hash) history.replaceState(null, "", hash);
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("cur", b.dataset.tab === tab));
-  document.getElementById("help").textContent = HELP[tab] || "";
-  drawGuide();
+  document.getElementById("newCampaign").hidden = tab === "campaigns";          // that page has its own
+  const tabs = document.getElementById("tabs"), cur = tabs.querySelector(".cur");
+  if (cur) tabs.scrollLeft = cur.offsetLeft - tabs.offsetLeft - 40;
+  document.getElementById("allTabs").textContent = "☰ " + PAGES[tab].title;
   const main = document.getElementById("main");
   clearInterval(window.pollTimer);
   main.replaceChildren(loading());
@@ -239,15 +263,19 @@ window.addEventListener("message", async e => {
 window.PrismWA = { go, api, PAGES };
 
 async function start() {
-  document.getElementById("mode").replaceWith(MODE === "demo" ? pill("Sample data", "warn") : pill("Live", "good"));
+  setConn(MODE === "demo" ? "demo" : "checking");
   try { PLAN = await api("usage/plan"); } catch (e) { /* the tabs still open; a locked action explains itself */ }
+  if (PLAN.label) document.getElementById("plans").textContent = "✧ " + (PLAN.next_plan ? PLAN.label + " · Upgrade" : PLAN.label + " plan");
   const has = f => !f || !PLAN.features || !PLAN.features.length || PLAN.features.includes(f);
   const tabs = document.getElementById("tabs");
   for (const key of ORDER) {
     const p = PAGES[key];
-    tabs.append(h("button", { type: "button", "data-tab": key, onclick: () => go(key) }, h("span", { class: "ti" }, ICONS[key] || ""), p.title, has(p.feature) ? null : h("i", null, "🔒")));
+    tabs.append(h("button", { type: "button", "data-tab": key, onclick: () => go(key), title: has(p.feature) ? "" : "Not part of your plan." },
+      has(p.feature) ? null : h("i", null, "🔒"), p.title, key === "inbox" ? h("span", { class: "count" }) : null));
   }
-  document.getElementById("plans").onclick = () => go("settings", { section: "plan" });
+  document.getElementById("allTabs").onclick = e => popMenu(e.currentTarget, ORDER.map(k => [(has(PAGES[k].feature) ? "" : "🔒 ") + PAGES[k].title, () => go(k)]));
+  document.getElementById("plans").onclick = () => comparePlans();
+  document.getElementById("aitools").onclick = () => go("automations", { sub: "agents" });
   document.getElementById("newCampaign").onclick = () => newCampaign();
   const back = document.getElementById("back");
   if (EMBEDDED) { back.hidden = false; back.onclick = () => parent.postMessage({ wa: "back" }, location.origin); }

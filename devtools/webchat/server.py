@@ -16,8 +16,13 @@ import sys
 import threading
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _StdServer
 from urllib.parse import parse_qs, unquote, urlsplit
+
+
+class ThreadingHTTPServer(_StdServer):
+    request_queue_size = 128      # the stdlib's 5 resets connections when a page asks for its ten files at once
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -102,6 +107,49 @@ def watch_mail(chat) -> None:
             logging.getLogger("prism.webchat").exception("mail check failed")
 
 
+def check_key(key: str, release=None) -> dict:
+    """Is this key good? The desktop's own activation and the server's own words. `release` frees another computer's seat first."""
+    import licensing
+    from licensing import store
+    try:
+        if release is not None:
+            licensing.release_device(key, int(release))
+        state = licensing.state()
+        if state.usable and store.load_key(licensing.user_dir()) == licensing.keyformat.normalise(key):
+            # already on this computer: the server allows few activations, so check it with a renewal, as the desktop does
+            import app_meta
+            state = licensing._apply(licensing.client.refresh(state.license_id, licensing.device_fingerprint(), app_version=app_meta.VERSION))
+        else:
+            state = licensing.activate(key)
+    except licensing.ServerError as e:
+        if e.code == "DEVICE_NOT_ACTIVATED":            # its seat was moved away since: take one again
+            store.clear(licensing.user_dir())
+            licensing.reload()
+            return check_key(key)
+        full = e.code == "SEAT_LIMIT_REACHED"
+        return {"ok": False, "text": e.message, "wrong": e.code == "INVALID_KEY",
+                "devices": (e.detail.get("devices") or []) if full else []}
+    except licensing.Unreachable:                       # as the desktop: a licence already on this computer keeps working offline
+        state = licensing.reload()
+        if not state.usable or store.load_key(licensing.user_dir()) != licensing.keyformat.normalise(key):
+            return {"ok": False, "wrong": False, "text": "Couldn't reach the licence server. Check this computer's internet connection and try again."}
+    if not state.usable:
+        return {"ok": False, "wrong": False, "text": state.message or "That key did not work."}
+    return {"ok": True, "text": "", "plan": plan()}
+
+
+def watch_licence() -> None:
+    """As the desktop: renew at the start and every ten minutes, so a new plan, an expiry or a withdrawn key is noticed."""
+    import licensing
+    while True:
+        try:
+            licensing.refresh(blocking=True)
+            licensing.reload()                          # also when offline: the date alone can end a licence
+        except Exception:                               # noqa: BLE001 — the next round tries again
+            logging.getLogger("prism.webchat").exception("licence refresh failed")
+        time.sleep(600)
+
+
 def plan() -> list:
     import licensing
     return [f for f in ("inbox", "email", "marketing", "leads", "reel") if licensing.has(f)]
@@ -154,7 +202,7 @@ def handler(chat, port: int, token: str, screen=None):
                 return self._send(403, b"", "text/plain")
             if self.path == "/":
                 with open(os.path.join(HERE, "page.html"), encoding="utf-8") as f:
-                    name = html.escape(chat.cfg()["inquiry"].get("company") or "there")
+                    name = html.escape(chat.cfg()["inquiry"].get("company") or "")
                     page = f.read().replace("__TOKEN__", token).replace("__NAME__", name)
                     page = page.replace("__PLAN__", json.dumps(plan())).replace("__HOSTED__", "true" if gate else "false")
                     return self._send(200, page.encode(), "text/html; charset=utf-8")
@@ -166,9 +214,10 @@ def handler(chat, port: int, token: str, screen=None):
             if self.path.startswith("/wa-static/"):
                 name = os.path.basename(self.path)
                 path = os.path.join(HERE, "wa-static", name)
-                if name.endswith(".js") and os.path.isfile(path):
+                kind = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}.get(os.path.splitext(name)[1])
+                if kind and os.path.isfile(path):
                     with open(path, "rb") as f:
-                        return self._send(200, f.read(), "text/javascript; charset=utf-8")
+                        return self._send(200, f.read(), kind)
             if self.path in ASSETS:                       # the app's own logo and font
                 name, kind = ASSETS[self.path]
                 with open(os.path.join(ROOT, "assets", name), "rb") as f:
@@ -263,8 +312,8 @@ def handler(chat, port: int, token: str, screen=None):
         def route(self, raw):
             try:
                 if self.path == "/activate" and gate:       # the front door asks: is this key good?
-                    reply = chat.submit("key", {"key": json.loads(raw).get("key", "")})
-                    return self._json({"ok": reply["text"].startswith("Prism key accepted"), "text": reply["text"]})
+                    asked = json.loads(raw)
+                    return self._json(check_key(str(asked.get("key", "")), asked.get("release")))
                 if self.path == "/upload":
                     from urllib.parse import unquote
                     return self._json(chat.upload(self.headers.get("X-Kind", ""),
@@ -293,6 +342,17 @@ def handler(chat, port: int, token: str, screen=None):
     return Handler
 
 
+def run_app(app) -> int:
+    """Qt's loop, then a clean way out: Qt aborts the process if a background worker is destroyed while it still runs."""
+    code = app.exec()
+    import workers
+    if not all([w.wait(5000) for w in list(workers._running)]):
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)                                      # one is stuck (a slow network call): leave without destroying it
+    return code
+
+
 def main() -> int:
     home = start_home()
     app, chat = make_chat(home)
@@ -312,12 +372,13 @@ def main() -> int:
     port = server.server_port                               # port 0 means "any free one"
     server.RequestHandlerClass = handler(chat, port, secrets.token_urlsafe(24), screen)
     threading.Thread(target=watch_mail, args=(chat,), daemon=True).start()
+    threading.Thread(target=watch_licence, daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
     print(f"Prism chat is at {url}   (data in {home})", flush=True)
     if "--no-browser" not in sys.argv:
         webbrowser.open(url)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return app.exec()                                       # the screens need Qt's own loop on this thread
+    return run_app(app)                                     # the screens need Qt's own loop on this thread
 
 
 if __name__ == "__main__":

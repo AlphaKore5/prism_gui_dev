@@ -80,11 +80,15 @@
   #try button { background:rgba(255,255,255,.75); font-weight:500; font-size:13px; }
   #wait { color:var(--mute); height:19px; font-size:13px; }
   body > footer { background:#000; color:#8b8b86; font-size:11px; text-align:right; padding:4px 16px; }
-  @media (max-width:760px) { nav { display:none; } }
+  #hello h1:empty { display:none; } #hello:has(h1:empty) .hi { font-size:36px; font-weight:700; }
+  #menu { display:none; }
+  @media (max-width:760px) { #menu { display:block; position:fixed; left:12px; top:12px; z-index:5; background:#fff; } nav { display:none; } nav.open { display:flex; position:fixed; inset:0 auto 0 0; z-index:6; margin:0; border-radius:0 18px 18px 0; box-shadow:0 0 60px rgba(0,0,0,.35); }
+    #scroll { padding-top:52px; } #live { padding-top:56px; } #hello { margin-top:3vh; } iframe { min-width:0; } }
 </style>
 </head>
 <body>
 <div id="frame">
+<button id="menu" type="button" aria-label="Open the menu">☰ Menu</button>
 <nav aria-label="Prism">
   <div class="brand"><img src="/logo.svg" alt=""><div><b>Prism</b><small>BY ALPHAKORE</small></div></div>
   <div class="head">WORK</div>
@@ -115,7 +119,7 @@
   <section id="wa" hidden><iframe id="waFrame" title="WhatsApp"></iframe></section>
   <div id="scroll">
     <section id="home">
-      <div id="hello"><p class="hi" id="greet">Hello,</p><h1>__NAME__,</h1><p class="sub">Let's turn ideas <em>into outcomes.</em></p></div>
+      <div id="hello"><p class="hi" id="greet">Hello,</p><h1>__NAME__</h1><p class="sub">Let's turn ideas <em>into outcomes.</em></p></div>
       <div id="log" class="col" aria-live="polite"></div>
     </section>
     <section id="panel" hidden><div class="col"><h2 id="title"></h2>
@@ -174,6 +178,7 @@ function show(page) {
   if (!live) { livePage = ""; clearInterval(liveTimer); }
   $("#home").hidden = page !== "home"; $("#panel").hidden = page === "home";
   $("#composer").hidden = page !== "home";
+  $("#menu").hidden = page === "whatsapp";          // that page has its own way back
   $("#timer").hidden = page !== "inquiries";
   document.querySelectorAll("nav button").forEach(b => b.id !== "new" && b.classList.toggle("cur", b.dataset.page === page));
 }
@@ -287,8 +292,10 @@ document.querySelectorAll("nav button[data-soon]").forEach(b => b.onclick = () =
 document.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => pick(b.dataset.pick));
 document.querySelectorAll("#try button").forEach(b => b.onclick = () => { $("#box").value = b.textContent; $("#bar").requestSubmit(); });
 $("#new").onclick = () => { show("home"); log.replaceChildren(); $("#hello").hidden = false; call("/do", { do: "hello", args: {} }); };
+const nav = $("nav"); $("#menu").onclick = e => { e.stopPropagation(); nav.classList.add("open"); };          // phones: the menu slides in
+document.addEventListener("click", () => nav.classList.remove("open"));
 const hour = new Date().getHours();
-$("#greet").textContent = hour < 12 ? "Good morning," : hour < 17 ? "Good afternoon," : "Good evening,";
+$("#greet").textContent = (hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening") + ($("#hello h1").textContent ? "," : "");
 
 // ── the real desktop screen ─────────────────────────────────────────────
 async function openLive(page) {

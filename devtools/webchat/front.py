@@ -26,7 +26,12 @@ import threading
 import time
 import webbrowser
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _StdServer
+
+
+class ThreadingHTTPServer(_StdServer):
+    request_queue_size = 128      # the stdlib's 5 resets connections when a page asks for its ten files at once
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -39,19 +44,27 @@ keyformat = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(keyformat)
 
 LOGIN = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Prism</title><style>body{margin:0;height:100vh;display:grid;place-items:center;background:#EEEDEA;font:15px system-ui,sans-serif}
-form{background:#fff;border:1px solid #E6E5E1;border-radius:18px;padding:28px;width:340px;max-width:90vw}
+<title>Prism</title><style>body{margin:0;min-height:100vh;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;background:#EEEDEA;font:15px system-ui,sans-serif}
+form{background:#fff;border:1px solid #E6E5E1;border-radius:18px;padding:28px;width:340px;max-width:calc(100vw - 32px);box-sizing:border-box}h2{margin:0 0 14px}
 input,button{box-sizing:border-box;width:100%;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid #D8D7D2;margin-top:10px}
-button{background:#111110;color:#fff;cursor:pointer}p{color:#6B6A65;min-height:20px}</style>
+button{background:#111110;color:#fff;cursor:pointer}p{color:#6B6A65;min-height:20px}#d button{background:#fff;color:#111110;text-align:left}</style>
 <form><h2>Prism</h2><label for="k">Enter your Prism key</label><input id="k" type="password" autocomplete="off" required>
-<button>Open Prism</button><p id="m" role="status"></p></form><script>
-document.querySelector("form").onsubmit = async e => {
-  e.preventDefault();
-  const m = document.querySelector("#m"); m.textContent = "Checking your key…";
-  const r = await fetch("/login", { method: "POST", headers: { "X-Login": "1" }, body: JSON.stringify({ key: document.querySelector("#k").value }) });
+<button>Open Prism</button><p id="m" role="status"></p><div id="d"></div></form><script>
+document.querySelector("form").onsubmit = e => { e.preventDefault(); login(); };
+async function login(release) {
+  const m = document.querySelector("#m"), d = document.querySelector("#d"); m.textContent = "Checking your key…"; d.replaceChildren();
+  const r = await fetch("/login", { method: "POST", headers: { "X-Login": "1" }, body: JSON.stringify({ key: document.querySelector("#k").value, release }) });
   const out = await r.json();
-  if (out.ok) location.reload(); else m.textContent = out.text;
-};</script></html>"""
+  if (out.ok) return location.reload();
+  m.textContent = out.text;
+  const seats = (out.devices || []).filter(x => x.id != null);
+  if (seats.length) d.append("Pick the computer you no longer use. Its place moves to this one.");
+  for (const x of seats) {
+    const b = document.createElement("button"); b.type = "button";
+    b.textContent = (x.label || x.platform || "Unnamed computer") + (x.last_seen ? " · last used " + new Date(x.last_seen * 1000).toLocaleDateString() : "");
+    b.onclick = () => login(x.id); d.append(b);
+  }
+}</script></html>"""
 
 
 class Front:
@@ -126,31 +139,34 @@ class Front:
         finally:
             conn.close()
 
-    def login(self, typed: str) -> tuple[str, str]:
-        """(cookie, "") when the key is good, ("", why) when it is not."""
+    def login(self, typed: str, release=None) -> tuple[str, dict]:
+        """(cookie, {}) when the key is good, ("", {"text": why, "devices": seats to free}) when it is not."""
         key = keyformat.normalise(typed)
         if not keyformat.is_well_formed(key):
-            return "", "That does not look like a Prism key. Please check it."
+            return "", {"text": "That does not look like a Prism key. Please check it."}
         with self.lock:
             self.wrong = [t for t in self.wrong if time.time() - t < 600]
             if len(self.wrong) >= 10:
-                return "", "Too many wrong keys. Try again in ten minutes."
+                return "", {"text": "Too many wrong keys. Try again in ten minutes."}
             space = hashlib.sha256(key.encode()).hexdigest()[:24]
             home = os.path.join(self.spaces, space)
             new = not os.path.exists(os.path.join(home, "active"))
             port = self.start(space)
-            _status, _kind, raw, _tag = self.ask(port, "POST", "/activate", json.dumps({"key": key}).encode())
+            _status, _kind, raw, _tag = self.ask(port, "POST", "/activate", json.dumps({"key": key, "release": release}).encode())
             answer = json.loads(raw)
+            if answer.get("ok") and ONLY_WHATSAPP and "marketing" not in answer.get("plan", []):
+                answer = {"ok": False, "text": "Your key works, but WhatsApp is not in its plan. Ask us to add it."}
             if not answer.get("ok"):
-                self.wrong.append(time.time())
+                if answer.get("wrong"):                         # no internet or no free seat is not a guess at a key
+                    self.wrong.append(time.time())
                 if new:                                         # nothing of anyone's was ever in it
                     self.stop(space)
                     shutil.rmtree(home, ignore_errors=True)
-                return "", answer.get("text", "That key did not work.")
+                return "", {"text": answer.get("text") or "That key did not work.", "devices": answer.get("devices") or []}
             open(os.path.join(home, "active"), "w").close()
             cookie = secrets.token_urlsafe(32)
             self.sessions[cookie] = space
-            return cookie, ""
+            return cookie, {}
 
 
 def handler(front: Front, port: int):
@@ -216,10 +232,11 @@ def handler(front: Front, port: int):
                 front.sessions.pop(self._cookie(), None)
                 return self._send(200, b"{}", cookie="")
             try:
-                cookie, why = front.login(str(json.loads(body or b"{}").get("key", ""))[:100])
+                asked = json.loads(body or b"{}")
+                cookie, why = front.login(str(asked.get("key", ""))[:100], asked.get("release"))
             except Exception as e:                          # noqa: BLE001
-                cookie, why = "", str(e)
-            self._send(200, json.dumps({"ok": bool(cookie), "text": why}).encode(), cookie=cookie or None)
+                cookie, why = "", {"text": str(e)}
+            self._send(200, json.dumps({"ok": bool(cookie), **why}).encode(), cookie=cookie or None)
 
     return Handler
 

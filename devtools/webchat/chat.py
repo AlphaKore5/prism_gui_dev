@@ -119,6 +119,8 @@ class Chat(More):
         self.pending, self.asking = None, ""      # a fresh screen: no old question a "yes" could answer
         first = self.next_question("Namaste, I am Prism Today. A few questions first, asked only once. ")
         if first:
+            if licensing.has("marketing"):       # the dashboard needs none of these answers, so nobody has to finish them first
+                first["buttons"] = [*(first.get("buttons") or []), B("Open WhatsApp", "view", name="whatsapp")]
             return first
         todo = self.missing_setup()
         if todo:

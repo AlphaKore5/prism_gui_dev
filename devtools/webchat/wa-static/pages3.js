@@ -8,7 +8,7 @@ const statBox = (v, l) => h("div", { class: "stat" }, h("b", null, v ?? 0), h("s
 const pct = n => Math.round(Number(n || 0)) + "%";
 const count = n => Number(n || 0).toLocaleString("en-IN");
 const iso = d => d.toISOString().slice(0, 19) + "Z";          // the server's form: 2026-12-23T10:00:00Z
-const isoDays = d => { const until = new Date(Date.now() + 1000), since = new Date(until - Number(d) * 864e5); since.setUTCHours(0, 0, 0, 0); return { since: iso(since), until: iso(until) }; };
+const isoDays = d => { const until = new Date(Date.now() + 1000), since = new Date(until - ((Number(d) || 30) - 1) * 864e5); if (d === "month") since.setTime(Date.UTC(until.getUTCFullYear(), until.getUTCMonth(), 1)); since.setUTCHours(0, 0, 0, 0); return { since: iso(since), until: iso(until) }; };
 
 // a file from the Media Library, or a new upload; resolves {id, filename} or null
 function pickAsset(kind, title) {
@@ -68,23 +68,31 @@ function templateEditor(t, done) {
   const comps = (t && t.components) || [], part = type => comps.find(c => c.type === type) || {};
   const head = part("HEADER"), body = part("BODY"), carousel = part("CAROUSEL"), offerC = part("LIMITED_TIME_OFFER");
   let kind = carousel.cards ? "carousel" : offerC.limited_time_offer ? "offer" : head.format && head.format !== "TEXT" ? head.format.toLowerCase() : "text";
-  const btnLines = (part("BUTTONS").buttons || (carousel.cards ? (((carousel.cards[0] || {}).components || []).find(c => c.type === "BUTTONS") || {}).buttons : []) || [])
-    .filter(b => b.type !== "OTP").map(b => b.type === "QUICK_REPLY" ? b.text : b.type === "COPY_CODE" ? "COPY_CODE|" + (b.example || "") : b.type + "|" + b.text + "|" + (b.url || b.phone_number || "")).join("\n");
-  const name = h("input", { value: t ? t.name : "", placeholder: "diwali_offer" });
+  const nameNote = h("div", { class: "small mute" }), name = h("input", { value: t ? t.name : "", placeholder: "diwali_offer", maxlength: 512, disabled: !!(t && t.id), oninput: () => {
+    const want = name.value.toLowerCase().replace(/[\s-]+/g, "_"), bad = [...new Set(want.match(/[^a-z0-9_]/g) || [])], clean = want.replace(/[^a-z0-9_]/g, "");
+    if (clean !== name.value) name.value = clean; nameNote.textContent = bad.length ? `Removed ${bad.join(" ")} — a name can only use a to z, 0 to 9 and underscores.` : ""; changed(); } });
   const cat = sel([["MARKETING", "Marketing — offers, news, reminders"], ["UTILITY", "Utility — orders, bookings, updates"], ["AUTHENTICATION", "Authentication — one-time codes"]], t ? t.category : "MARKETING", () => redraw());
-  const lang = sel([["en_US", "English"], ["en", "English (plain)"], ["en_GB", "English (UK)"], ["hi", "Hindi"], ["gu", "Gujarati"], ["mr", "Marathi"], ["ta", "Tamil"], ["te", "Telugu"], ["kn", "Kannada"], ["bn", "Bengali"], ["ml", "Malayalam"], ["pa", "Punjabi"], ["ur", "Urdu"], ["ar", "Arabic"]], t ? t.language : "en_US");
+  const lang = sel([["en_US", "English"], ["en", "English (plain)"], ["en_GB", "English (UK)"], ["hi", "Hindi"], ["gu", "Gujarati"], ["mr", "Marathi"], ["ta", "Tamil"], ["te", "Telugu"], ["kn", "Kannada"], ["bn", "Bengali"], ["ml", "Malayalam"], ["pa", "Punjabi"], ["ur", "Urdu"], ["ar", "Arabic"]], t ? t.language : "en_US", () => changed()); lang.disabled = !!(t && t.id);
   const validity = h("select");
   const kindSel = sel(TPL_KINDS, kind, v => { kind = v; if (MEDIA.includes(v)) sample.setKind(v); redraw(); });
-  const headerText = h("input", { value: head.format === "TEXT" ? head.text || "" : "", placeholder: "Optional heading. May hold one {{1}}." });
+  const headerText = h("input", { value: head.format === "TEXT" ? head.text || "" : "", maxlength: 60, placeholder: "Optional heading. May hold one {{1}}.", oninput: () => headSample.hidden = !/\{\{/.test(headerText.value) });
   const headerSample = h("input", { value: ((head.example || {}).header_text || [""])[0], placeholder: "Sample for the heading's {{1}}" });
-  const sample = samplePicker(MEDIA.includes(kind) ? kind : "image", ((head.example || {}).header_handle || [""])[0], () => {});
+  const headSample = lab("Sample for the heading", headerSample); headSample.hidden = !/\{\{/.test(headerText.value);
+  const sample = samplePicker(MEDIA.includes(kind) ? kind : "image", ((head.example || {}).header_handle || [""])[0], () => changed());
   const offerMedia = sel([["image", "Picture"], ["video", "Video"]], head.format === "VIDEO" ? "video" : "image", v => sample.setKind(v));
   const offerText = h("input", { value: (offerC.limited_time_offer || {}).text || "", maxlength: 16, placeholder: "e.g. Diwali sale (up to 16 letters)" });
   const countdown = h("input", { type: "checkbox", checked: (offerC.limited_time_offer || {}).has_expiration !== false });
   const bodyEl = h("textarea", { rows: 6, placeholder: "Hello {{1}}, our offer on {{2}} ends Friday." }, body.text || "");
-  const samples = h("input", { value: (((body.example || {}).body_text || [[]])[0] || []).join(", "), placeholder: "A sample for each {{n}}, separated by commas" });
-  const footer = h("input", { value: part("FOOTER").text || "", placeholder: "Optional small grey line" });
-  const buttons = h("textarea", { rows: 3, placeholder: "Plain words make a quick reply.\nURL|Visit us|https://… makes a link.\nPHONE_NUMBER|Call us|+9198… makes a call button.\nCOPY_CODE|DIWALI20 makes a copy-code button." }, btnLines);
+  const sampleVals = {}, samplesBox = h("div"), bodyCount = h("div", { class: "small mute" }), first = ((body.example || {}).body_text || [[]])[0] || []; varsOf(body.text || "").forEach((n, i) => sampleVals[n] = first[i] || "");
+  const drawSamples = () => { const ns = varsOf(bodyEl.value); bodyCount.textContent = `${bodyEl.value.length} of 1024 characters`; if (samplesBox.dataset.ns === ns.join()) return; samplesBox.dataset.ns = ns.join();
+    samplesBox.replaceChildren(...(ns.length ? [h("div", { class: "small mute" }, "Sample values — Meta's reviewers read the message with these filled in.")] : []), ...ns.map(n => h("div", { class: "row", style: "flex-wrap:nowrap;margin:4px 0" }, h("b", { style: "min-width:44px" }, "{{" + n + "}}"), h("input", { value: sampleVals[n] || "", "aria-label": "Sample for " + n, oninput: e => sampleVals[n] = e.target.value })))); };
+  const footer = h("input", { value: part("FOOTER").text || "", maxlength: 60, placeholder: "Optional small grey line" });
+  // three button rows: a kind, the words, and what it opens
+  const had = part("BUTTONS").buttons || (((carousel.cards || [])[0] || {}).components || []).filter(c => c.type === "BUTTONS").flatMap(c => c.buttons || []), rowsB = [0, 1, 2].map(i => {
+    const b = had.filter(x => x.type !== "OTP")[i] || {}, words = h("input", { value: b.type === "COPY_CODE" ? "" : b.text || "", maxlength: 25, placeholder: "Button words" }), val = h("input", { value: b.type === "COPY_CODE" ? [].concat(b.example || "")[0] : b.url || b.phone_number || "" });
+    const k = sel([["", "No button"], ["QUICK_REPLY", "Quick reply"], ["URL", "Visit website"], ["PHONE_NUMBER", "Call phone"], ["COPY_CODE", "Copy code"]], b.type || "", () => { shape(); changed(); }), shape = () => { words.hidden = !k.value || k.value === "COPY_CODE"; val.hidden = !["URL", "PHONE_NUMBER", "COPY_CODE"].includes(k.value);
+      val.placeholder = { URL: "https://…  (end with {{1}} to add something per person)", PHONE_NUMBER: "+919812345678", COPY_CODE: "FEST25" }[k.value] || ""; }; shape();
+    return { k, words, val, node: h("div", { class: "row two", style: "margin:4px 0" }, h("div", null, k), words, val) }; }), buttons = h("div", null, rowsB.map(r => r.node));
   // carousel: 2–10 cards, each a picture or video and a short text, sharing the buttons
   const cardKind = sel([["image", "Pictures"], ["video", "Videos"]], (((carousel.cards || [])[0] || {}).components || []).some(c => c.format === "VIDEO") ? "video" : "image", v => cards.forEach(c => c.sample.setKind(v)));
   const cards = [], cardsBox = h("div");
@@ -107,7 +115,8 @@ function templateEditor(t, done) {
 
   function redraw() {
     const keep = validity.value; validity.replaceChildren(...validityChoices(cat.value).map(([v, l]) => h("option", { value: v }, l)));
-    validity.value = keep && [...validity.options].some(o => o.value === keep) ? keep : String(t && t.ttl_seconds || -1); if (!validity.value) validity.value = "-1";
+    const own = t && (t.ttl_seconds || t.message_send_ttl_seconds); if (own && ![...validity.options].some(o => o.value === String(own))) validity.append(h("option", { value: own }, own + " seconds"));
+    validity.value = keep && [...validity.options].some(o => o.value === keep) ? keep : String(t && (t.ttl_seconds || t.message_send_ttl_seconds) || -1); if (!validity.value) validity.value = "-1";
     if (cat.value === "AUTHENTICATION") {
       const m = otp.mode.value;
       fields.replaceChildren(note("Meta writes the words of a code message: “<code> is your verification code.”"), lab("How the code reaches the customer", otp.mode), lab("Button words", otp.text),
@@ -119,24 +128,20 @@ function templateEditor(t, done) {
     }
     const media = MEDIA.includes(kind) || kind === "offer";
     fields.replaceChildren(lab("Type", kindSel),
-      kind === "text" ? h("div", null, lab("Heading", headerText), lab("Sample for the heading", headerSample)) : null,
+      kind === "text" ? h("div", null, lab("Heading", headerText), headSample) : null,
       kind === "offer" ? h("div", null, lab("Picture or video", offerMedia), lab("Offer words", offerText), h("label", { class: "check" }, countdown, "Show a countdown to when it ends")) : null,
       media ? lab("Sample for Meta", sample.node) : null,
       kind === "location" ? note("The map pin is chosen when you send it.") : null,
-      lab(kind === "carousel" ? "Message above the cards" : "Message", bodyEl), lab("Samples for the {{n}} blanks", samples),
+      lab(kind === "carousel" ? "Message above the cards" : "Message", bodyEl, bodyCount), samplesBox,
       kind !== "carousel" ? lab("Footer", footer) : null,
       kind === "carousel" ? h("div", null, lab("Cards show", cardKind), cardsBox) : null,
-      lab(kind === "carousel" ? "Buttons on every card (up to 2)" : "Buttons", buttons));
+      h("div", { class: "f" }, h("span", null, kind === "carousel" ? "Buttons on every card (up to 2)" : "Buttons"), buttons));
   }
   redraw();
 
-  const buttonParts = () => buttons.value.split("\n").map(s => s.trim()).filter(Boolean).map(line => {
-    const [k, a, b] = line.split("|").map(s => (s || "").trim());
-    if (k === "URL") return { type: "URL", text: a, url: b };
-    if (k === "PHONE_NUMBER") return { type: "PHONE_NUMBER", text: a, phone_number: b };
-    if (k === "COPY_CODE") return { type: "COPY_CODE", example: a };
-    return { type: "QUICK_REPLY", text: line };
-  });
+  const buttonParts = () => rowsB.filter(r => r.k.value).slice(0, kind === "carousel" ? 2 : 3).map(r => { const text = r.words.value.trim(), v = r.val.value.trim();
+    return r.k.value === "URL" ? { type: "URL", text, url: v, ...(/\{\{/.test(v) ? { example: [v.replace(/\{\{\s*\w+\s*\}\}/g, "sample")] } : {}) } : r.k.value === "PHONE_NUMBER" ? { type: "PHONE_NUMBER", text, phone_number: v }
+      : r.k.value === "COPY_CODE" ? { type: "COPY_CODE", text: "Copy code", example: v } : { type: "QUICK_REPLY", text }; });
   const data = () => {
     const base = { name: name.value.trim(), language: lang.value, category: cat.value };
     if (validity.value !== "-1") base.ttl_seconds = Number(validity.value);
@@ -150,7 +155,7 @@ function templateEditor(t, done) {
     const c = [], hp = kind === "carousel" ? null : kind === "offer" ? headerPart(offerMedia.value, sample.handle) : headerPart(kind, sample.handle, headerText.value, headerSample.value);
     if (hp) c.push(hp);
     const bp = { type: "BODY", text: bodyEl.value.trim() };
-    if (varsOf(bodyEl.value).length) bp.example = { body_text: [samples.value.split(",").map(s => s.trim()).filter(Boolean)] };
+    if (varsOf(bodyEl.value).length) { const filled = varsOf(bodyEl.value).map(n => (sampleVals[n] || "").trim()).filter(Boolean); if (filled.length) bp.example = { body_text: [filled] }; }
     c.push(bp);
     if (kind === "offer") c.push({ type: "LIMITED_TIME_OFFER", limited_time_offer: { text: offerText.value.trim(), has_expiration: countdown.checked } });
     if (kind !== "carousel" && footer.value.trim()) c.push({ type: "FOOTER", text: footer.value.trim() });
@@ -160,28 +165,50 @@ function templateEditor(t, done) {
     base.components = c;
     return base;
   };
-  return modal(t && t.id ? "Edit template" : "New template", h("div", null, lab("Name (small letters, numbers and _)", name), lab("Kind", cat), lab("Language", lang),
-      lab("Meta may keep trying to deliver it for", validity), fields, err),
-    [["Cancel", null], ["Send to Meta", async () => {
-      if (sample.busy || cards.some(c => c.sample.busy)) { err.replaceChildren(note("Wait for the sample to reach Meta.", "bad")); return undefined; }
-      if (cat.value !== "AUTHENTICATION" && (MEDIA.includes(kind) || kind === "offer") && !sample.handle) { err.replaceChildren(note("Choose a sample file for Meta first.", "bad")); return undefined; }
-      if (kind === "carousel" && cat.value !== "AUTHENTICATION" && cards.some(c => !c.sample.handle)) { err.replaceChildren(note("Every card needs a sample " + cardKind.value + ".", "bad")); return undefined; }
-      try {
-        const d = data(), lint = await api("templates/lint", d), bad = (lint.issues || []).filter(i => i.severity === "error");
-        if (bad.length) { err.replaceChildren(...bad.map(i => note(i.message, "bad"))); return undefined; }
-        await api("templates/create", d);
-        toast("Sent to Meta. It usually takes a few minutes to approve."); if (done) done(); return true;
-      } catch (e) { err.replaceChildren(note(e.message, "bad")); return undefined; }
-    }, "primary"]]);
+  const verdict = h("div"), preview = h("div", { class: "preview" }); let timer = 0, token = 0, linted = false, submit = null;
+  const auth = () => cat.value === "AUTHENTICATION", missing = () => {
+    if (!name.value.trim()) return "Give the template a name to continue.";
+    if (sample.busy || cards.some(c => c.sample.busy)) return "Wait for the sample to reach Meta.";
+    if (auth()) return "";
+    if (varsOf(bodyEl.value).some(n => !(sampleVals[n] || "").trim()) || (kind === "text" && /\{\{/.test(headerText.value) && !headerSample.value.trim())) return "Fill in a sample value for each {{number}} to continue.";
+    if (((MEDIA.includes(kind) || kind === "offer") && !sample.handle) || (kind === "carousel" && cards.some(c => !c.sample.handle))) return "Choose a sample file for Meta's reviewers to continue.";
+    return ""; };
+  function changed() {
+    if (!submit) return;
+    drawSamples(); const d = data();
+    preview.replaceChildren(auth() ? h("div", { class: "wa" }, h("div", { class: "bubble out wa-msg" }, "123456 is your verification code." + (otp.security.checked ? " For your security, do not share this code." : "")))
+      : !bodyEl.value.trim() && !headerText.value.trim() ? h("p", { class: "mute small" }, "Your message appears here as you type.") : waBubble(d, n => (sampleVals[n] || "").trim() || "{{" + n + "}}"));
+    linted = false; submit.disabled = true; clearTimeout(timer); const mine = ++token;
+    if (!d.name && !bodyEl.value.trim() && !auth()) return verdict.replaceChildren(note("Meta's rules are checked here as you type."));
+    timer = setTimeout(async () => {
+      let issues; try { issues = (await api("templates/lint", d)).issues || []; } catch (e) { if (mine === token && verdict.isConnected) { verdict.replaceChildren(note("Couldn't check this just now — " + e.message, "bad")); submit.disabled = !!missing(); } return; }
+      if (mine !== token) return;
+      const errors = issues.filter(i => i.severity === "error"), rest = issues.filter(i => i.severity !== "error"), need = missing(); linted = !errors.length; submit.disabled = !linted || !!need;
+      verdict.replaceChildren(h("div", { class: "note " + (errors.length ? "bad" : issues.length || need ? "" : "good") }, h("b", null, errors.length ? "Meta would refuse this" : rest.length ? "Worth a look" : need || "Nothing Meta is known to refuse — ready to submit"),
+        [...errors, ...rest].map(i => h("div", null, "• " + i.message)), issues.length && need ? h("div", null, need) : null));
+    }, 450);
+  }
+  const resend = !!(t && t.id), start = !t ? h("div", { class: "row", style: "margin-bottom:8px" }, h("span", { class: "small mute" }, "Get a head start:"), btn("Browse the library", () => { box.closest("dialog").remove(); templateLibrary(done); }, "small"), btn("✦ Write with AI", () => { box.closest("dialog").remove(); templateAI(done); }, "small"))
+    : resend && String(t.status).toUpperCase() === "REJECTED" ? h("div", { class: "row", style: "margin-bottom:8px" }, btn("✦ Fix it with AI", () => { box.closest("dialog").remove(); templateFix(t, done); }, "small")) : null;
+  const box = h("div", { class: "wizard", oninput: changed, onchange: changed }, h("div", null, start, lab("Name", name, nameNote), lab("Language", lang), lab("Category", cat, h("small", { class: "mute" }, "Meta decides the final category from what the message says.")),
+      lab("Meta may keep trying to deliver it for", validity), fields), h("div", null, h("div", { class: "small mute", style: "margin-bottom:6px" }, "How it will look"), preview, verdict, err));
+  const out = modal(resend ? "Edit and resubmit" : "New template", box, [["Cancel", null], [resend ? "Resubmit to Meta" : "Submit to Meta", async () => {
+    submit.disabled = true; submit.textContent = "Submitting…";
+    try { await api("templates/create", data()); toast("Sent to Meta. Approval usually takes a few minutes to a day."); done && done(); return true; }
+    catch (e) { err.replaceChildren(note(e.message, "bad"), ...((e.detail || {}).issues || []).map(i => note(i.message || String(i), "bad"))); submit.disabled = false; submit.textContent = resend ? "Resubmit to Meta" : "Submit to Meta"; return undefined; }
+  }, "primary"]]);
+  submit = [...box.closest("dialog").querySelectorAll(".foot button")].pop(); changed();
+  return out;
 }
 
 // a template drawn as a WhatsApp message; sample(n) fills blank {{n}}
 function waBubble(t, sample = n => "{{" + n + "}}") {
   const comps = t.components || [], part = k => comps.find(c => c.type === k) || {}, hd = part("HEADER"), fill = x => String(x || "").replace(/\{\{\s*(\w+)\s*\}\}/g, (_, n) => sample(n));
   const icon = { IMAGE: "🖼  Picture", VIDEO: "🎬  Video", DOCUMENT: "📄  Document", LOCATION: "📍  Map pin" }[hd.format];
-  const buttons = part("BUTTONS").buttons || [], cards = part("CAROUSEL").cards || [];
+  const offer = part("LIMITED_TIME_OFFER").limited_time_offer, buttons = part("BUTTONS").buttons || [], cards = part("CAROUSEL").cards || [];
   return h("div", { class: "wa" }, h("div", { class: "bubble out wa-msg" },
       icon ? h("div", { class: "wa-media" }, icon) : hd.text ? h("b", null, fill(hd.text)) : null,
+      offer ? h("div", { class: "small mute" }, "Limited-time offer · " + (offer.text || "")) : null,
       h("div", null, fill(part("BODY").text) || h("span", { class: "faint" }, "Your message")),
       part("FOOTER").text ? h("small", { style: "text-align:left" }, part("FOOTER").text) : null),
     cards.length ? h("div", { class: "row", style: "align-self:flex-end" }, cards.map((c, i) => h("div", { class: "wa-card" }, h("div", { class: "wa-media" }, "Card " + (i + 1)), ((c.components || []).find(x => x.type === "BODY") || {}).text || ""))) : null,
@@ -243,10 +270,65 @@ async function newCampaign(start = {}) {
   if (!templates.length) return info("No approved template", "A campaign sends an approved template. Make one in the Templates tab first.");
   const name = h("input", { value: start.name || "" }), tpl = h("select", null, templates.map((t, i) => h("option", { value: i }, t.name + " · " + t.language)));
   const fromNum = numbers.length > 1 ? sel([["", "Choose a number"], ...numbers.map(n => [n.id, n.display])], "") : null;
-  const who = h("select", null, start.retarget ? h("option", { value: "retarget" }, "From the earlier campaign") : null, h("option", { value: "all" }, "Everyone who can be messaged"),
-    segments.map(s => h("option", { value: "seg:" + s.id }, "Saved group: " + s.name)), h("option", { value: "tags" }, "People with tags…"));
+  const who = h("select", null, start.retarget ? h("option", { value: "retarget" }, "From the earlier campaign") : null,
+    start.audience ? h("option", { value: "picked" }, start.audienceText || "People I chose in Contacts") : null, h("option", { value: "all" }, "Everyone who has opted in"),
+    h("option", { value: "tags" }, "People with a tag…"), h("option", { value: "filter" }, "People who match a filter…"), h("option", { value: "file" }, "People from a file…"),
+    segments.map(s => h("option", { value: "seg:" + s.id }, "Saved group: " + s.name)));
   const tagBox = h("input", { placeholder: "Tags, separated by commas. You use: " + tags.join(", "), hidden: true });
-  who.onchange = () => tagBox.hidden = who.value !== "tags";
+  // the desktop's audience box: a filter or a file both end up as a filter; the reach line counts who can be messaged now
+  let audFilter = null;
+  const audText = h("span", { class: "grow small" }), audBtn = btn("Choose who", async () => {
+    if (who.value === "file") {
+      const tag = "campaign-" + new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+      await importContacts(null, tag);
+      audFilter = { field: "tags", op: "has", value: [tag] };
+    } else {
+      const defs = Object.fromEntries(attrs.map(a => [a.key, { type: a.type || "string", options: a.options }]));
+      const f = await filterDialog(audFilter || {}, { defs, tags, optedInOnly: true, segments: false });
+      if (f) audFilter = f;
+    }
+    drawWho();
+  }, "small");
+  const audRow = h("div", { class: "row", hidden: true }, audText, audBtn), reach = h("div", { class: "mute small" });
+  const saveGroup = btn("Save as a group", async () => {
+    const tg = tagBox.value.split(",").map(s => s.trim()).filter(Boolean);
+    if (!tg.length) return toast("Type at least one tag first.", true);
+    const v = await form("Save as a group", [{ key: "name", label: "Group name", required: true, value: tg.join(", ") }], "Save");
+    if (!v) return;
+    const r = await act("segments/save", { name: v.name, filter: { field: "tags", op: "has_any", value: tg } }, "Saved.");
+    if (r) { const id = r.segment_id || r.id; segments.push({ id, name: v.name }); who.append(h("option", { value: "seg:" + id }, "Saved group: " + v.name)); who.value = "seg:" + id; drawWho(); }
+  }, "small ghost");
+  let rt = 0, rtok = 0;
+  const countFilter = () => {
+    const v = who.value;
+    if (v === "picked") return start.audience.contact_ids ? { __ids__: start.audience.contact_ids } : start.audience.filter;
+    if (v.startsWith("seg:")) return { field: "segment", op: "in", value: v.slice(4) };
+    if (v === "filter" || v === "file") return audFilter || (v === "filter" ? { all: [] } : null);
+    if (v === "tags") { const tg = tagBox.value.split(",").map(s => s.trim()).filter(Boolean); return tg.length ? { field: "tags", op: "has_any", value: tg } : null; }
+    if (v === "retarget") return null;
+    return { all: [] };
+  };
+  const recount = () => { clearTimeout(rt); rt = setTimeout(async () => {
+    const f = countFilter(), tok = ++rtok;
+    if (!f) return reach.textContent = who.value === "tags" ? "Type a tag to see how many people have it." : "";
+    if (f.__ids__) return reach.textContent = (f.__ids__.length === 1 ? "1 person chosen" : f.__ids__.length + " people chosen") + ". Anyone opted out is left out when you press Check.";
+    try { const n = (await api("segments/count", { filter: f })).count || 0; if (tok === rtok) reach.textContent = n === 1 ? "1 person can be messaged right now." : n + " people can be messaged right now."; }
+    catch (e) { if (tok === rtok) reach.textContent = ""; }
+  }, 400); };
+  function drawWho() {
+    const v = who.value;
+    tagBox.hidden = v !== "tags"; saveGroup.hidden = v !== "tags";
+    audRow.hidden = !["filter", "file", "picked"].includes(v);
+    const defs = Object.fromEntries(attrs.map(a => [a.key, { type: a.type || "string" }]));
+    if (v === "filter") { audText.textContent = audFilter && !filterEmpty(audFilter) ? describeFilter(audFilter, defs) : "Everyone — add a condition to narrow it."; audBtn.hidden = false; audBtn.textContent = "Choose who"; }
+    else if (v === "file") { audText.textContent = audFilter ? describeFilter(audFilter, defs) : "Choose a spreadsheet of people to send to."; audBtn.hidden = false; audBtn.textContent = "Choose a file…"; }
+    else if (v === "picked") { const ids = start.audience.contact_ids; audText.textContent = ids ? (ids.length === 1 ? "1 person you chose in Contacts." : ids.length + " people you chose in Contacts.") : "The people you chose in Contacts: " + describeFilter(start.audience.filter, defs); audBtn.hidden = true; }
+    recount();
+  }
+  who.onchange = () => { if (who.value !== "filter" && who.value !== "file") audFilter = null; drawWho(); };
+  tagBox.oninput = recount;
+  if (start.audience) who.value = "picked";
+  setTimeout(drawWho, 0);
   const blanks = h("div"), preview = h("div", { class: "preview" });
   const SOURCES = [["first_name", "First name"], ["name", "Full name"], ["mobile", "Mobile number"], ["attribute", "A detail…"], ["static", "The same words for everyone"], ["tracked_link", "A link (we count clicks)"]];
   let mf = null;
@@ -269,6 +351,7 @@ async function newCampaign(start = {}) {
     preview.replaceChildren(waBubble(t, sample));
   };
   blanks.addEventListener("input", drawPreview); blanks.addEventListener("change", drawPreview);
+  if (start.template) { const i = templates.findIndex(t => t.name === start.template); if (i >= 0) tpl.value = i; }
   tpl.onchange = () => { drawBlanks(); drawPreview(); }; drawBlanks();
   const whenSel = sel([["now", "Send now"], ["later", "At a time I choose"], ["repeat", "Repeat"]], "now", () => drawWhen());
   const at = h("input", { type: "datetime-local" });
@@ -295,11 +378,27 @@ async function newCampaign(start = {}) {
     if (untilOn.checked) r.until = until.value;
     return r;
   };
-  const retry = h("input", { type: "checkbox", checked: true }), err = h("div");
+  const tries = h("input", { type: "number", min: 1, max: 3, value: 3, style: "width:70px", "aria-label": "How many times" }), gap = h("input", { type: "number", min: 5, max: 1440, value: 60, style: "width:80px", "aria-label": "Minutes apart" }), retryBox = h("div", { class: "row", hidden: true }, tries, "times,", gap, "minutes apart");
+  const retry = h("input", { type: "checkbox", onchange: () => retryBox.hidden = !retry.checked }), err = h("div"), lim = (el, a, b) => Math.min(b, Math.max(a, Math.round(Number(el.value)) || a));
+  const testTo = h("input", { placeholder: "Your phone, with country code — e.g. 919812345678", value: localStorage.getItem("waTestPhone") || "", "aria-label": "Phone to send a test to" }), testNote = h("div");
+  const testRow = h("div", { class: "card" }, h("div", { class: "row", style: "flex-wrap:nowrap" }, testTo, btn("Send me a test", async e => {
+    const t = templates[tpl.value], to = testTo.value.trim(), b = e.currentTarget, v = blanksNow(); if (!to) return testNote.replaceChildren(note("Type your own phone number first.", "bad")); if (typeof v === "string") return testNote.replaceChildren(note(v, "bad"));
+    b.disabled = true; try { await api("campaigns/test", { template_name: t.name, language: t.language || "en_US", variables: v, to, ...(fromNum && fromNum.value ? { number_id: fromNum.value } : {}) }); localStorage.setItem("waTestPhone", to); testNote.replaceChildren(note(`Sent. It should arrive on ${to} in a moment.`, "good")); }
+    catch (x) { testNote.replaceChildren(note(x.message, "bad")); } b.disabled = false; }, "small")), h("p", { class: "small mute" }, "One message, to this phone only, built exactly as the campaign would. Billed like any template message."), testNote);
+  const blanksNow = () => {                                  // what goes in each blank, or words saying what is missing
+    const t = templates[tpl.value], variables = {}, at_ = n => blanks.querySelector(`[name=${n}]`);
+    for (const n of [...varsOf(bodyText(t)), ...urlButtons(t).map(i => String(100 + i))]) {
+      const src = at_("src" + n).value, val = at_("val" + n).value.trim(), fb = at_("fb" + n).value.trim();
+      variables[n] = ["first_name", "name", "mobile"].includes(src) ? { source: "field", field: src, ...(fb && src !== "mobile" ? { default: fb } : {}) }
+        : src === "attribute" ? { source: "attribute", key: val, ...(fb ? { default: fb } : {}) } : src === "tracked_link" ? { source: "tracked_link", target: val } : { source: "static", value: val };
+    }
+    if (mf) { const hv = mf.value(); if (!hv) return "Choose the header " + headerMedia(t) + "."; variables.header = hv; }
+    return variables;
+  };
   // three short steps, the preview always beside them
-  const steps = [h("div", null, lab("Template", tpl), lab("Fill the blanks", blanks), lab("Name (only you see it)", name), fromNum ? lab("Send from", fromNum) : null),
-    h("div", null, lab("Who gets it", who, tagBox)),
-    h("div", null, lab("When", whenSel, whenBox), h("label", { class: "check" }, retry, "Try failed messages again (3 times, an hour apart)"))];
+  const steps = [h("div", null, lab("Template", tpl), lab("Fill the blanks", blanks), lab("Name (only you see it)", name), fromNum ? lab("Send from", fromNum) : null, testRow),
+    h("div", null, lab("Who gets it", who, tagBox, saveGroup, audRow), reach, h("p", { class: "mute small" }, "People who opted out are always left out.")),
+    h("div", null, lab("When", whenSel, whenBox), h("label", { class: "check" }, retry, "Try again for messages that fail"), retryBox)];
   const dots = h("div", { class: "steps" }), titles = ["1 · Message", "2 · Who", "3 · When"];
   let step = 0;
   const show = () => {
@@ -313,20 +412,19 @@ async function newCampaign(start = {}) {
   await modal("New campaign", h("div", { class: "wizard" }, h("div", null, dots, ...steps, err), h("div", null, h("div", { class: "small mute", style: "margin-bottom:6px" }, "How it will look"), preview)),
     [["Cancel", null], ["Back", () => { step = Math.max(0, step - 1); show(); return undefined; }], ["Next", async d => {
       if (step < 2) { step++; show(); return undefined; }
-      const t = templates[tpl.value], variables = {}, say = m => { err.replaceChildren(note(m, "bad")); return undefined; };
-      for (const n of [...varsOf(bodyText(t)), ...urlButtons(t).map(i => String(100 + i))]) {
-        const src = d.querySelector(`[name=src${n}]`).value, val = d.querySelector(`[name=val${n}]`).value.trim(), fb = d.querySelector(`[name=fb${n}]`).value.trim();
-        variables[n] = ["first_name", "name", "mobile"].includes(src) ? { source: "field", field: src, ...(fb && src !== "mobile" ? { default: fb } : {}) }
-          : src === "attribute" ? { source: "attribute", key: val, ...(fb ? { default: fb } : {}) } : src === "tracked_link" ? { source: "tracked_link", target: val } : { source: "static", value: val };
-      }
-      if (mf) { const hv = mf.value(); if (!hv) return say("Choose the header " + headerMedia(t) + "."); variables.header = hv; }
+      const t = templates[tpl.value], variables = blanksNow(), say = m => { err.replaceChildren(note(m, "bad")); return undefined; };
+      if (typeof variables === "string") return say(variables);
       if (fromNum && !fromNum.value) return say("You have more than one WhatsApp number. Choose which one sends this campaign.");
       let audience = {};
-      if (who.value === "retarget") { const r = start.retarget, leaf = { field: "campaign", op: r.action, campaign: String(r.campaign_id) };
+      if (who.value === "retarget") { const r = start.retarget, leaf = { field: "campaign", op: r.action, campaign: String(r.campaign_id), ...(r.button != null ? { button: r.button } : {}) };
         audience = { filter: r.negate ? { not: leaf } : leaf, segment_name: name.value.trim() || "Earlier campaign" }; }
       else if (who.value.startsWith("seg:")) { const s = segments.find(x => "seg:" + x.id === who.value); audience = { segment_id: s.id, segment_name: s.name }; }
-      else if (who.value === "tags") audience = { tags: tagBox.value.split(",").map(s => s.trim()).filter(Boolean) };
-      const data = { template_name: t.name, language: t.language || "en_US", audience, variables, retry: retry.checked ? { max: 3, delay_minutes: 60 } : { max: 0 } };
+      else if (who.value === "tags") { audience = { tags: tagBox.value.split(",").map(s => s.trim()).filter(Boolean) }; if (!audience.tags.length) return say("Type at least one tag."); }
+      else if (who.value === "picked") audience = { ...start.audience, segment_name: start.audienceText || "People I chose in Contacts" };
+      else if (who.value === "filter") audience = { filter: audFilter || { all: [] }, segment_name: "People who match a filter" };
+      else if (who.value === "file") { if (!audFilter) return say("Choose the file of people first."); audience = { filter: audFilter, segment_name: "People from a file" }; }
+      else audience = { tags: [] };
+      const data = { template_name: t.name, language: t.language || "en_US", audience, variables, retry: retry.checked ? { max: lim(tries, 1, 3), delay_minutes: lim(gap, 5, 1440) } : { max: 0 } };
       if (fromNum) data.number_id = fromNum.value;
       if (whenSel.value === "repeat") {
         const r = rule();
@@ -340,7 +438,7 @@ async function newCampaign(start = {}) {
       data.name = name.value.trim() || t.name + " · " + new Date().toLocaleString();
       if (whenSel.value === "later") { if (!at.value) return say("Choose when to send it."); data.schedule_at = at.value + ":00"; data.timezone = "Asia/Kolkata"; }
       if (localOn.checked) { data.local_time = localTime.value; data.timezone = data.timezone || "Asia/Kolkata"; }
-      try { const r = await api("campaigns/create", data); setTimeout(() => preflightAndLaunch(r.campaign_id), 0); return true; }
+      try { const r = await api("campaigns/create", data); setTimeout(() => preflightAndLaunch(r.campaign_id, data.schedule_at), 0); return true; }
       catch (e) { return say(e.message); }
     }, "primary"]]);
 }
@@ -363,22 +461,24 @@ async function startRepeat(label, config, r, draftId) {
 
 PAGES.campaigns.render = async function (root, args) {
   if (args.campaign_id) return campaignReport(root, args.campaign_id);
-  const [list, sch] = await Promise.all([api("campaigns/list").then(r => r.campaigns || []), api("schedules/list").then(r => r.schedules || []).catch(() => [])]);
+  const [list, sch] = await Promise.all([api("campaigns/list").then(r => (r.campaigns || []).filter(c => c.status !== "cancelled" || c.total)), api("schedules/list").then(r => r.schedules || []).catch(() => [])]);
   root.replaceChildren(h("div", { class: "bar" }, h("span", { class: "mute grow" }, "A campaign sends one approved template to many people at once."),
-      btn("Settings", campaignSettings), btn("New campaign", () => newCampaign(), "primary")),
+      btn("API campaigns", () => apiCampaigns()), btn("Settings", campaignSettings), btn("New campaign", () => newCampaign(), "primary")),
     sch.length ? h("div", { class: "card" }, h("h3", null, "Repeating"), table([["Name", s => h("b", null, s.name)], ["When", s => ruleWords(s.rule)],
-      ["Next", s => s.enabled ? (s.next_run_at ? new Date(s.next_run_at).toLocaleString() : "") : pill("Paused")], ["Sent so far", s => (s.runs || 0) + " times"],
-      ["", s => h("div", { class: "row" }, s.last_error ? pill("Last run failed", "bad") : null,
+      ["Next", s => s.enabled ? (s.next_run_at ? dateTime(s.next_run_at) : "") : pill("Paused")], ["Sent so far", s => (s.runs || 0) + " times"],
+      ["", s => h("div", { class: "row" }, s.last_error ? h("span", { class: "small errtext" }, "The last time it could not run: " + s.last_error) : null,
         h("label", { class: "check", style: "margin:0" }, h("input", { type: "checkbox", checked: !!s.enabled, onchange: e => act("schedules/set_enabled", { schedule_id: s.id, enabled: e.target.checked }, e.target.checked ? "Repeating again." : "Paused.").then(() => go("campaigns")) }), "On"),
         btn("Stop", async () => { if (await confirmIt("Stop “" + s.name + "”?", "Campaigns already sent stay in your history.", "Stop repeating", "danger") && await act("schedules/delete", { schedule_id: s.id }, "Stopped.")) go("campaigns"); }, "small danger"))]], sch)) : null,
-    table([["Name", c => h("b", null, c.name)], ["Template", c => c.template_name], ["Status", c => status(c.status)],
+    table([["Name", c => h("div", null, h("b", null, c.name || c.template_name), c.pause_reason === "category_change" ? h("div", { class: "small", style: "color:var(--warn-ink)" }, "Stopped because Meta changed this template from Utility to Marketing. Check the template, then start it again.") : null)], ["Template", c => c.template_name],
+           ["Status", c => c.kind === "api" ? h("span", null, pill("API", "info"), " ", c.status === "sending" ? pill("On", "good") : pill("Off")) : campaignPill(c.status)],
            ["Sent", c => (c.sent || 0) + " / " + (c.total || 0) + (c.failed ? " · " + c.failed + " failed" : "")],
-           ["When", c => c.schedule_at && c.status === "scheduled" ? "Goes " + new Date(c.schedule_at).toLocaleString() : when(c.created_at)],
+           ["When", c => c.schedule_at && c.status === "scheduled" ? "Goes " + dateTime(c.schedule_at) : when(c.created_at)],
            ["", c => h("div", { class: "row" },
-             c.status === "sending" ? btn("Pause", async () => { if (await act("campaigns/pause", { campaign_id: c.id }, "Paused.")) go("campaigns"); }, "small") : null,
+             c.status === "sending" && c.kind !== "api" ? btn("Pause", async () => { if (await act("campaigns/pause", { campaign_id: c.id }, "Paused.")) go("campaigns"); }, "small") : null,
              c.status === "paused" ? btn("Resume", async () => { if (await act("campaigns/resume", { campaign_id: c.id }, "Sending again.")) go("campaigns"); }, "small") : null,
-             c.status === "draft" ? btn("Check and send", () => preflightAndLaunch(c.id), "small") : null,
-             ["scheduled", "sending", "paused", "draft"].includes(c.status) ? btn("Cancel", async () => { if (await confirmIt("Cancel " + c.name + "?", "Messages not sent yet are not sent.", "Cancel campaign", "danger") && await act("campaigns/cancel", { campaign_id: c.id }, "Cancelled.")) go("campaigns"); }, "small danger") : null)]],
+             c.status === "draft" ? btn("Check and send", () => preflightAndLaunch(c.id, c.schedule_at), "small") : null,
+             c.status === "scheduled" ? btn("Change time", () => rescheduleCampaign(c), "small") : null,
+             ["scheduled", "sending", "paused", "draft"].includes(c.status) && c.kind !== "api" ? btn("Cancel", async () => { if (await confirmIt("Stop this campaign?", "Messages not yet sent will not go out.", "Cancel campaign", "danger") && await act("campaigns/cancel", { campaign_id: c.id }, "Cancelled.")) go("campaigns"); }, "small danger") : null)]],
       list, c => go("campaigns", { campaign_id: c.id })));
 };
 
@@ -423,7 +523,7 @@ function searchPicker(kind, accountOf, placeholder) {
   return { chosen, node: h("div", null, h("div", { class: "row" }, q, btn("Search", find, "small")), results, box) };
 }
 async function newAd(accounts, done) {
-  const audiences = await api("audiences/list").then(r => r.audiences || []).catch(() => []);
+  const numbers = await api("numbers/list").then(r => r.numbers || []).catch(() => []), audiences = await api("audiences/list").then(r => r.audiences || []).catch(() => []);
   const CTA = { website: [["LEARN_MORE", "Learn more"], ["SHOP_NOW", "Shop now"], ["SIGN_UP", "Sign up"], ["CONTACT_US", "Contact us"], ["GET_QUOTE", "Get a quote"], ["BOOK_TRAVEL", "Book now"], ["APPLY_NOW", "Apply now"], ["DOWNLOAD", "Download"], ["ORDER_NOW", "Order now"], ["SUBSCRIBE", "Subscribe"], ["GET_OFFER", "Get offer"]],
     leadform: [["SIGN_UP", "Sign up"], ["LEARN_MORE", "Learn more"], ["GET_QUOTE", "Get a quote"], ["APPLY_NOW", "Apply now"], ["SUBSCRIBE", "Subscribe"], ["CONTACT_US", "Contact us"]] };
   let kind = "ctwa";
@@ -431,20 +531,20 @@ async function newAd(accounts, done) {
   const accountOf = () => account.value;
   const kindSel = sel([["ctwa", "A chat on WhatsApp — people tap and a chat opens"], ["website", "Visits to my website"], ["leadform", "A form on Facebook — people leave their details"]], kind, v => { kind = v; drawKind(); });
   const f = { name: h("input"), message: h("textarea", { rows: 3 }), headline: h("input"), description: h("input"), cta: h("select"),
-    number: h("input", { placeholder: "Your WhatsApp number, e.g. 919876543210" }), welcome: h("input", { value: "Hi! I saw your ad and would like to know more." }),
+    number: h("input", { value: String((numbers[0] || {}).display || "").replace(/\D/g, ""), placeholder: "Your WhatsApp number, e.g. 919876543210" }), welcome: h("input", { value: "Hi! I saw your ad and would like to know more." }),
     breakers: h("textarea", { rows: 3, placeholder: "Up to 4 questions people can tap, one per line" }),
     link: h("input", { placeholder: "https://…" }), pixel: h("input", { placeholder: "Meta pixel ID (optional)" }), landing: h("input", { type: "checkbox" }),
     privacy: h("input", { placeholder: "Your privacy policy page (needed)" }), thanks: h("input", { placeholder: "Thank-you page (optional)" }), customQ: h("input", { placeholder: "Your own question (optional)" }),
-    countries: h("input", { value: "IN" }), ageMin: h("input", { type: "number", value: 18, min: 18, max: 65, style: "width:80px" }), ageMax: h("input", { type: "number", value: 65, min: 18, max: 65, style: "width:80px" }),
-    gender: sel([["", "Everyone"], ["1", "Men"], ["2", "Women"]], ""), daily: h("input", { type: "number", value: 300, min: 1 }), total: h("input", { type: "number", value: 5000, min: 1 }),
+    countries: h("input", { value: "IN" }), ageMin: h("input", { type: "number", value: 25, min: 18, max: 65, style: "width:80px" }), ageMax: h("input", { type: "number", value: 60, min: 18, max: 65, style: "width:80px" }),
+    gender: sel([["", "Everyone"], ["1", "Men"], ["2", "Women"]], ""), daily: h("input", { type: "number", value: 500, min: 1 }), total: h("input", { type: "number", value: 5000, min: 1 }),
     budgetKind: sel([["daily", "A budget per day"], ["total", "A total budget"]], "daily", () => drawBudget()), startNow: h("input", { type: "checkbox", checked: true }),
-    start: h("input", { type: "datetime-local" }), endOn: h("input", { type: "checkbox" }), end: h("input", { type: "datetime-local" }), autoPlace: h("input", { type: "checkbox", checked: true, onchange: () => drawPlaces() }) };
+    start: h("input", { type: "datetime-local" }), endOn: h("input", { type: "checkbox" }), end: h("input", { type: "datetime-local", value: new Date(Date.now() + 8 * 864e5 - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16) }), autoPlace: h("input", { type: "checkbox", checked: true, onchange: () => drawPlaces() }) };
   const qs = Object.fromEntries([["FULL_NAME", "Full name"], ["PHONE", "Phone"], ["EMAIL", "Email"], ["CITY", "City"], ["COMPANY_NAME", "Company"]].map(([k, l]) => [k, { l, b: h("input", { type: "checkbox", checked: k === "FULL_NAME" || k === "PHONE" }) }]));
   const plat = Object.fromEntries([["facebook", "Facebook"], ["instagram", "Instagram"], ["audience_network", "Audience Network (other apps)"], ["messenger", "Messenger"]].map(([k, l]) => [k, { l, b: h("input", { type: "checkbox", checked: k === "facebook" || k === "instagram" }) }]));
   const aud = audiences.map(a => ({ a, show: h("input", { type: "checkbox" }), hide: h("input", { type: "checkbox" }) }));
   const places = searchPicker("geo", accountOf, "A city, state or country"), interests = searchPicker("interests", accountOf, "e.g. Real estate"), behaviours = searchPicker("behaviors", accountOf, "e.g. Small business owners");
   let picture = null; const picName = h("span", { class: "small mute" }, "No picture");
-  const kindBox = h("div"), budgetBox = h("div"), placeBox = h("div"), estimate = h("span", { class: "small mute" }), err = h("div");
+  const kindBox = h("div"), spend = h("p", { class: "small mute" }), budgetBox = h("div"), placeBox = h("div"), estimate = h("span", { class: "small mute" }), err = h("div");
   function drawKind() {
     f.cta.replaceChildren(...(CTA[kind] || []).map(([v, l]) => h("option", { value: v }, l)));
     kindBox.replaceChildren(...(kind === "ctwa" ? [lab("WhatsApp number", f.number), lab("First message, filled in for them", f.welcome), lab("Questions to tap", f.breakers)]
@@ -455,12 +555,15 @@ async function newAd(accounts, done) {
   function drawBudget() {
     const total = f.budgetKind.value === "total";
     budgetBox.replaceChildren(f.budgetKind, total ? lab("Total (₹)", f.total) : lab("Per day (₹)", f.daily),
-      h("div", { class: "row" }, h("label", { class: "check", style: "margin:0" }, f.startNow, "Start as soon as it is approved"), f.start),
+      h("div", { class: "row" }, h("label", { class: "check", style: "margin:0" }, f.startNow, "Start as soon as I turn it on"), f.start),
       h("div", { class: "row" }, total ? h("span", null, "Ends") : h("label", { class: "check", style: "margin:0" }, f.endOn, "End on"), f.end));
   }
   const drawPlaces = () => placeBox.replaceChildren(h("label", { class: "check" }, f.autoPlace, "Let Meta choose where it shows (recommended, usually cheapest)"),
     f.autoPlace.checked ? null : h("div", { class: "row" }, Object.values(plat).map(p => h("label", { class: "check", style: "margin:0" }, p.b, p.l))));
   drawKind(); drawBudget(); drawPlaces();
+  const drawSpend = () => { const d = Number(f.daily.value) || 0, t = Number(f.total.value) || 0;
+    spend.textContent = f.budgetKind.value === "total" ? `It will spend up to ${rupees(t)} between the start and the stop date, and no more.` : `It will spend up to ${rupees(d)} a day — at most about ${rupees(Math.round(d * 30.4))} in a 30-day month.`; };
+  f.daily.oninput = f.total.oninput = drawSpend; f.budgetKind.addEventListener("change", drawSpend); drawSpend();
   const targeting = () => {
     const geo = {};
     if (places.chosen.length) {
@@ -479,9 +582,8 @@ async function newAd(accounts, done) {
   };
   const stamp = v => v ? v + ":00+0530" : null;
   const section = (title, ...kids) => h("div", { class: "card" }, h("h3", null, title), ...kids);
-  await modal("New ad", h("div", null,
+  const adSteps = h("div", { class: "steps" }), body = h("div", null, adSteps,
       section("What it does", lab("Ad account", account), lab("People should", kindSel), lab("Name (only you see it)", f.name)),
-      section("The ad", lab("Ad text", f.message), lab("Headline", f.headline), lab("Picture", h("div", { class: "row" }, btn("Choose picture", async () => { const a = await pickAsset("image"); if (a) { picture = a; picName.textContent = a.filename; } }, "small"), picName)), kindBox),
       section("Who sees it", lab("Countries (codes, used when no place is chosen)", f.countries), lab("Places", places.node),
         h("div", { class: "row" }, h("span", null, "Age"), f.ageMin, h("span", null, "to"), f.ageMax, h("span", null, "Gender"), f.gender),
         lab("Interests", interests.node), lab("Behaviours", behaviours.node),
@@ -493,8 +595,14 @@ async function newAd(accounts, done) {
             estimate.textContent = e.ready === false || e.daily_low == null ? "Meta cannot say yet for this audience." : `About ${count(e.daily_low)} people a day, ${count(e.monthly_low)} to ${count(e.monthly_high)} a month.`; }
           catch (e) { estimate.textContent = e.message; }
         }, "small"), estimate)),
-      section("Budget and dates", budgetBox), err),
-    [["Cancel", null], ["Make the ad (it starts paused)", async () => {
+      section("The ad", btn("✦ Write the ad for me", () => writeAd({ ctwa: "A chat on WhatsApp", website: "Visits to my website", leadform: "Leads on Facebook" }[kind], v => { f.message.value = v.message || ""; if (v.headline) f.headline.value = v.headline; if (v.description) f.description.value = v.description; }), "small"), lab("Ad text", f.message), lab("Headline", f.headline), lab("Picture", h("div", { class: "row" }, btn("Choose picture", async () => { const a = await pickAsset("image"); if (a) { picture = a; picName.textContent = a.filename; } }, "small"), picName)), kindBox),
+      section("Budget and dates", budgetBox, spend), err);
+  let at = 0; const parts = [...body.querySelectorAll(":scope > .card")], show = () => { parts.forEach((x, i) => x.hidden = i !== at); adSteps.replaceChildren(...["1 · What it does", "2 · Who sees it", "3 · The ad", "4 · Budget"].map((t, i) => h("span", { class: i === at ? "cur" : i < at ? "done" : "" }, t)));
+    const foot = body.closest("dialog"); if (!foot) return; const [, back, next] = foot.querySelectorAll(".foot button"); back.hidden = !at; next.textContent = at < 3 ? "Next" : "Make the ad (paused)"; err.replaceChildren(); };
+  setTimeout(show, 0);
+  await modal("New ad", body,
+    [["Cancel", null], ["Back", () => { at = Math.max(0, at - 1); show(); return undefined; }], ["Next", async () => {
+      if (at < 3) { at++; show(); return undefined; }
       const say = m => { err.replaceChildren(note(m, "bad")); return undefined; };
       if (!f.name.value.trim() || !f.message.value.trim()) return say("Give it a name and ad text.");
       const data = { kind, account_id: accountOf(), name: f.name.value.trim(), targeting: targeting(), message: f.message.value.trim(), headline: f.headline.value.trim() };
@@ -511,7 +619,7 @@ async function newAd(accounts, done) {
         if (picture) data.image_hash = (await api("ads/upload_image", { account_id: accountOf(), asset_id: picture.id })).hash;
         await api("ads/create", data);
       } catch (e) { return say(e.message); }
-      toast("Made. It starts paused: press Start when you are ready."); done(); return true;
+      toast("The ad was made and is paused. Look at it in Meta's Ads Manager, then turn it on here."); done(); return true;
     }, "primary"]]);
 }
 
@@ -590,8 +698,10 @@ function flowCanvas(graph, onPick, onChange) {
     view.x = mx - (mx - view.x) * k / view.k; view.y = my - (my - view.y) * k / view.k; view.k = k; apply(); }, { passive: false });
   draw(); apply();
   const zoom = f => { view.k = Math.min(2, Math.max(0.3, view.k * f)); apply(); };
+  const fit = () => { const b = world.getBBox(), r = svg.getBoundingClientRect(); if (!b.width || !r.width) return;
+    view.k = Math.min(1, Math.max(0.1, Math.min((r.width - 40) / b.width, (r.height - 40) / b.height))); view.x = (r.width - b.width * view.k) / 2 - b.x * view.k; view.y = (r.height - b.height * view.k) / 2 - b.y * view.k; apply(); };
   return h("div", null, h("div", { class: "row small mute" }, "Drag a box to move it · drag from a dot to a box to join them (drop on empty space to cut) · right-click a dot to cut · click a box to change it · scroll to zoom",
-      h("span", { class: "grow" }), btn("−", () => zoom(0.85), "small"), btn("+", () => zoom(1.15), "small"),
+      h("span", { class: "grow" }), btn("−", () => zoom(0.85), "small"), btn("+", () => zoom(1.15), "small"), btn("Fit all", fit, "small"),
       btn("Tidy up", () => { delete graph.layout; pos = autoLayout(graph); onChange(); draw(); }, "small")), h("div", { class: "flowwrap" }, svg));
 }
 
@@ -618,7 +728,7 @@ async function flowResults(id) {
 let flowView = "picture";      // the flow editor remembers picture or list
 
 // ═════════════════════════════ AI agent results ═════════════════════════════
-async function agentResults(agentId) {
+async function agentResults(agentId, into) {
   let days = "30";
   const box = h("div");
   const load = async () => {
@@ -636,6 +746,7 @@ async function agentResults(agentId) {
     } catch (e) { box.replaceChildren(note(e.message, "bad")); }
   };
   load();
+  if (into) return into.replaceChildren(h("div", { class: "card" }, h("h3", null, "How this agent is doing"), box));
   await modal("How this agent is doing", box, [["Close", null, "primary"]]);
 }
 
@@ -657,4 +768,52 @@ async function adResults(ad) {
   };
   load();
   await modal("Results: " + ad.name, box, [["Close", null, "primary"]]);
+}
+
+// "Change time" on a scheduled campaign (campaigns_page.RescheduleDialog)
+async function rescheduleCampaign(c) {
+  const d = new Date(Date.now() + 3600e3), pad = n => String(n).padStart(2, "0");
+  const v = await form("Change the time", [{ key: "at", label: "Goes out at", type: "datetime", required: true,
+    value: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}` }], "Save the new time", async x => {
+    await api("campaigns/reschedule", { campaign_id: c.id, timezone: "Asia/Kolkata", schedule_at: x.at + ":00" }); return true;
+  }, `When should “${c.name}” go out?`);
+  if (v) { toast("Moved to the new time."); go("campaigns"); }
+}
+
+// API campaigns (campaign_detail.ApiCampaignsDialog): named campaigns your own software sends through
+async function apiCampaigns() {
+  const templates = ((await api("templates/list").catch(() => ({}))).templates || []).filter(t => t.status === "APPROVED");
+  const listBox = h("div", null, loading()), err = h("div");
+  const name = h("input", { placeholder: "A name, like order_shipped" });
+  const tpl = h("select", { "aria-label": "Template" }, templates.map((t, i) => h("option", { value: i }, t.name + " · " + t.language)));
+  let endpoint = "";
+  const sample = c => {
+    const t = templates.find(x => x.name === c.template_name) || {}, n = new Set((bodyText(t).match(/\{\{\s*(\d+)\s*\}\}/g) || [])).size;
+    return "POST " + endpoint + "\n" + JSON.stringify({ apiKey: "<your API key>", campaignName: c.name, destination: "919812345678", userName: "Customer name",
+      templateParams: Array.from({ length: n }, (_, i) => "value " + (i + 1)), tags: [], attributes: {} }, null, 2);
+  };
+  async function reload() {
+    let r; try { r = await api("api_campaigns/list"); } catch (e) { return err.replaceChildren(note(e.message, "bad")); }
+    endpoint = r.endpoint || "";
+    const items = r.campaigns || [];
+    listBox.replaceChildren(...(items.length ? items.map(c => h("div", { class: "card row" },
+      h("div", { class: "grow" }, h("b", null, c.name), h("div", { class: "mute small" }, `${c.template_name} · ${c.sent || 0} sent`)),
+      h("input", { type: "checkbox", role: "switch", title: "On: it sends. Off: requests are refused.", "aria-label": "Live", checked: !!c.live, onchange: async e => {
+        try { await api("api_campaigns/set_live", { campaign_id: c.id, live: e.target.checked }); } catch (x) { err.replaceChildren(note(x.message, "bad")); } reload(); } }),
+      btn("Copy sample", async () => { try { await navigator.clipboard.writeText(sample(c)); toast("Copied the address and a sample request."); } catch (e) { info("Sample request", h("pre", null, sample(c))); } }, "small"),
+      btn("Delete", async () => { if (await confirmIt("Delete API campaign", `Delete “${c.name}”? Software that still sends to it will get an error.`, "Delete", "danger")) {
+        try { await api("api_campaigns/delete", { campaign_id: c.id }); } catch (x) { err.replaceChildren(note(x.message, "bad")); } reload(); } }, "ghost small danger"))) :
+      [h("p", { class: "mute" }, "No API campaigns yet.")]),
+      items.length && endpoint ? h("p", { class: "mute small" }, "Address: " + endpoint) : null);
+  }
+  reload();
+  await modal("API campaigns", h("div", null, h("p", { class: "mute" }, "A named campaign your own software (a shop, a CRM, Zapier) sends messages through, one person at a time."), listBox,
+    h("div", { class: "sect" }, "New API campaign"), h("div", { class: "row" }, name, tpl),
+    btn("Make it", async () => {
+      const t = templates[tpl.value];
+      if (!name.value.trim() || !t) return err.replaceChildren(note("Give it a name and choose an approved template.", "bad"));
+      try { await api("api_campaigns/create", { name: name.value.trim(), template_name: t.name, language: t.language || "en_US" }); name.value = ""; err.replaceChildren(note("Made. It is on.", "good")); reload(); }
+      catch (e) { err.replaceChildren(note(e.message, "bad")); }
+    }, "primary"), err), [["Close", null, "primary"]]);
+  go("campaigns");
 }

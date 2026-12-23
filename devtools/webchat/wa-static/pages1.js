@@ -351,8 +351,8 @@ PAGES.campaigns = { title: "Campaigns", feature: "broadcast" };     // render: p
 
 async function campaignSettings() {
   const s = (await api("campaigns/settings/get")).settings || {};
-  await form("Campaign settings", [{ key: "auto_pause_on_category_change", label: "Pause a campaign if Meta changes its template to Marketing (it would cost more)", type: "check", value: s.auto_pause_on_category_change }],
-    "Save", async v => { await api("campaigns/settings/save", { settings: v }); toast("Saved."); return true; });
+  await form("Campaign settings", [{ key: "auto_pause_on_category_change", label: "Stop a campaign if Meta changes its template from Utility to Marketing", type: "check", value: s.auto_pause_on_category_change }],
+    "Save", async v => { await api("campaigns/settings/save", { settings: v }); toast("Saved."); return true; }, "Marketing messages cost more. Meta sometimes re-labels a template while a campaign is running; with this on, a running campaign is paused and a scheduled one cancelled, so nothing is billed at the higher price without you knowing. If Meta changes it back, a campaign paused for this reason starts again.");
 }
 
 async function campaignReport(root, id) {
@@ -374,7 +374,7 @@ async function campaignReport(root, id) {
   } catch (e) { root.querySelector("#recips").replaceChildren(note(e.message, "bad")); }
 }
 
-async function preflightAndLaunch(id) {
+async function preflightAndLaunch(id, at) {
   let p;
   try { p = (await api("campaigns/preflight", { campaign_id: id })).preflight; } catch (e) { return toast(e.message, true); }
   const cost = p.cost || {};
@@ -382,8 +382,9 @@ async function preflightAndLaunch(id) {
     h("div", { class: "stats" }, h("div", { class: "stat" }, h("b", null, p.recipients), h("span", null, "people get it")),
       h("div", { class: "stat" }, h("b", null, rupees(cost.total)), h("span", null, (cost.is_estimate ? "about, " : "") + "with 18% GST"))),
     ...(p.blocking || []).map(b => note(b.message, "bad")), ...(p.warnings || []).map(w => note(w.message)),
-    cost.basis ? h("p", { class: "small mute" }, cost.basis) : null);
-  const go_ = await modal(p.ok ? "Ready to send" : "Fix these first", body, p.ok ? [["Not now", false], ["Send to " + p.recipients + " people", true, "primary"]] : [["Close", false]]);
+    cost.basis ? h("p", { class: "small mute" }, cost.basis) : null,
+    p.ok ? h("p", null, at ? `Schedule this for ${p.recipients} people on ${new Date(at).toLocaleString()}? It can be cancelled or moved until then.` : `Send this to ${p.recipients} people now? A sent message can't be recalled. About ${rupees(cost.total)} in Meta's charges.`) : null);
+  const go_ = await modal(p.ok ? "Ready to send" : "Fix these first", body, p.ok ? [["Not now", false], [(at ? "Schedule for " : "Send to ") + p.recipients + " people", true, "primary"]] : [["Close", false]]);
   if (go_) {
     const r = await act("campaigns/launch", { campaign_id: id });
     if (r) { toast(r.status === "scheduled" ? "Scheduled." : "Sending to " + r.queued + " people."); go("campaigns", { campaign_id: id }); }

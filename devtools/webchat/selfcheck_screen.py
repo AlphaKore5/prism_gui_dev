@@ -157,4 +157,4 @@ def run(i=0):
 
 
 QTimer.singleShot(300, run)
-sys.exit(app.exec())
+sys.exit(server.run_app(app))

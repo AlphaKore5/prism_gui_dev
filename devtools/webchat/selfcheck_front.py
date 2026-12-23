@@ -42,12 +42,20 @@ def fake_worker() -> None:
                                 license_id="lic", license_ends=int(time.time()) + 10**7, token_expires=int(time.time()) + 10**7)
 
         def activate(key):
+            if keys.get(key) == ["full"]:                                      # every seat taken until one is released
+                raise licensing.ServerError("SEAT_LIMIT_REACHED", "Every seat is in use.", {"devices": [{"id": 7, "label": "Old laptop"}]})
             if key not in keys:
-                raise ValueError("unknown key")
+                raise licensing.ServerError("INVALID_KEY", "unknown key")
             json.dump(keys[key], open(plan_file, "w"))
             return state()
 
         licensing.state, licensing.activate, licensing.reload = state, activate, state
+        licensing.refresh = lambda blocking=False: state()
+        def release_device(key, device_id):
+            assert device_id == 7
+            keys[key] = ["marketing"]
+
+        licensing.release_device = release_device
         licensing.has = lambda f: state().has(f)
         Authorization = licensing.Authorization                            # no licence server in this check
         licensing.authorize = lambda feature="core", action="run": Authorization(allowed=state().has(feature) or feature == "core")
@@ -72,8 +80,10 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     import front
     sales, studio = front.keyformat.generate(), front.keyformat.generate()
+    full = front.keyformat.generate()
     os.environ["FAKE_KEYS"] = json.dumps({front.keyformat.normalise(sales): ["inbox", "email", "marketing", "leads"],
-                                          front.keyformat.normalise(studio): ["reel"]})
+                                          front.keyformat.normalise(studio): ["reel"],
+                                          front.keyformat.normalise(full): ["full"]})
     base = tempfile.mkdtemp(prefix="prism-front-check-")
     door = front.Front(base, worker=[sys.executable, os.path.abspath(__file__), "worker"])
     server = front.ThreadingHTTPServer(("127.0.0.1", 0), None)
@@ -106,6 +116,15 @@ def main() -> None:
         assert web("POST", "/text", "{}")[0] == 403, "no login, no Prism"
         assert not login("hello")[0]["ok"], "a typo is refused"
         assert not login(front.keyformat.generate())[0]["ok"] and not os.listdir(door.spaces), "an unknown key leaves nothing"
+        # every seat taken: the old computers are offered, and picking one lets this one in
+        out = login(full)[0]
+        assert not out["ok"] and out["devices"][0]["label"] == "Old laptop" and len(door.wrong) == 1, "no free seat is not a wrong key"
+        cookie, _why = door.login(full, 7)
+        assert cookie
+        door.stop(door.sessions.pop(cookie))
+        import shutil
+        shutil.rmtree(door.spaces); os.makedirs(door.spaces)
+
         out, a, _ = login(sales)
         assert out["ok"]
         out, b, _ = login(studio)
