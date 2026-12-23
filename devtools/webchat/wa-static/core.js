@@ -23,6 +23,10 @@ async function act(route, data, done) {
 }
 
 // ── building the page ──
+// the screens pass "maybe" parts (cond ? node : null) straight to replaceChildren; skip the empty ones there too, as h() does
+const _replace = Element.prototype.replaceChildren;
+Element.prototype.replaceChildren = function (...kids) { return _replace.apply(this, kids.flat().filter(k => k != null && k !== false)); };
+
 function h(tag, attrs, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -172,6 +176,39 @@ async function offerPlan(message) {
 const PAGES = {};          // key -> {title, feature, render(root, args)}
 const ORDER = ["inbox", "contacts", "templates", "campaigns", "automations", "ads", "shop", "forms", "analytics", "settings"];
 let PLAN = { features: [] }, current = "";
+const ICONS = { inbox: "💬", contacts: "👥", templates: "📝", campaigns: "📣", automations: "🤖", ads: "🎯", shop: "🛍", forms: "📋", analytics: "📊", settings: "⚙️" };
+const HELP = { inbox: "Reply to customers. Chats from the last 24 hours are under Live.",
+  contacts: "Everyone you can message. Add people one by one or import a CSV.",
+  templates: "Messages Meta approves first. You need one to start a chat or send a campaign.",
+  campaigns: "Send one approved template to many people at once, now, later, or on repeat.",
+  automations: "Let Prism answer by itself: chat flows, an AI agent, birthday and follow-up messages.",
+  ads: "Facebook and Instagram ads that open a WhatsApp chat with you.",
+  shop: "Sell inside WhatsApp: products, orders and payment links.",
+  forms: "Forms that open inside the chat — enquiries, bookings, feedback.",
+  analytics: "How your messages, campaigns and team are doing.",
+  settings: "Your number, team, quick replies, opt-outs and everything else." };
+// a round picture with someone's initials, in a colour that stays the same for them
+function avatar(name, size = 34) {
+  const s = String(name || "?").trim(), ini = (s.match(/\b\w/g) || ["?"]).slice(0, 2).join("").toUpperCase();
+  const hue = [...s].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
+  return h("span", { class: "avatar", style: `width:${size}px;height:${size}px;background:hsl(${hue} 45% 88%);color:hsl(${hue} 45% 28%)` }, ini);
+}
+// "Start here": the four things a new customer does first; ticks itself off from the real data
+async function drawGuide() {
+  const box = document.getElementById("guide");
+  if (current !== "inbox" || localStorage.getItem("wa-guide-hidden")) return box.replaceChildren();
+  const ok = async (route, test) => { try { return test(await api(route, route === "contacts/list" ? { filter: { all: [] }, limit: 1 } : {})); } catch (e) { return false; } };
+  const steps = [["Connect your WhatsApp number", await ok("numbers/list", r => (r.numbers || []).some(n => /CONNECTED/i.test(n.status || ""))), () => go("settings", { section: "connection" })],
+    ["Get a template approved", await ok("templates/list", r => (r.templates || []).some(t => t.status === "APPROVED")), () => go("templates")],
+    ["Add your contacts", await ok("contacts/list", r => (r.contacts || []).length > 0), () => go("contacts")],
+    ["Send your first campaign", await ok("campaigns/list", r => (r.campaigns || []).some(c => c.status !== "draft" && c.status !== "cancelled")), () => newCampaign()]];
+  const done = steps.filter(x => x[1]).length;
+  if (done === steps.length || current !== "inbox") return box.replaceChildren();
+  box.replaceChildren(h("div", { class: "guide" }, h("div", { class: "row" }, h("b", { class: "grow" }, "Start here · " + done + " of " + steps.length + " done"),
+      btn("Hide", () => { localStorage.setItem("wa-guide-hidden", "1"); box.replaceChildren(); }, "small link")),
+    h("div", { class: "guide-steps" }, steps.map(([label, isDone, open], i) => h("button", { type: "button", class: isDone ? "done" : "", onclick: open },
+      h("span", { class: "tick" }, isDone ? "✓" : String(i + 1)), label)))));
+}
 
 function go(tab, args = {}) {
   if (!PAGES[tab]) tab = "inbox";
@@ -179,6 +216,8 @@ function go(tab, args = {}) {
   const hash = "#" + tab + (args.section || args.sub ? "/" + (args.section || args.sub) : "");
   if (location.hash !== hash) history.replaceState(null, "", hash);
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("cur", b.dataset.tab === tab));
+  document.getElementById("help").textContent = HELP[tab] || "";
+  drawGuide();
   const main = document.getElementById("main");
   clearInterval(window.pollTimer);
   main.replaceChildren(loading());
@@ -206,7 +245,7 @@ async function start() {
   const tabs = document.getElementById("tabs");
   for (const key of ORDER) {
     const p = PAGES[key];
-    tabs.append(h("button", { type: "button", "data-tab": key, onclick: () => go(key) }, p.title, has(p.feature) ? null : h("i", null, "🔒")));
+    tabs.append(h("button", { type: "button", "data-tab": key, onclick: () => go(key) }, h("span", { class: "ti" }, ICONS[key] || ""), p.title, has(p.feature) ? null : h("i", null, "🔒")));
   }
   document.getElementById("plans").onclick = () => go("settings", { section: "plan" });
   document.getElementById("newCampaign").onclick = () => newCampaign();

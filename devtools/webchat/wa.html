@@ -115,6 +115,40 @@
   .chart { width:100%; height:180px; }
   .flow-node { border:1px solid var(--line); border-radius:12px; padding:10px; background:var(--well); margin:8px 0; }
   .preview { background:#EFEAE2; border-radius:12px; padding:12px; }
+  /* easier to scan */
+  #tabs button { display:flex; align-items:center; gap:6px; }
+  #tabs .ti { font-size:15px; filter:grayscale(.35); }
+  #tabs button.cur .ti { filter:none; }
+  #help { padding:8px 22px 0; color:var(--mute); font-size:13px; }
+  #guide:empty { display:none; }
+  .guide { margin:10px 22px 0; background:#fff; border:1px solid var(--line); border-left:4px solid var(--red); border-radius:14px; padding:12px 14px; }
+  .guide-steps { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px; margin-top:8px; }
+  .guide-steps button { display:flex; gap:10px; align-items:center; border-radius:12px; padding:10px 12px; text-align:left; white-space:normal; background:var(--well); }
+  .guide-steps button.done { color:var(--mute); text-decoration:line-through; }
+  .guide-steps .tick { flex:none; width:24px; height:24px; border-radius:50%; display:grid; place-items:center; background:#fff; border:1px solid var(--edge); font-size:12px; font-weight:600; }
+  .guide-steps button.done .tick { background:var(--green); border-color:var(--green); color:#fff; }
+  .avatar { flex:none; border-radius:50%; display:inline-grid; place-items:center; font-size:12px; font-weight:600; }
+  .conv { display:flex; gap:10px; align-items:flex-start; } .conv-body { flex:1; min-width:0; }
+  .blank { display:grid; grid-template-columns:70px 1fr 1fr 1fr; gap:6px; align-items:center; margin:6px 0; }
+  dialog:has(.wizard) { width:min(980px, 96vw); }
+  .wizard { display:grid; grid-template-columns:1fr 330px; gap:18px; align-items:start; }
+  .wizard .preview { position:sticky; top:0; min-height:180px; }
+  .steps { display:flex; gap:6px; margin-bottom:6px; }
+  .steps span { flex:1; text-align:center; padding:6px; border-radius:999px; background:var(--well); color:var(--mute); font-size:12.5px; border:1px solid var(--line); }
+  .steps span.cur { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .steps span.done { color:var(--green); border-color:#CDE9D3; background:#EAF6EC; }
+  .wa { display:flex; flex-direction:column; gap:6px; }
+  .wa-msg { max-width:100%; align-self:flex-end; }
+  .wa-media { background:rgba(0,0,0,.06); border-radius:8px; padding:22px 10px; text-align:center; color:var(--mute); margin-bottom:6px; font-size:13px; }
+  .wa-card { width:130px; background:#fff; border-radius:10px; padding:6px; font-size:12px; }
+  .wa-buttons { display:flex; flex-direction:column; gap:4px; align-self:flex-end; width:100%; }
+  .wa-buttons span { background:#fff; border-radius:8px; text-align:center; padding:6px; color:#027EB5; font-size:13px; }
+  .card { box-shadow:0 1px 2px rgba(0,0,0,.03); }
+  main { padding-top:12px; }
+  @media (max-width: 760px) { .wizard { grid-template-columns:1fr; } .blank { grid-template-columns:1fr; } }
+  .flowwrap { height:560px; border:1px solid var(--line); border-radius:12px; background:#FAFAF9 radial-gradient(#E7E5E4 1px, transparent 1px) 0 0/18px 18px; overflow:hidden; margin:8px 0 12px; }
+  .flowsvg { width:100%; height:100%; touch-action:none; cursor:grab; user-select:none; }
+  .flowsvg .fnode { cursor:move; } .flowsvg .port { cursor:crosshair; }
   @media (max-width: 1200px) { header .blurb { display:none; } .inbox { grid-template-columns:270px 1fr; } .inbox > div:nth-child(3) { display:none; } }
   @media (max-width: 760px) { .inbox { grid-template-columns:1fr; height:auto; } .split { grid-template-columns:1fr; } }
 </style>
@@ -130,6 +164,8 @@
   <button id="newCampaign" class="primary">New campaign</button>
 </header>
 <nav id="tabs"></nav>
+<div id="help"></div>
+<div id="guide"></div>
 <main id="main"></main>
 <div id="toast" hidden></div>
 <script>
@@ -140,6 +176,7 @@ const EMBEDDED = window.parent !== window;
 <script src="/wa-static/core.js"></script>
 <script src="/wa-static/pages1.js"></script>
 <script src="/wa-static/pages2.js"></script>
+<script src="/wa-static/pages3.js"></script>
 <script>start();</script>
 </body>
 </html>

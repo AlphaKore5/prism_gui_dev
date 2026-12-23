@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 MAX_BODY = 10 * 1024 * 1024
+ONLY_WHATSAPP = os.environ.get("PRISM_WEB_ONLY") == "whatsapp"   # set by whatsapp.py
 
 # the key's own rules, loaded on their own: importing the licensing package would read real settings
 _spec = importlib.util.spec_from_file_location("keyformat", os.path.join(ROOT, "licensing", "keyformat.py"))
@@ -193,7 +194,11 @@ def handler(front: Front, port: int):
             if self.headers.get("Host") not in hosts:
                 return self._send(403, b"", "text/plain")
             if self.path == "/" and self._cookie() not in front.sessions:
-                return self._send(200, LOGIN.encode(), "text/html; charset=utf-8")
+                page = LOGIN.replace("Open Prism", "Open WhatsApp").replace("<h2>Prism</h2>", "<h2>Prism WhatsApp</h2>") if ONLY_WHATSAPP else LOGIN
+                return self._send(200, page.encode(), "text/html; charset=utf-8")
+            if self.path == "/" and ONLY_WHATSAPP:              # whatsapp.py: the dashboard alone, no chat around it
+                self.send_response(302); self.send_header("Location", "/wa"); self.send_header("Content-Length", "0"); self.end_headers()
+                return
             self._forward("GET")
 
         def do_POST(self):

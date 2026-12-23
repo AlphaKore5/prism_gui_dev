@@ -34,11 +34,11 @@ PAGES.inbox = {
       if (inboxState.search) data.search = inboxState.search;
       try {
         const rows = (await api("inbox/threads", data)).conversations || [];
-        list.replaceChildren(...(rows.length ? rows.map(c => h("div", { class: "conv" + (c.id === inboxState.cid ? " cur" : ""), onclick: () => openThread(c.id) },
+        list.replaceChildren(...(rows.length ? rows.map(c => h("div", { class: "conv" + (c.id === inboxState.cid ? " cur" : ""), onclick: () => openThread(c.id) }, avatar(c.contact_name || c.contact_phone), h("div", { class: "conv-body" },
           h("div", { class: "row" }, h("b", { class: "grow" }, c.contact_name || phone(c.contact_phone)), h("span", { class: "small faint" }, when(c.last_active_at))),
           h("div", { class: "last" }, (c.last_direction === "out" ? "You: " : "") + (c.last_text || "[" + (c.last_type || "message") + "]")),
           h("div", { class: "row", style: "margin-top:3px" }, status(c.status), c.assignee_name ? pill(c.assignee_name) : null,
-            c.window_open ? null : pill("24h window closed", "warn"), ...(c.tags || []).slice(0, 2).map(x => pill(x))))) :
+            c.window_open ? null : pill("24h window closed", "warn"), ...(c.tags || []).slice(0, 2).map(x => pill(x)))))) :
           [empty(inboxState.view === "live" ? "No chat in the last 24 hours." : "No chats match.")]));
         if (!inboxState.cid && rows.length) openThread(rows[0].id);
       } catch (e) { list.replaceChildren(note(e.message, "bad")); }
@@ -166,26 +166,6 @@ async function editContact(k, done) {
 }
 
 // send one approved template to one person (the only way to write after the 24-hour window)
-async function sendTemplate(contact, done) {
-  const all = ((await api("templates/list")).templates || []).filter(t => t.status === "APPROVED");
-  if (!all.length) return info("No approved template", "Make a template in the Templates tab and wait for Meta to approve it.");
-  const pick = h("select", null, all.map((t, i) => h("option", { value: i }, t.name + " · " + t.language)));
-  const blanks = h("div"), preview = h("div", { class: "preview small" });
-  const draw = () => {
-    const t = all[pick.value], body = bodyText(t), n = varsOf(body);
-    blanks.replaceChildren(...n.map(i => field({ key: "v" + i, label: "{{" + i + "}}", value: i === "1" && contact.name ? contact.name.split(" ")[0] : "" })),
-      ...urlButtons(t).map(i => field({ key: "u" + i, label: "Link ending for button " + (Number(i) + 1) })));
-    preview.textContent = body;
-  };
-  pick.onchange = draw; draw();
-  await modal("Send a template to " + (contact.name || "this person"), h("div", null, h("label", { class: "f" }, h("span", null, "Template"), pick), blanks, h("label", { class: "f" }, h("span", null, "Preview"), preview)),
-    [["Cancel", null], ["Send", async d => {
-      const t = all[pick.value], get = k => (d.querySelector(`[name="${k}"]`) || {}).value || "";
-      const r = await act("messages/send_template", { contact_id: contact.id, template_name: t.name, language: t.language || "en_US",
-        body: varsOf(bodyText(t)).map(i => get("v" + i)), header: [], buttons: Object.fromEntries(urlButtons(t).map(i => [String(i), get("u" + i)])) }, "Sent.");
-      if (r) { if (done) done(); return true; }
-    }, "primary"]]);
-}
 const bodyText = t => ((t.components || []).find(c => c.type === "BODY") || {}).text || "";
 const varsOf = text => [...new Set([...String(text).matchAll(/\{\{\s*(\w+)\s*\}\}/g)].map(m => m[1]))];
 const urlButtons = t => (((t.components || []).find(c => c.type === "BUTTONS") || {}).buttons || []).map((b, i) => b.type === "URL" && /\{\{/.test(b.url || "") ? i : -1).filter(i => i >= 0);
@@ -340,43 +320,6 @@ PAGES.templates = {
   },
 };
 
-function templateEditor(t, done) {
-  const comps = (t && t.components) || [], part = type => comps.find(c => c.type === type) || {};
-  const buttons = (part("BUTTONS").buttons || []).map(b => b.type === "QUICK_REPLY" ? b.text : b.type + "|" + b.text + "|" + (b.url || b.phone_number || "")).join("\n");
-  const body = part("BODY"), samples = ((body.example || {}).body_text || [[]])[0] || [];
-  const fields = [
-    { key: "name", label: "Name", value: t ? t.name : "", required: true, hint: "Small letters, numbers and _ only, e.g. diwali_offer" },
-    { key: "category", label: "Kind", type: "select", value: t ? t.category : "MARKETING", options: [["MARKETING", "Marketing — offers, news, reminders"], ["UTILITY", "Utility — orders, bookings, updates"], ["AUTHENTICATION", "Authentication — one-time codes"]] },
-    { key: "language", label: "Language", type: "select", value: t ? t.language : "en_US", options: [["en_US", "English"], ["en", "English (plain)"], ["hi", "Hindi"], ["gu", "Gujarati"], ["mr", "Marathi"], ["ta", "Tamil"], ["te", "Telugu"], ["kn", "Kannada"], ["bn", "Bengali"]] },
-    { key: "header", label: "Heading (optional)", value: part("HEADER").format === "TEXT" || !part("HEADER").format ? part("HEADER").text || "" : "" },
-    { key: "body", label: "Message", type: "textarea", value: body.text || "", required: true, rows: 6, hint: "Use {{1}}, {{2}} for the parts that change per person, e.g. Hello {{1}}" },
-    { key: "samples", label: "Sample for each {{n}}, separated by commas", value: samples.join(", "), hint: "Meta needs an example, e.g. Asha, boundary walls" },
-    { key: "footer", label: "Footer (optional)", value: part("FOOTER").text || "" },
-    { key: "buttons", label: "Buttons (optional), one per line", type: "textarea", rows: 3, value: buttons, hint: "Plain words make a quick reply. URL|Visit us|https://... makes a link. PHONE_NUMBER|Call us|+9198... makes a call button." },
-  ];
-  return form(t && t.id ? "Edit template" : "New template", fields, "Send to Meta", async v => {
-    const components = [];
-    if (v.header) components.push({ type: "HEADER", format: "TEXT", text: v.header });
-    const b = { type: "BODY", text: v.body }, n = varsOf(v.body);
-    if (n.length) b.example = { body_text: [v.samples.split(",").map(s => s.trim()).filter(Boolean)] };
-    components.push(b);
-    if (v.footer) components.push({ type: "FOOTER", text: v.footer });
-    const btns = v.buttons.split("\n").map(s => s.trim()).filter(Boolean).map(line => {
-      const [kind, text, value] = line.split("|").map(s => (s || "").trim());
-      if (kind === "URL") return { type: "URL", text, url: value };
-      if (kind === "PHONE_NUMBER") return { type: "PHONE_NUMBER", text, phone_number: value };
-      return { type: "QUICK_REPLY", text: line };
-    });
-    if (btns.length) components.push({ type: "BUTTONS", buttons: btns });
-    const data = { name: v.name, category: v.category, language: v.language, components };
-    const lint = await api("templates/lint", data);
-    const bad = (lint.issues || []).filter(i => i.severity === "error");
-    if (bad.length) return bad.map(i => i.message).join(" ");
-    await api("templates/create", data);
-    toast("Sent to Meta. It usually takes a few minutes to approve."); if (done) done(); return true;
-  });
-}
-
 async function templateLibrary(done) {
   const lib = (await api("templates/library")).library || [];
   await modal("Ready-made templates", h("div", null, lib.map(x => h("div", { class: "card" },
@@ -404,24 +347,7 @@ async function templateAI(done) {
 }
 
 // ═════════════════════════════ Campaigns ═════════════════════════════
-PAGES.campaigns = {
-  title: "Campaigns", feature: "broadcast",
-  async render(root, args) {
-    if (args.campaign_id) return campaignReport(root, args.campaign_id);
-    const list = (await api("campaigns/list")).campaigns || [];
-    root.replaceChildren(h("div", { class: "bar" }, h("span", { class: "mute grow" }, "A campaign sends one approved template to many people at once."),
-      btn("Settings", campaignSettings), btn("New campaign", () => newCampaign(), "primary")),
-      table([["Name", c => h("b", null, c.name)], ["Template", c => c.template_name], ["Status", c => status(c.status)],
-             ["Sent", c => (c.sent || 0) + " / " + (c.total || 0) + (c.failed ? " · " + c.failed + " failed" : "")],
-             ["When", c => c.schedule_at && c.status === "scheduled" ? "Goes " + new Date(c.schedule_at).toLocaleString() : when(c.created_at)],
-             ["", c => h("div", { class: "row" },
-               c.status === "sending" ? btn("Pause", async () => { if (await act("campaigns/pause", { campaign_id: c.id }, "Paused.")) go("campaigns"); }, "small") : null,
-               c.status === "paused" ? btn("Resume", async () => { if (await act("campaigns/resume", { campaign_id: c.id }, "Sending again.")) go("campaigns"); }, "small") : null,
-               c.status === "draft" ? btn("Check and send", () => preflightAndLaunch(c.id), "small") : null,
-               ["scheduled", "sending", "paused", "draft"].includes(c.status) ? btn("Cancel", async () => { if (await confirmIt("Cancel " + c.name + "?", "Messages not sent yet are not sent.", "Cancel campaign", "danger") && await act("campaigns/cancel", { campaign_id: c.id }, "Cancelled.")) go("campaigns"); }, "small danger") : null)]],
-        list, c => go("campaigns", { campaign_id: c.id })));
-  },
-};
+PAGES.campaigns = { title: "Campaigns", feature: "broadcast" };     // render: pages3.js (with repeating campaigns)
 
 async function campaignSettings() {
   const s = (await api("campaigns/settings/get")).settings || {};
@@ -446,58 +372,6 @@ async function campaignReport(root, id) {
     const rows = (await api("campaigns/recipients", { campaign_id: id, limit: 200 })).recipients || [];
     root.querySelector("#recips").replaceChildren(table([["Name", x => x.name || ""], ["Mobile", x => phone(x.phone)], ["Status", x => status(x.status)], ["Why it did not go", x => x.reason || ""]], rows));
   } catch (e) { root.querySelector("#recips").replaceChildren(note(e.message, "bad")); }
-}
-
-// the campaign wizard: template → who → blanks → when → check → send
-async function newCampaign(start = {}) {
-  let templates = [], segments = [], tags = [], attrs = [];
-  try {
-    [templates, segments, tags, attrs] = await Promise.all([api("templates/list").then(r => (r.templates || []).filter(t => t.status === "APPROVED")),
-      api("segments/list").then(r => r.segments || []), api("tags/list").then(r => (r.tags || []).map(t => t.name)), api("attributes/list").then(r => r.attributes || [])]);
-  } catch (e) { return toast(e.message, true); }
-  if (!templates.length) return info("No approved template", "A campaign sends an approved template. Make one in the Templates tab first.");
-  const name = h("input", { value: start.name || "" }), tpl = h("select", null, templates.map((t, i) => h("option", { value: i }, t.name + " · " + t.language)));
-  const who = h("select", null, start.retarget ? h("option", { value: "retarget" }, "From the earlier campaign") : null, h("option", { value: "all" }, "Everyone who can be messaged"),
-    segments.map(s => h("option", { value: "seg:" + s.id }, "Saved group: " + s.name)), h("option", { value: "tags" }, "People with tags…"));
-  const tagBox = h("input", { placeholder: "Tags, separated by commas. You use: " + tags.join(", "), hidden: true });
-  who.onchange = () => tagBox.hidden = who.value !== "tags";
-  const blanks = h("div"), preview = h("div", { class: "preview small", style: "white-space:pre-wrap" });
-  const SOURCES = [["first_name", "First name"], ["name", "Full name"], ["mobile", "Mobile number"], ["attribute", "A detail…"], ["static", "The same words for everyone"], ["tracked_link", "A link (we count clicks)"]];
-  const drawBlanks = () => {
-    const t = templates[tpl.value], body = bodyText(t);
-    preview.textContent = body;
-    blanks.replaceChildren(...varsOf(body).map(n => {
-      const src = h("select", { name: "src" + n }, SOURCES.map(([v, l]) => h("option", { value: v, selected: n === "1" && v === "first_name" }, l)));
-      const val = h("input", { name: "val" + n, placeholder: "Words, detail name or link", list: "attrList" }), fb = h("input", { name: "fb" + n, placeholder: "If missing, say… (e.g. there)" });
-      return h("div", { class: "row", style: "margin:6px 0" }, h("b", { style: "width:46px" }, "{{" + n + "}}"), src, val, fb);
-    }), h("datalist", { id: "attrList" }, attrs.map(a => h("option", { value: a.key }))));
-  };
-  tpl.onchange = drawBlanks; drawBlanks();
-  const whenSel = h("select", null, h("option", { value: "now" }, "Send now"), h("option", { value: "later" }, "At a time I choose"));
-  const at = h("input", { type: "datetime-local", hidden: true }); whenSel.onchange = () => at.hidden = whenSel.value !== "later";
-  const retry = h("input", { type: "checkbox", checked: true });
-  const err = h("div");
-  const lab = (t, ...kids) => h("label", { class: "f" }, h("span", null, t), ...kids);
-  await modal("New campaign", h("div", null, lab("Name", name), lab("Template", tpl), lab("Preview", preview), lab("Who gets it", who, tagBox),
-    lab("Fill the blanks", blanks), lab("When", whenSel, at), h("label", { class: "check" }, retry, "Try failed messages again (3 times, an hour apart)"), err),
-    [["Cancel", null], ["Check and send", async d => {
-      const t = templates[tpl.value], variables = {};
-      for (const n of varsOf(bodyText(t))) {
-        const src = d.querySelector(`[name=src${n}]`).value, val = d.querySelector(`[name=val${n}]`).value.trim(), fb = d.querySelector(`[name=fb${n}]`).value.trim();
-        variables[n] = ["first_name", "name", "mobile"].includes(src) ? { source: "field", field: src, ...(fb && src !== "mobile" ? { default: fb } : {}) }
-          : src === "attribute" ? { source: "attribute", key: val, ...(fb ? { default: fb } : {}) } : src === "tracked_link" ? { source: "tracked_link", target: val } : { source: "static", value: val };
-      }
-      let audience = {};
-      if (who.value === "retarget") { const r = start.retarget, leaf = { field: "campaign", op: r.action, campaign: String(r.campaign_id) };
-        audience = { filter: r.negate ? { not: leaf } : leaf, segment_name: name.value.trim() || "Earlier campaign" }; }
-      else if (who.value.startsWith("seg:")) { const s = segments.find(x => "seg:" + x.id === who.value); audience = { segment_id: s.id, segment_name: s.name }; }
-      else if (who.value === "tags") audience = { tags: tagBox.value.split(",").map(s => s.trim()).filter(Boolean) };
-      const data = { name: name.value.trim() || t.name + " · " + new Date().toLocaleString(), template_name: t.name, language: t.language || "en_US", audience, variables,
-                     retry: retry.checked ? { max: 3, delay_minutes: 60 } : { max: 0 } };
-      if (whenSel.value === "later") { if (!at.value) { err.replaceChildren(note("Choose when to send it.", "bad")); return undefined; } data.schedule_at = at.value + ":00"; data.timezone = "Asia/Kolkata"; }
-      try { const r = await api("campaigns/create", data); setTimeout(() => preflightAndLaunch(r.campaign_id), 0); return true; }
-      catch (e) { err.replaceChildren(note(e.message, "bad")); return undefined; }
-    }, "primary"]]);
 }
 
 async function preflightAndLaunch(id) {

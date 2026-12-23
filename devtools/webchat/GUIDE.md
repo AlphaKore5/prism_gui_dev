@@ -128,3 +128,14 @@ Analytics and Settings. It is a real web page that makes the same calls as the d
 - To try it without a real number, start the server with `PRISM_WHATSAPP_DEMO=1` (sample data,
   works only when running from source).
 - A campaign shows who gets it and the cost, and sends only when you press Send. Deleting asks first.
+
+### WhatsApp on its own
+
+To open only the WhatsApp dashboard, without the Prism Today chat:
+
+```bash
+.venv/bin/python devtools/webchat/whatsapp.py        # Windows: .venv\Scripts\python devtools\webchat\whatsapp.py
+```
+
+It opens http://127.0.0.1:8770/, asks for the Prism key, then shows the WhatsApp dashboard.
+It talks to the real Prism server, so messages and campaigns really go out: test on your own number first.

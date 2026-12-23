@@ -95,6 +95,18 @@ async function flowEditor(body, id) {
     }));
   }
   drawSteps();
+  const viewBar = h("div"), picture = h("div");
+  const drawView = () => {
+    viewBar.replaceChildren(chips([["picture", "Picture"], ["list", "List of steps"]], flowView, v => { flowView = v; drawView(); }));
+    steps.hidden = flowView === "picture";
+    if (flowView === "list") { picture.replaceChildren(); return drawSteps(); }
+    picture.replaceChildren(flowCanvas(graph, nid => {            // a click on a box opens that step in the list
+      flowView = "list"; drawView();
+      const el = [...steps.children].find(c => (c.querySelector("b") || {}).textContent === nid || (c.querySelector("b") || {}).textContent === "▶ " + nid);
+      if (el) { el.scrollIntoView({ block: "center" }); el.style.outline = "2px solid #C8161D"; setTimeout(() => el.style.outline = "", 1500); }
+    }, () => {}));
+  };
+  drawView();
   const trigBox = h("div");
   const drawTrigger = () => trigBox.replaceChildren(h("div", { class: "row" }, h("b", null, "Starts when: "), triggerWords(trigger), btn("Change", async () => {
     const v = await form("What starts this flow", [{ key: "type", label: "When", type: "select", value: trigger.type, options: TRIGGERS },
@@ -132,27 +144,21 @@ async function flowEditor(body, id) {
         const vr = await api("flows/versions", { flow_id: id }), v = vr.versions || [];
         await modal("Published versions", table([["Version", x => x.version], ["When", x => when(x.published_at)], ["", x => btn("Go back to this", async () => { if (await act("flows/rollback", { flow_id: id, version: x.version }, "Restored.")) { document.querySelector("dialog").remove(); flowEditor(body, id); } }, "small")]], v), [["Close", null]]);
       }),
-      btn("Results", async () => {
-        const a = await act("flows/analytics", { flow_id: id, since: new Date(Date.now() - 30 * 864e5).toISOString(), until: new Date().toISOString() });
-        if (!a) return;
-        const st = a.steps || a.nodes || [];
-        info("Last 30 days", h("div", { class: "stats" }, ["started", "finished", "handed_over", "dropped"].filter(k => a[k] != null).map(k => h("div", { class: "stat" }, h("b", null, a[k]), h("span", null, k.replace("_", " "))))),
-          Array.isArray(st) && st.length ? table([["Step", x => x.node || x.id], ["Reached", x => x.reached ?? x.count ?? ""], ["Left here", x => x.dropped ?? ""]], st) : pre(a));
-      }),
+      btn("Results", () => flowResults(id)),
       btn("Save", () => save(), ""), btn("Publish", async () => {
         if (!await save(true)) return;
         try { await api("flows/publish", { flow_id: id }); toast("Published. New chats use this version."); flowEditor(body, id); }
         catch (e) { toast(e.message, true); issues.replaceChildren(...((e.detail || {}).issues || [{ message: e.message, severity: "error" }]).map(i => note(i.message, "bad"))); }
       }, "primary"),
       btn(f.enabled ? "Switch off" : "Switch on", async () => { if (await act("flows/set_enabled", { flow_id: id, enabled: !f.enabled })) flowEditor(body, id); })),
-    issues, h("div", { class: "card" }, trigBox), steps,
+    issues, h("div", { class: "card" }, trigBox), viewBar, picture, steps,
     h("div", { class: "row" }, h("select", { id: "addType" }, STEP_TYPES.map(([v, l]) => h("option", { value: v }, l))), btn("Add step", () => {
       const type = body.querySelector("#addType").value; let k = type, i = 2;
       while (graph.nodes[k]) k = type + "_" + i++;
       graph.nodes[k] = { type, ...(type === "send_text" ? { text: "" } : {}) };
       const o = order(); const last = o[o.length - 1];
       if (last && graph.nodes[last] && !graph.nodes[last].next && !["buttons", "list", "end"].includes(graph.nodes[last].type)) graph.nodes[last].next = k;
-      graph.order = [...o, k]; if (!graph.entry) graph.entry = k; drawSteps();
+      graph.order = [...o, k]; if (!graph.entry) graph.entry = k; drawView();
     })));
 }
 
@@ -220,7 +226,7 @@ async function agentEditor(body, id) {
     said.push({ from: "bot", text: ans.reply || "" }); test.append(h("div", { class: "bubble out" }, reply)); test.scrollTop = test.scrollHeight;
   }
   body.replaceChildren(h("div", { class: "bar" }, btn("← All agents", () => go("automations", { sub: "agents" }), "small"), h("h2", { style: "margin:0" }, a.name), status(a.status), h("span", { class: "grow" }),
-      btn("Save", () => save()), btn("Publish", async () => { if (await save(true) && await act("ai/agents/publish", { agent_id: id }, "Published. Customers get this version.")) agentEditor(body, id); }, "primary"),
+      btn("Results", () => agentResults(id)), btn("Save", () => save()), btn("Publish", async () => { if (await save(true) && await act("ai/agents/publish", { agent_id: id }, "Published. Customers get this version.")) agentEditor(body, id); }, "primary"),
       a.published_at ? btn("Unpublish", async () => { if (await act("ai/agents/unpublish", { agent_id: id }, "Unpublished.")) agentEditor(body, id); }) : null),
     h("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:12px" },
       h("div", { class: "card" }, h("h3", null, "How it behaves"), formBox),
@@ -326,13 +332,6 @@ PAGES.ads = {
   title: "Ads", feature: "ads_manager",
   render(root, args) { subTabs(root, args, [["ads", "Ads"], ["audiences", "Audiences"], ["suggestions", "Suggestions"]], (sub, body) => ({ ads: adsView, audiences: audiencesView, suggestions: suggestionsView })[sub](body)); },
 };
-async function adsConnect(body) {
-  const r = await act("ads/connect_start", {});
-  if (!r) return;
-  openOutside(r.url);
-  body.replaceChildren(note("Facebook opened in a new tab. Say yes there; this page notices by itself."), btn("I have said yes", () => go("ads")));
-  const t = setInterval(async () => { try { const s = await api("ads/connect_status", { state: r.state }); if (s.connected || s.done || s.status === "connected") { clearInterval(t); toast("Facebook connected."); go("ads"); } } catch (e) { clearInterval(t); } }, 3000);
-}
 async function adsView(body) {
   const accounts = (await api("ads/accounts")).accounts || [];
   if (!accounts.length) return body.replaceChildren(empty("Connect your Facebook ad account to make ads that open a WhatsApp chat with you.", btn("Connect Facebook", () => adsConnect(body), "primary")));
@@ -341,25 +340,8 @@ async function adsView(body) {
     table([["Ad", a => h("b", null, a.name)], ["Kind", a => ({ ctwa: "WhatsApp chats", website: "Website visits", leadform: "Facebook leads" })[a.kind] || a.kind], ["Status", a => status(a.status)],
            ["Budget", a => a.daily_budget ? money(a.daily_budget) + " a day" : a.lifetime_budget ? money(a.lifetime_budget) + " in all" : ""],
            ["", a => h("div", { class: "row" }, String(a.status).toUpperCase() === "ACTIVE" ? btn("Pause", async () => { if (await act("ads/pause", { ad_id: a.id }, "Paused.")) adsView(body); }, "small") : btn("Start", async () => { if (await act("ads/activate", { ad_id: a.id }, "Started.")) adsView(body); }, "small"),
-             btn("Results", async () => { const r = await act("ads/report", { ad_id: a.id }); if (r) info("Results: " + a.name, pre(r.report || r)); }, "small"),
+             btn("Results", () => adResults(a), "small"),
              btn("Copy", async () => { if (await act("ads/copy", { ad_id: a.id }, "Copied.")) adsView(body); }, "small"))]], ads));
-}
-async function newAd(accounts, done) {
-  const fields = [{ key: "kind", label: "What should people do?", type: "select", options: [["ctwa", "Start a chat on WhatsApp"], ["website", "Visit my website"], ["leadform", "Fill in a form on Facebook"]] },
-    { key: "account_id", label: "Ad account", type: "select", options: accounts.map(a => [a.id, a.name || a.id]) }, { key: "name", label: "Name", required: true },
-    { key: "message", label: "Ad text", type: "textarea", required: true }, { key: "headline", label: "Headline" }, { key: "daily", label: "Budget a day (₹)", type: "number", value: 300, required: true },
-    { key: "countries", label: "Countries (codes)", value: "IN" }, { key: "age_min", label: "Youngest", type: "number", value: 18 }, { key: "age_max", label: "Oldest", type: "number", value: 65 },
-    { key: "welcome_text", label: "First message in the chat (for WhatsApp)", value: "Hi! I saw your ad." }, { key: "link", label: "Web page (for a website ad)" },
-    { key: "image", label: "Picture", type: "file", accept: "image/*" }];
-  await form("New ad", fields, "Make the ad (it starts paused)", async v => {
-    const data = { kind: v.kind, account_id: v.account_id, name: v.name, message: v.message, headline: v.headline, daily_budget: Math.round(v.daily * 100),
-      targeting: { geo_locations: { countries: v.countries.split(",").map(s => s.trim().toUpperCase()).filter(Boolean) }, age_min: v.age_min, age_max: v.age_max } };
-    if (v.kind === "ctwa") Object.assign(data, { welcome_text: v.welcome_text, ice_breakers: [] });
-    if (v.kind === "website") Object.assign(data, { link: v.link, cta: "LEARN_MORE" });
-    if (v.kind === "leadform") data.form = { questions: [{ type: "FULL_NAME" }, { type: "PHONE" }], privacy_url: v.link, thank_you_url: v.link };
-    if (v.image) { const up = await api("media/upload", { filename: v.image.name, mime: v.image.type, data: await fileB64(v.image), _timeout: 120 }); const img = await api("ads/upload_image", { account_id: v.account_id, asset_id: (up.asset || up).id }); data.image_hash = img.hash; }
-    await api("ads/create", data); toast("Made. It starts paused: press Start when you are ready."); done(); return true;
-  });
 }
 async function audiencesView(body) {
   const list = (await api("audiences/list")).audiences || [];
@@ -528,24 +510,35 @@ PAGES.analytics = {
   title: "Analytics",
   async render(root) {
     const until = new Date(), since = new Date(until - Number(range) * 86400e3);
-    const r = await api("reports/dashboard", { since: since.toISOString(), until: until.toISOString() });
+    const r = await api("reports/dashboard", { since: since.toISOString().slice(0, 19) + "Z", until: until.toISOString().slice(0, 19) + "Z" });
     const days = (r.overview || {}).days || [];
     const sum = k => days.reduce((a, d) => a + (d[k] || 0), 0);
     const stat = (v, l) => h("div", { class: "stat" }, h("b", null, v), h("span", null, l));
-    const dl = kind => btn("Download " + kind, async () => { const x = await act("reports/download", { kind, since: since.toISOString(), until: until.toISOString() }); if (x) download(kind + ".csv", x.csv || ""); }, "small");
+    const dl = kind => btn("Download " + kind, async () => { const x = await act("reports/download", { kind, since: since.toISOString().slice(0, 19) + "Z", until: until.toISOString().slice(0, 19) + "Z" }); if (x) download(kind + ".csv", x.csv || ""); }, "small");
     root.replaceChildren(h("div", { class: "bar" }, chips([["7", "7 days"], ["30", "30 days"], ["90", "90 days"]], range, v => { range = v; PAGES.analytics.render(root); }), h("span", { class: "grow" }),
         r.can_download ? h("div", { class: "row" }, dl("messages"), dl("campaigns"), dl("agents")) : null),
       h("div", { class: "stats" }, stat(sum("sent"), "Sent"), stat(sum("delivered"), "Delivered"), stat(sum("read"), "Read"), stat(sum("received"), "Received"), stat(sum("failed"), "Failed"),
         stat(sum("new_chats"), "New chats"), stat(sum("new_contacts"), "New contacts"), stat(r.open_chats ?? 0, "Open chats now")),
       h("div", { class: "card" }, h("h3", null, "Messages each day"), bars(days, [["sent", "Sent", "#111110"], ["read", "Read", "#1F7A3A"], ["received", "Received", "#C8161D"]])),
-      h("div", { class: "card" }, h("h3", null, "Opt-ins and opt-outs"), bars((r.optins || {}).days || [], [["opt_in", "Opted in", "#1F7A3A"], ["opt_out", "Opted out", "#C8161D"]])),
+      h("div", { class: "card" }, h("h3", null, "Opt-ins and opt-outs"), (r.optins || {}).now ? h("div", { class: "stats" }, stat(count(r.optins.now.opted_in), "can be messaged now"),
+        stat(count(r.optins.now.opted_out), "opted out"), stat(count((r.optins.totals || {}).opt_in), "opted in in this time"), stat(count((r.optins.totals || {}).opt_out), "opted out in this time")) : null,
+        bars((r.optins || {}).days || [], [["opt_in", "Opted in", "#1F7A3A"], ["opt_out", "Opted out", "#C8161D"]])),
       h("div", { class: "card" }, h("h3", null, "Campaigns"), table([["Campaign", c => c.name], ["Sent", c => c.sent], ["Read", c => c.read + " (" + ((c.rates || {}).read ?? 0) + "%)"], ["Replied", c => c.replied],
         ["Clicked", c => c.clicked], ["Failed", c => c.failed], ["Spend", c => rupees(c.spend)]], r.campaigns || [], c => go("campaigns", { campaign_id: c.id }))),
-      h("div", { class: "card" }, h("h3", null, "Your team"), table([["Who", a => a.name], ["Chats", a => a.chats ?? a.handled ?? ""], ["Replies", a => a.replies ?? ""], ["First reply", a => a.first_reply_minutes != null ? a.first_reply_minutes + " min" : ""]],
+      h("div", { class: "card" }, h("h3", null, "Your team"), table([["Who", a => h("b", null, a.name)], ["Role", a => a.role || ""], ["Chats", a => count(a.chats)], ["Replies", a => count(a.replies)],
+        ["Closed", a => count(a.resolved)], ["Open now", a => count(a.open_now)], ["Average reply time", a => a.avg_reply_seconds == null ? "" : a.avg_reply_seconds < 60 ? Math.round(a.avg_reply_seconds) + " s" : Math.round(a.avg_reply_seconds / 60) + " min"]],
         Array.isArray(r.agents) ? r.agents : (r.agents || {}).agents || [])),
-      r.usage ? h("div", { class: "card" }, h("h3", null, "What it cost"), pre(r.usage)) : null);
+      r.usage ? usageCard(r.usage) : null);
   },
 };
+function usageCard(u) {
+  const t = u.totals || {}, CAT = { MARKETING: "Marketing", UTILITY: "Utility", AUTHENTICATION: "Authentication", SERVICE: "Service (replies within 24 hours)" };
+  const stat = (v, l) => h("div", { class: "stat" }, h("b", null, v), h("span", null, l));
+  return h("div", { class: "card" }, h("h3", null, "What it cost"),
+    h("div", { class: "stats" }, stat(count(t.messages), "messages"), stat(count(t.billable), "charged by Meta"), stat(rupees(t.cost), "cost"), stat(rupees(t.cost_with_gst), "with 18% GST")),
+    table([["Kind", c => CAT[c.category] || c.category], ["Messages", c => count(c.messages)], ["Charged", c => count(c.billable)], ["Each", c => c.rate ? "₹" + Number(c.rate).toFixed(4) : "Free"], ["Cost", c => rupees(c.cost)]], u.by_category || []),
+    (u.days || []).length ? bars(u.days.map(d => ({ day: d.day, cost: Math.round(d.cost) })), [["cost", "Cost each day (₹)", "#C8161D"]]) : null);
+}
 
 // ═════════════════════════════ Settings ═════════════════════════════
 const SETTINGS = [["connection", "Connection"], ["test", "Test message"], ["team", "Team and inbox"], ["replies", "Quick replies"], ["media", "Media library"], ["tags", "Tags and attributes"],
@@ -590,7 +583,12 @@ const SECTION = {
           ["Hide customer numbers", x => h("input", { type: "checkbox", checked: x.masked, onchange: e => act("inbox/agents/update", { agent_id: x.id, changes: { masked: e.target.checked } }, "Saved.") })],
           ["Active", x => h("input", { type: "checkbox", checked: x.active, onchange: e => act("inbox/agents/update", { agent_id: x.id, changes: { active: e.target.checked } }, "Saved.") })]], a.agents || [])),
       card("How chats are shared", box, h("div", { class: "row end" }, btn("Save", () => act("inbox/settings/save", { settings: { ...st, ...readFields(box, rules) } }, "Saved."), "primary"))),
-      card("Supervise", btn("See who is answering what, now", async () => { const m = await act("inbox/monitor", {}); if (m) info("Right now", pre(m)); })));
+      card("Supervise", btn("See who is answering what, now", async () => {
+        const r = await act("inbox/monitor", {}), m = r && (r.monitor || r); if (!m) return;
+        info("Right now", h("div", { class: "stats" }, ...Object.entries(m.by_state || {}).map(([k, v]) => statBox(v, k.replace(/_/g, " ") + " chats")),
+            statBox(m.unassigned_requests || 0, "waiting for a person"), statBox(m.sla_breaches || 0, "waited too long")),
+          table([["Who", x => h("b", null, x.name)], ["Role", x => x.role], ["Taking chats", x => x.available ? pill("Yes", "good") : pill("No")], ["Open chats", x => x.open]], m.per_agent || []));
+      })));
   },
   async replies(b) {
     const list = (await api("inbox/canned/list")).canned || [];
