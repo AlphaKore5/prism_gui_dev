@@ -232,9 +232,9 @@ class LeadsSendWorker(_Worker):
     done = Signal(list, list)               # sent emails, [(email, error), …]
     failed = Signal(str)
 
-    def __init__(self, drafts: list, cfg: dict):
+    def __init__(self, drafts: list, cfg: dict, followup: bool = False):
         super().__init__()
-        self.drafts, self.cfg = drafts, cfg
+        self.drafts, self.cfg, self.followup = drafts, cfg, followup
         self._stop = False
 
     def stop(self):
@@ -246,7 +246,7 @@ class LeadsSendWorker(_Worker):
             sent, failed = reach.send(
                 self.drafts, self.cfg,
                 on_progress=lambda i, n, d: self.progress.emit(i, n, d),
-                should_stop=lambda: self._stop)
+                should_stop=lambda: self._stop, followup=self.followup)
             self.done.emit(sent, failed)
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e))
