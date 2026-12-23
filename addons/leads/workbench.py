@@ -345,8 +345,26 @@ class _Line(QLabel):
         self._on_change = on_change
 
     def setText(self, text: str):
+        self.setTextFormat(Qt.PlainText)
         super().setText(text or "")
         self.setVisible(bool((text or "").strip()))
+        if self._on_change is not None:
+            self._on_change()
+
+    def set_folder_text(self, before: str, folder: str, on_open) -> None:
+        """`before` + the folder's path as a link that opens it. Everything is escaped: a path can hold
+        anything, and the line is plain text the moment the next setText comes."""
+        import html
+        self.setTextFormat(Qt.RichText)
+        self.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        try:
+            self.linkActivated.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        self.linkActivated.connect(lambda _href: on_open())
+        link = "<a href=\"open\">%s</a>" % html.escape(folder)
+        QLabel.setText(self, html.escape(before) + " " + link)
+        self.setVisible(True)
         if self._on_change is not None:
             self._on_change()
 
@@ -762,6 +780,11 @@ class LeadsWorkbench(QWidget):
         self._limit.setToolTip(i18n.t("How many leads to qualify this run."))
         self._qualify_row = _setting(i18n.t("Qualify"), self._limit)
         body.addWidget(self._qualify_row)
+        # What the number means, in words: a bare "Qualify 25" told nobody it is a count of people scored by AI.
+        self._qualify_meta = C.label(i18n.t(
+            "How many of them Prism scores as hot, warm or cold against “What you sell” below. "
+            "The rest stay unscored."), level="META", wrap=True)
+        body.addWidget(self._qualify_meta)
         self._verify_limit = QSpinBox()
         self._verify_limit.setRange(0, 200)
         self._verify_limit.setValue(25)
@@ -929,6 +952,7 @@ class LeadsWorkbench(QWidget):
         from prospector import phone_waterfall as W
         usd = 96                                                    # rupees to the dollar, as everywhere in Leads
         out = {"source": "", "target": "", "verify": "", "mobiles": ""}
+        zero = " " + i18n.t("0 skips this step.")
         apollo, n = self._source == "apollo", self._target.value()
         if self._pooled():
             reveal = gateway.rate("apollo_reveal", 2)
@@ -945,7 +969,7 @@ class LeadsWorkbench(QWidget):
                     out["source"] = i18n.t("Apollo isn't switched on for your account yet, so people are found "
                                            "with Exa.") + " " + out["source"]
             out["verify"] = i18n.t("Hot and warm leads. {c} for each address found.").format(
-                c=self._cr(gateway.rate("email_find", 2)))
+                c=self._cr(gateway.rate("email_find", 2))) + zero
             out["mobiles"] = i18n.t("Find mobiles: up to {n} people a press, {c} for each number found.").format(
                 n=mobiles.LIMIT, c=self._cr(gateway.rate("phone_mobile", 4)))
             return out
@@ -4076,9 +4100,13 @@ class LeadsWorkbench(QWidget):
         if len(paths) == 1:                 # the people a lookup ran on, in their own file
             self._status.setText(i18n.t("The people looked up are saved in {f}").format(f=paths[0]))
             return
-        self._status.setText(
-            i18n.t("Leads sheet + hot list saved to {f}").format(f=folder)
-            if folder else i18n.t("Sheets written."))
+        if folder:
+            import paths as _paths
+            self._status.set_folder_text(
+                i18n.t("Leads sheet + hot list saved to {f}").format(f="").rstrip(), folder,
+                lambda: _paths.open_file(folder, self))      # click the path: the folder opens
+        else:
+            self._status.setText(i18n.t("Sheets written."))
         # The folder opens only when the owner pressed Export. A search saves its sheets by itself (the status
         # line says where, and they are on Lists); throwing a file-browser window over the page after the first
         # search of a session was a dialog nobody asked for (the owner, 24-Nov-2026: "we don't need this").
