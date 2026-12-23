@@ -1041,6 +1041,7 @@ class LeadsCockpit(QWidget):
     # 23-Sep-2026. removedRequested: the rail's "N removed", to restore.
     removeRequested = Signal(list)
     removedRequested = Signal()
+    dncRequested = Signal()                 # the rail's "Do not contact", to see and edit the list
     importRequested = Signal(str)           # "contacts" | "accounts" | "check" (Check a list)
     tabChanged = Signal(str)                # "total" | "net_new" | "saved"
     pageRequested = Signal(int)             # 0-based
@@ -1189,6 +1190,20 @@ class LeadsCockpit(QWidget):
         self._removed_link.clicked.connect(lambda _=False: self.removedRequested.emit())
         self._removed_link.hide()
         lay.addWidget(self._removed_link, 0, Qt.AlignRight)
+        # The people Prism will never e-mail (suppression.py). Always there: an empty list
+        # is still where an owner goes to add someone who said stop.
+        self._dnc_link = QPushButton(i18n.t("Do not contact"))
+        self._dnc_link.setObjectName("dncLink")
+        self._dnc_link.setCursor(Qt.PointingHandCursor)
+        self._dnc_link.setToolTip(i18n.t("People Prism will never e-mail. See the list, add someone "
+                                         "who asked to stop, or import one."))
+        self._dnc_link.setStyleSheet(
+            f"QPushButton#dncLink{{background:transparent;border:none;"
+            f"color:{theme.NEUTRAL[600]};padding:0px 2px;font-size:12px;"
+            f"font-weight:600;text-align:right;}}"
+            f"QPushButton#dncLink:hover{{color:{theme.TEXT};text-decoration:underline;}}")
+        self._dnc_link.clicked.connect(lambda _=False: self.dncRequested.emit())
+        lay.addWidget(self._dnc_link, 0, Qt.AlignRight)
 
         self._search_slot = QVBoxLayout()
         self._search_slot.setContentsMargins(0, 0, 0, 0)
@@ -1264,6 +1279,13 @@ class LeadsCockpit(QWidget):
         n = max(0, int(n or 0))
         self._removed_link.setText(i18n.t("{n} removed · Restore").format(n=f"{n:,}"))
         self._removed_link.setVisible(n > 0)
+
+    def set_dnc_count(self, n: int) -> None:
+        """How many are on the do-not-contact list — the rail's link, which says so once
+        somebody is."""
+        n = max(0, int(n or 0))
+        self._dnc_link.setText(i18n.t("Do not contact · {n}").format(n=f"{n:,}") if n
+                               else i18n.t("Do not contact"))
 
     def set_counts(self, counts: dict) -> None:
         """The three tabs' counts, {"total", "net_new", "saved"}."""
@@ -4037,6 +4059,7 @@ class LeadsWorkspace(QWidget):
     stageRequested = Signal(list, str)
     removeRequested = Signal(list)
     removedRequested = Signal()
+    dncRequested = Signal()
     openSessionRequested = Signal(str)
     useSavedSearchRequested = Signal(str)
     deleteSavedSearchRequested = Signal(str)
@@ -4065,7 +4088,7 @@ class LeadsWorkspace(QWidget):
                      "exportRequested", "saveListRequested", "sequenceRequested",
                      "qualifyRequested",
                      "saveContactsRequested", "stageRequested", "removeRequested",
-                     "removedRequested", "importRequested", "tabChanged",
+                     "removedRequested", "dncRequested", "importRequested", "tabChanged",
                      "pageRequested", "sortChanged", "queryChanged",
                      "settingsRequested", "saveSearchRequested",
                      "findPrepareRequested", "starterPicked"):

@@ -323,6 +323,18 @@ def _config_is_never_the_real_one(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _the_optout_list_is_never_the_real_one(tmp_path_factory, monkeypatch):
+    """The do-not-contact list (suppression.py) is `~/.prism/outreach_suppressed.txt`.
+    Marking someone Do Not Contact, or a hard bounce, writes to it, so a test that
+    reached those paths would add a fixture address to the owner's real list, and
+    Email would then silently leave that person out. Every test gets its own."""
+    import suppression
+    mine = str(tmp_path_factory.mktemp("optouts") / suppression.FILE)
+    monkeypatch.setattr(suppression, "optouts_path", lambda: mine)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _leads_run_direct_by_default(request, monkeypatch):
     """Leads & Outreach runs on the credit pool: every paid lookup goes to
     Prism's licence server, which holds the provider keys (prospector/gateway.py).
