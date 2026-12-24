@@ -66,6 +66,18 @@ Prism checks mail every 20 minutes, even with the page closed, and tells you whe
 
 ## 4. Email outreach
 
+Everything is also on its own page: click **Email Outreach** in the left menu, or type "open outreach reminders".
+
+- The mail you are writing saves itself and is there when you come back, until you send it or press **Clear all**.
+- Drop a list or a file anywhere on the page, or paste names and addresses copied from a sheet.
+- **Send** opens a review first: who gets it, what looks wrong, and the mail as each person will see it.
+- What is wrong is written under its own box. Something you remove can be put back for six seconds.
+- **Find** (Ctrl or ⌘ + K) opens any page, sent mail or person. Press `?` for the shortcuts.
+- To check this on pretend mail: `python devtools/webchat/selfcheck_mail_page.py`
+
+Tabs: Overview, New email, Deadline reminders, Sending accounts, Sent. To run only this page: `python devtools/webchat/outreach.py` (port 8771).
+Nothing is sent until you read the question and press "Yes, send". Reminders ask once, when you switch them on; after that each one goes by itself.
+
 Put **only your own addresses** in the list. Sending is real.
 
 | You do | Prism does |
@@ -128,6 +140,22 @@ Analytics and Settings. It is a real web page that makes the same calls as the d
 - To try it without a real number, start the server with `PRISM_WHATSAPP_DEMO=1` (sample data,
   works only when running from source).
 - A campaign shows who gets it and the cost, and sends only when you press Send. Deleting asks first.
+
+Easier to use:
+
+- **Find** (Ctrl or ⌘ + K) opens any page, person, template or flow. Press **?** for all the shortcuts.
+- Every page and chat has its own address: Back, Forward and a reload land where you were.
+- A delete shows **Undo** for six seconds; nothing is deleted before that. (Webhooks, stores, ad lists and repeating campaigns go at once.)
+- Leaving a flow, form or message you have not saved asks first.
+- A campaign ends with a **Review** step: who, when and the cost, before anything is sent.
+- On a phone the pages are in a bar at the bottom, and each contact is a card.
+- Flows and unpublished forms save themselves. A published form and a new template are kept in the browser until you press Save or Submit.
+- What is wrong is written under the field it is about.
+- **Resolve** can be undone for six seconds. If the customer writes in that time, the chat stays open.
+- Contacts: **Save this view** keeps a filter, search, sorting and columns under a name (in this browser only). **Columns** has compact rows for every table.
+- Plans are in Settings, Plan and usage. The button at the top comes only when a limit is 90% used.
+
+To check all of this on sample data: `python devtools/webchat/selfcheck_wa_page.py`
 
 ### WhatsApp on its own
 

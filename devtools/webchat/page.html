@@ -64,7 +64,7 @@
   #live { flex:1; min-height:0; display:flex; flex-direction:column; padding:14px 14px 10px 14px; }
   #live .bar { display:flex; gap:10px; align-items:center; margin-bottom:8px; color:var(--mute); font-size:13px; }
   #wa { flex:1; min-height:0; display:flex; }
-  #wa iframe { flex:1; border:0; width:100%; height:100%; }
+  #wa iframe { flex:1; border:0; min-width:0; height:100%; margin:0; }
   #liveBox { flex:1; min-height:0; overflow:auto; background:#fff; border:1px solid var(--line); border-radius:14px; }
   #screen { display:block; outline:none; cursor:default; user-select:none; -webkit-user-drag:none; }
   #panel h2 { font-size:26px; font-weight:400; margin:6px 0 14px; }
@@ -116,7 +116,7 @@
     <div class="bar"><button type="button" id="toChat">← Ask Prism instead</button><span id="liveNote">This is your real Prism screen. Click and type as in the app.</span></div>
     <div id="liveBox"><img id="screen" tabindex="0" alt="Prism screen" draggable="false"></div>
   </section>
-  <section id="wa" hidden><iframe id="waFrame" title="WhatsApp"></iframe></section>
+  <section id="wa" hidden><iframe id="waFrame" title="WhatsApp"></iframe><iframe id="mailFrame" title="Email Outreach"></iframe></section>
   <div id="scroll">
     <section id="home">
       <div id="hello"><p class="hi" id="greet">Hello,</p><h1>__NAME__</h1><p class="sub">Let's turn ideas <em>into outcomes.</em></p></div>
@@ -157,28 +157,36 @@ function el(tag, text, cls) { const n = document.createElement(tag); if (text !=
 
 const TITLES = { inquiries: "Email Inquiries", outreach: "Email Outreach", leads: "Leads & Outreach", whatsapp: "WhatsApp", settings: "Settings", studio: "Reels & Posts" };
 
-const LIVE = { inquiries: 1, outreach: 1, leads: 1 };
+const LIVE = { inquiries: 1, leads: 1 };
 
 // WhatsApp is a real web dashboard (wa.html), opened here; Prism Today can point it at any tab: {tab, args}
 function openWA(where = {}) {
   show("whatsapp");
-  const f = $("#waFrame"), tab = where.tab || "inbox", args = where.args || {};
-  if (!f.src) f.src = "/wa#" + tab + (args.sub || args.section ? "/" + (args.sub || args.section) : "");
+  const f = $("#waFrame"), tab = where.tab || "", args = where.args || {};          // no tab named: back to where they were
+  if (!f.src) f.src = "/wa" + (tab && "#" + tab) + (args.sub || args.section ? "/" + (args.sub || args.section) : "");
+  else if (tab) f.contentWindow.postMessage({ wa: "go", tab, args }, location.origin);
+}
+// Email Outreach too (mail.html): {tab: home | write | reminders | accounts | sent, args}
+function openMail(where = {}) {
+  show("outreach");
+  const f = $("#mailFrame"), tab = where.tab || "home", args = where.args || {};
+  if (!f.src) f.src = "/mail#" + tab + (args.sub ? "/" + args.sub : "");
   else f.contentWindow.postMessage({ wa: "go", tab, args }, location.origin);
 }
 window.addEventListener("message", e => {
   if (e.origin === location.origin && e.data && e.data.wa === "back") open("home");
+  if (e.origin === location.origin && e.data && e.data.wa === "unread") document.title = (e.data.count ? `(${Number(e.data.count)}) ` : "") + "Prism";
 });
 let livePage = "", liveTag = "", liveTimer = 0;
 
 function show(page) {
-  const live = !!LIVE[page];
-  $("#live").hidden = !live; $("#scroll").hidden = live || page === "whatsapp";
-  $("#wa").hidden = page !== "whatsapp";
+  const live = !!LIVE[page], framed = page === "whatsapp" || page === "outreach";
+  $("#live").hidden = !live; $("#scroll").hidden = live || framed;
+  $("#wa").hidden = !framed; $("#waFrame").hidden = page !== "whatsapp"; $("#mailFrame").hidden = page !== "outreach";
   if (!live) { livePage = ""; clearInterval(liveTimer); }
   $("#home").hidden = page !== "home"; $("#panel").hidden = page === "home";
   $("#composer").hidden = page !== "home";
-  $("#menu").hidden = page === "whatsapp";          // that page has its own way back
+  $("#menu").hidden = framed;          // that page has its own way back
   $("#timer").hidden = page !== "inquiries";
   document.querySelectorAll("nav button").forEach(b => b.id !== "new" && b.classList.toggle("cur", b.dataset.page === page));
 }
@@ -188,6 +196,7 @@ async function open(page) {
   if (page === "home") return;
   if (LIVE[page]) return openLive(page);
   if (page === "whatsapp") return openWA();
+  if (page === "outreach") return openMail();
   $("#title").textContent = TITLES[page]; $("#page").replaceChildren(el("p", "Loading…"));
   try { const reply = await send("/do", JSON.stringify({ do: "view", args: { name: page } })); $("#page").replaceChildren(card(reply, "card")); }
   catch (e) { $("#page").replaceChildren(el("p", "I could not do that: " + e.message)); }
@@ -198,6 +207,7 @@ function add(who, reply) {
   const msg = el("div", null, "msg " + who);
   msg.append(card(reply, "bubble")); log.append(msg);
   if (reply.wa && reply.wa.now) return openWA(reply.wa);
+  if (reply.mail) return openMail(reply.mail);
   msg.scrollIntoView({ block: reply.doc || reply.table ? "start" : "end" });
 }
 
@@ -231,6 +241,7 @@ function card(reply, cls) {
     bubble.append(form);
   }
   if (reply.wa) reply.buttons = [...(reply.buttons || []), { label: "Open in WhatsApp", do: "view", args: { name: "whatsapp", ...reply.wa } }];
+  if (reply.view === "outreach") reply.buttons = [...(reply.buttons || []), { label: "Open Email Outreach", do: "view", args: { name: "outreach" } }];
   if (reply.buttons && reply.buttons.length) {
     const row = el("div", null, "row");
     for (const b of reply.buttons) {

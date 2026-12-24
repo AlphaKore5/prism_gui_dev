@@ -54,7 +54,7 @@ async function templateCopy(done) {
   const id = h("input", { inputmode: "numeric", placeholder: "e.g. 102290129340398" }), key = h("input", { type: "password", autocomplete: "off" }), out = h("div"); let any = 0;
   await modal("Copy templates from your old account", h("div", null, h("p", { class: "mute" }, "Bring the approved templates you used with another provider. Meta checks each copy again."), setField("Old account ID", id, "In Meta Business settings, the long number under the account your old provider used."),
     setField("Access token", key, "From a system user that has both the old account and this one. It is used once and never saved."), h("p", { class: "small mute" }, "Both accounts must belong to the same business. Chats are not copied."), out), [["Close", null], ["Copy", async d => {
-    const waba = id.value.trim(); if (!/^\d+$/.test(waba)) { out.replaceChildren(note("Enter the old account's ID. It is a long number.", "bad")); return undefined; }
+    const waba = id.value.trim(); if (!/^\d+$/.test(waba)) return fieldErr(id, "Enter the old account's ID. It is a long number.");
     const go_ = [...d.querySelectorAll(".foot button")].pop(), token = key.value.trim(); let copied = 0, approved = 0, page = 0; const refused = []; go_.disabled = true; out.replaceChildren(loading("Copying…"));
     const words = () => (copied ? `Copied ${copied}. They are in your templates list.` : "Nothing was copied.") + (refused.length ? ` Meta did not copy ${refused.length}: ` + refused.slice(0, 8).map(x => x.name + (x.reason ? ` (${x.reason})` : "")).join(", ") + (refused.length > 8 ? ` and ${refused.length - 8} more` : "") + "." : "");
     try {

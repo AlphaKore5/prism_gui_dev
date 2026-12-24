@@ -38,7 +38,7 @@ async function flowLibrary() {
 async function flowAI() {
   const what = h("textarea", { rows: 4, placeholder: "When someone asks for a quote, ask the type of work, the area and the city, then pass them to my team." }), biz = h("input", { placeholder: "e.g. We build boundary walls and houses in Vadodara" }), lang = sel(AI_LANGS.map(x => [x, x]), "English"), out = h("div"); let draft = null;
   const write = async d => {
-    if (what.value.trim().split(/\s+/).length < 3) { out.replaceChildren(note("Say what the bot should do, in a sentence.", "bad")); return undefined; }
+    if (what.value.trim().split(/\s+/).length < 3) return fieldErr(what, "Say what the bot should do, in a sentence.");
     const [, w, use] = d.querySelectorAll(".foot button"); w.disabled = use.disabled = true; out.replaceChildren(loading("Writing…"));
     try {
       const r = await api("flows/generate", { description: what.value.trim(), business: biz.value.trim(), language: lang.value, _timeout: 120 }), g = r.graph || {}, nodes = g.nodes || {}, errors = (r.issues || []).filter(i => i.severity === "error"), ids = (g.order && g.order.length ? g.order : Object.keys(nodes)).filter(k => nodes[k]);
@@ -70,7 +70,7 @@ flowsView = async function (body, args) {
 // talk to the flow without sending anything
 async function flowTry(graph, trigger, onIssues) {
   const holidays = await api("inbox/settings/get").then(r => ((r.settings || {}).holidays || []).map(x => typeof x === "object" ? x.date : x)).catch(() => []);
-  const inputs = [], chat = h("div", { class: "msgs", style: "min-height:220px;max-height:45vh;overflow:auto;border-radius:10px" }), say = h("input", { placeholder: "What the customer sends", onkeydown: e => e.key === "Enter" && send(say.value) }), state = h("div");
+  const inputs = [], chat = h("div", { class: "msgs", style: "min-height:220px;max-height:45vh;overflow:auto;border-radius:var(--in)" }), say = h("input", { placeholder: "What the customer sends", onkeydown: e => e.key === "Enter" && send(say.value) }), state = h("div");
   const useClock = h("input", { type: "checkbox", onchange: () => { clock.disabled = !useClock.checked; run(); } }), clock = h("input", { type: "datetime-local", disabled: true, "aria-label": "Pretend date and time", value: new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16), onchange: () => run() }), open = h("input", { type: "checkbox", checked: true, onchange: () => run() });
   const pretend = h("div", { class: "card", hidden: true }, h("div", { class: "row" }, h("label", { class: "check", style: "margin:0" }, useClock, "Pretend it is"), clock), checkLine(open, "Pretend you are open"), h("p", { class: "small mute" }, holidays.length ? `${holidays.length} holidays are set in Settings, Team and inbox.` : "No holidays are set. Add them in Settings, Team and inbox, and a “Whether today is a holiday” condition can use them."));
   const send = v => { if (typeof v === "string") { v = v.trim(); if (!v) return; } inputs.push(v); say.value = ""; run(); };

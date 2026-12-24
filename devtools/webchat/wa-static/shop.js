@@ -34,7 +34,7 @@ async function editProduct(p, done) {
 async function importProducts(done) {
   const text = h("textarea", { rows: 8, placeholder: "id,title,price,category\nwall-6,Boundary wall panel,1299.50,Walls", "aria-label": "CSV text" }), file = h("input", { type: "file", accept: ".csv,.txt", onchange: async () => { if (file.files[0]) text.value = (await fileText(file.files[0])).replace(/^\uFEFF/, ""); } }), out = h("div"); let did = false;
   await modal("Import products", h("div", null, h("p", { class: "mute" }, "Columns it understands: title (or name), price, id, description, category, sale_price, availability."), setField("Choose a file", file), setField("Or paste it", text), out), [["Close", null], ["Import", async () => {
-    if (!text.value.trim()) { out.replaceChildren(note("Paste the spreadsheet's text or choose a file first.", "bad")); return undefined; }
+    if (!text.value.trim()) return fieldErr(text, "Paste the spreadsheet's text here, or choose a file above.");
     try { const r = await api("catalog/import", { csv: text.value }), bad = r.problems || []; did = true;
       out.replaceChildren(note(`${r.added || 0} added, ${r.updated || 0} updated.` + (bad.length ? `  ${r.skipped ?? bad.length} rows were skipped:  ` + bad.slice(0, 3).map(x => `row ${x.row}: ${x.error}`).join("; ") : ""), bad.length ? "" : "good")); }
     catch (e) { out.replaceChildren(note(e.message, "bad")); } return undefined; }, "primary"]]);
@@ -42,7 +42,7 @@ async function importProducts(done) {
 }
 async function sendProduct(p) {
   const what = sel([...(p ? [["product", "This product: " + p.name]] : []), ["catalog", "The whole catalogue"]], p ? "product" : "catalog"), who = whoField(), words = h("input", { placeholder: "Have a look at this." });
-  if (await ask("Send to a chat", h("div", null, setField("Send", what), setField("To", who.node), setField("Words with it", words)), "Send", async () => { if (!who.id()) return "Choose who to send it to.";
+  if (await ask("Send to a chat", h("div", null, setField("Send", what), setField("To", who.node), setField("Words with it", words)), "Send", async () => { if (!who.id()) return fieldErr(who.node, "Choose who to send it to.");
     await api("catalog/send", { kind: what.value, contact_id: who.id(), body: words.value.trim(), ...(what.value === "product" ? { retailer_id: p.retailer_id } : {}) }); return true; }, "Works inside the 24 hours after the customer last wrote.")) toast("Sent.");
 }
 async function productsView(body) {
@@ -80,7 +80,7 @@ async function newOrder(done) {
   ship.oninput = disc.oninput = total; line();
   const ok = await ask("New order", h("div", null, setField("Customer", who.node), h("div", { class: "sect" }, "Items"), linesBox, btn("+ Add another item", line, "ghost small"), h("div", { class: "row two" }, setField("Shipping (₹)", ship), setField("Discount (₹)", disc)), setField("Note", words), sum), "Make the order", async () => {
     const items = lines.map(l => l.what.value === "__custom__" ? l.name.value.trim() ? { name: l.name.value.trim(), price: l.price.value.trim(), quantity: n(l) } : null : l.what.value ? { retailer_id: l.what.value, quantity: n(l) } : null).filter(Boolean);
-    if (!items.length) return "Add at least one item.";
+    if (!items.length) return fieldErr(linesBox, "Add at least one item.");
     made = (await api("orders/create", { contact_id: who.id() || null, items, shipping: ship.value.trim() || "0", discount: disc.value.trim() || "0", ...(words.value.trim() ? { note: words.value.trim() } : {}) })).order; return true; }, "Choose the customer and what they are buying.");
   if (ok) { toast(`Order ${made.reference_id} made.`); await orderDialog(made.id); done(); }
 }
@@ -160,7 +160,7 @@ PAGES.forms.render = async function (root, args) {
 async function retireForm(f, done) { if (await confirmIt("Retire form", `Retire “${f.name}”? It can no longer be sent. Answers already received are kept.`, "Retire", "danger") && await act("forms/retire", { form_id: f.id }, "Retired.")) done(); }
 async function sendForm(f, contact) {
   const who = whoField(contact), words = h("input", { value: "Please fill in this short form." }), b = h("input", { value: "Open form", maxlength: 30 });
-  if (await ask(`Send “${f.name}”`, h("div", null, setField("To", who.node), setField("Words above the button", words), setField("Button words", b)), "Send", async () => { if (!who.id()) return "Choose who to send it to.";
+  if (await ask(`Send “${f.name}”`, h("div", null, setField("To", who.node), setField("Words above the button", words), setField("Button words", b)), "Send", async () => { if (!who.id()) return fieldErr(who.node, "Choose who to send it to.");
     await api("forms/send", { form_id: f.id, contact_id: who.id(), body: words.value.trim(), button: b.value.trim() }); return true; }, "Works inside the 24 hours after the customer last wrote.")) toast("Sent.");
 }
 async function formAnswers(f) {

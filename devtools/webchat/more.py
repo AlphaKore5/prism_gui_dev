@@ -20,7 +20,7 @@ import setup_steps as S
 NEEDS = {
     "inbox": ("check", "who", "what", "prepare", "forget", "change", "set_quantities", "open", "_send_quote",
               "list_new", "list_add", "lists_view"),
-    "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign"),
+    "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign", "mail_open"),
     "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open"),
     "leads": ("leads_ask", "_search_leads", "email_find", "_find_email"),
     "reel": ("reel", "render_reel", "post"),
@@ -98,6 +98,18 @@ def wa_place(said: str):
         if re.search(r"\b(" + pattern + r")", low) and ("whatsapp" in low or tab in ("shop", "templates", "campaigns", "automations", "forms", "ads")):
             return {"tab": tab, "args": {"sub": section, "section": section} if section else {}, "now": True}
     return {"tab": "inbox", "args": {}, "now": True} if "whatsapp" in low and opens else None
+
+
+# words -> the Email Outreach tab they open
+MAIL_PLACES = [(r"reminders?", "reminders"), (r"accounts?|mailbox", "accounts"), (r"sent", "sent"), (r"new|write|compose", "write"), (r"", "home")]
+
+
+def mail_place(said: str):
+    """{"tab"} when the words ask to open an Email Outreach screen, else None."""
+    low = said.lower()
+    if not re.search(r"\b(open|go to|take me to)\b", low) or not re.search(r"\b(outreach|deadline reminders?|sending accounts?|sent mails?)\b", low):
+        return None
+    return {"tab": next(tab for pattern, tab in MAIL_PLACES if re.search(r"\b(" + pattern + r")", low) or not pattern)}
 
 
 class More:
@@ -299,6 +311,9 @@ class More:
         words = [(name, self.detail(k)) for k, name in (("company", "Business name"), ("sells", "What you sell"),
                                                          ("contact", "Contact"), ("phone", "Phone"), ("website", "Website"))]
         return "\n".join(f"{name}: {value}" for name, value in words if value)
+
+    def mail_open(self, said: str) -> dict:
+        return _say("Opening Email Outreach.", mail=mail_place(said))
 
     def wa_open(self, said: str) -> dict:
         place = wa_place(said)

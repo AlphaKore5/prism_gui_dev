@@ -7,6 +7,7 @@ real Prism settings. It answers only this computer (127.0.0.1).
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -210,7 +211,13 @@ def handler(chat, port: int, token: str, screen=None):
                 import wa_web
                 with open(os.path.join(HERE, "wa.html"), encoding="utf-8") as f:
                     page = f.read().replace("__TOKEN__", token).replace("__MODE__", wa_web.mode())
+                # sets one customer's browser drafts apart from another's; says nothing about who they are
+                page = page.replace("__WHO__", hashlib.sha256(os.path.expanduser("~").encode()).hexdigest()[:10])
                 return self._send(200, page.encode(), "text/html; charset=utf-8")
+            if self.path.split("#")[0] == "/mail":        # Email Outreach, on the web
+                with open(os.path.join(HERE, "mail.html"), encoding="utf-8") as f:
+                    page = f.read().replace("__TOKEN__", token).replace("__WHO__", hashlib.sha256(os.path.expanduser("~").encode()).hexdigest()[:10])
+                    return self._send(200, page.encode(), "text/html; charset=utf-8")
             if self.path.startswith("/wa-static/"):
                 name = os.path.basename(self.path)
                 path = os.path.join(HERE, "wa-static", name)
@@ -246,6 +253,16 @@ def handler(chat, port: int, token: str, screen=None):
                     return self._json(wa_web.call(self.path[len("/wa/"):], data if isinstance(data, dict) else {}))
                 except Exception as e:                  # noqa: BLE001
                     logging.getLogger("prism.webchat").exception("whatsapp request failed")
+                    return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
+            if self.path.startswith("/mail/"):          # Email Outreach: writing with AI or signing in must not hold up the chat
+                import mail_web
+                route = self.path[len("/mail/"):]
+                try:
+                    data = {"raw": raw, "kind": self.headers.get("X-Kind", ""), "name": unquote(self.headers.get("X-Filename", "")),
+                            "ok": self.headers.get("X-Done") == "1"} if route == "upload" else json.loads(raw or b"{}")
+                    return self._json(mail_web.call(chat, route, data if isinstance(data, dict) else {}, LOCK))
+                except Exception as e:                  # noqa: BLE001
+                    logging.getLogger("prism.webchat").exception("email outreach request failed")
                     return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
             with LOCK:
                 self.route(raw)
@@ -373,6 +390,8 @@ def main() -> int:
     server.RequestHandlerClass = handler(chat, port, secrets.token_urlsafe(24), screen)
     threading.Thread(target=watch_mail, args=(chat,), daemon=True).start()
     threading.Thread(target=watch_licence, daemon=True).start()
+    import mail_web
+    threading.Thread(target=mail_web.watch, args=(chat,), daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
     print(f"Prism chat is at {url}   (data in {home})", flush=True)
     if "--no-browser" not in sys.argv:

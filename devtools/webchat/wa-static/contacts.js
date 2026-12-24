@@ -36,21 +36,37 @@ PAGES.contacts = {
     }, "small");
     const colsBtn = btn("Columns", e => columnsMenu(e.currentTarget), "small");
     const chipBox = h("div");
+    // a saved view is the chips, filter, search, sorting and columns under one name, kept in this browser
+    const VIEW = ["chip", "filter", "segName", "search", "sort", "dir", "columns"], looks = v => JSON.stringify(VIEW.map(k => v[k])), PLAIN = { chip: "all", filter: {}, segName: "", search: "", sort: "created", dir: "desc" };
+    const views = kept("contact-views") || [], viewBox = h("div", { class: "row", hidden: true });
     const drawChips = () => chipBox.replaceChildren(chips([["all", "All"], ["in", "Opted in"], ["out", "Opted out"], ["blocked", "Blocked"]], CT.chip,
       k => { CT.chip = k; CT.offset = 0; CT.sel.clear(); CT.all = false; drawChips(); load(); }));
+    const showView = v => { Object.assign(CT, JSON.parse(JSON.stringify(v)), { offset: 0, all: false, sticky: "" }); CT.sel.clear(); search.value = CT.search; drawChips(); load(); };
+    const drawViews = () => {
+      const on = views.find(v => looks(v) === looks(CT)), plain = looks({ ...PLAIN, columns: CT.columns }) === looks(CT);
+      viewBox.hidden = !views.length && plain;
+      viewBox.replaceChildren(views.length ? h("span", { class: "small mute" }, "Saved views") : null, views.length ? h("div", { class: "chips" }, views.map(v => h("button", { type: "button", class: v === on ? "cur" : "", "aria-pressed": String(v === on), onclick: () => showView(v === on ? { ...PLAIN, columns: CT.columns } : v) }, v.name))) : null,
+        on ? btn("Remove this view", () => { views.splice(views.indexOf(on), 1); keep("contact-views", views); drawViews(); toast("View removed.", false, () => { views.push(on); keep("contact-views", views); drawViews(); toast("Kept."); }); }, "ghost small")
+          : plain ? null : btn("Save this view", async () => { const v = await form("Save this view", [{ key: "name", label: "Name", required: true, value: CT.segName, placeholder: "Hot leads this week" }], "Save", x => views.some(y => y.name.toLowerCase() === x.name.toLowerCase()) ? { wrong: ["name", "You already have a view with this name."] } : x, "Keeps the filter, search, sorting and columns you see now. It is saved in this browser, for you only.");
+            if (v) { views.push(JSON.parse(JSON.stringify({ name: v.name, ...Object.fromEntries(VIEW.map(k => [k, CT[k]])) }))); keep("contact-views", views); drawViews(); } }, "ghost small"));
+    };
     drawChips();
     const summary = h("div", { class: "row csum", hidden: true });
     const bulk = h("div", { class: "row cbulk", hidden: true });
     const tableBox = h("div", { class: "ctable" });
+    // on a phone the column names are gone, so sorting and "select all" get their own line
+    const phoneSort = sel(BUILT_IN.filter(b => b[2]).flatMap(b => (/seen|created/.test(b[2]) ? [["desc", "newest first"], ["asc", "oldest first"]] : [["asc", "A to Z"], ["desc", "Z to A"]]).map(([d, w]) => [b[2] + " " + d, b[1] + ": " + w])), CT.sort + " " + CT.dir, v => { [CT.sort, CT.dir] = v.split(" "); CT.offset = 0; load(); }); phoneSort.setAttribute("aria-label", "Sort by");
+    const phoneAll = h("input", { type: "checkbox", onchange: e => { for (const r of CT.rows) e.target.checked ? CT.sel.add(r.id) : CT.sel.delete(r.id); if (!e.target.checked) CT.all = false; draw(); } });
+    const phoneHead = h("div", { class: "row phonehead" }, h("label", { class: "check" }, phoneAll, "Select all"), phoneSort);
     const status = h("span", { class: "mute small grow" });
     const prev = btn("Previous", () => { CT.offset = Math.max(0, CT.offset - PAGE_SIZE); load(); }, "ghost small");
     const next = btn("Next", () => { CT.offset += PAGE_SIZE; load(); }, "ghost small");
     const left = h("div", { class: "icard ccard" },
       h("div", { class: "row", style: "flex-wrap:nowrap" }, search, filterBtn, btn("Segments", openSegments, "small"), colsBtn),
       h("div", { class: "row" }, chipBox, btn("+ Add contact", addContact, "small"), btn("⇪ Import", () => importContacts(() => load()), "small"), btn("More", e => moreMenu(e.currentTarget), "small")),
-      summary, bulk, tableBox, h("div", { class: "row" }, status, prev, next));
+      viewBox, summary, bulk, phoneHead, tableBox, h("div", { class: "row" }, status, prev, next));
     const right = h("div", { class: "railin" });
-    const railCard = h("div", { class: "icard railcard" }, h("button", { type: "button", class: "ghost small pclose", onclick: () => page.classList.remove("drawer") }, "✕ Close"), right);
+    const railCard = h("div", { class: "icard railcard" }, h("button", { type: "button", class: "ghost small pclose", onclick: () => page.classList.remove("drawer") }, iconed("✕ Close")), right);
     const page = h("div", { class: "contacts2 nochat" }, left, railCard);
     root.replaceChildren(page);
     right.replaceChildren(h("div", { class: "pempty" }, "Select someone to see their details."));
@@ -91,12 +107,13 @@ PAGES.contacts = {
         const head = h("tr", null, h("th", { class: "cbox" }, h("input", { type: "checkbox", "aria-label": "Select this page", checked: pageAll, onchange: e => {
           for (const r of CT.rows) e.target.checked ? CT.sel.add(r.id) : CT.sel.delete(r.id); if (!e.target.checked) CT.all = false; draw(); } })),
           cols.map(k => { const s = sortable[k], label = k.startsWith("attr:") ? k.slice(5) : (BUILT_IN.find(b => b[0] === k) || [, k])[1];
-            return h("th", { class: s ? "sortable" : "", onclick: s ? () => { CT.dir = CT.sort === s ? (CT.dir === "desc" ? "asc" : "desc") : "asc"; CT.sort = s; CT.offset = 0; load(); } : null },
+            return h("th", { class: s ? "sortable" : "", "aria-sort": s && CT.sort === s ? (CT.dir === "asc" ? "ascending" : "descending") : null, ...(s ? rowKeys : {}), onclick: s ? () => { CT.dir = CT.sort === s ? (CT.dir === "desc" ? "asc" : "desc") : "asc"; CT.sort = s; CT.offset = 0; load(); } : null },
               label, s && CT.sort === s ? h("span", { class: "caret" }, CT.dir === "asc" ? " ▲" : " ▼") : null); }));
-        const body = CT.rows.map(r => h("tr", { class: "click" + (r.id === CT.cur ? " sel" : "") + (r.opted_out || r.blocked ? " dim" : ""), onclick: e => { if (!e.target.closest("input")) pick(r); } },
-          h("td", { class: "cbox" }, h("input", { type: "checkbox", checked: CT.all || CT.sel.has(r.id), onchange: e => { e.target.checked ? CT.sel.add(r.id) : (CT.sel.delete(r.id), CT.all = false); chrome(); } })),
-          cols.map(k => h("td", { class: k === "name" ? "bold" : "" }, cellText(r, k)))));
-        tableBox.replaceChildren(h("table", null, h("thead", null, head), h("tbody", null, body)));
+        phoneAll.checked = pageAll;
+        const body = CT.rows.map(r => h("tr", { ...rowKeys, class: "click" + (r.id === CT.cur ? " sel" : "") + (r.opted_out || r.blocked ? " dim" : ""), onclick: e => { if (!e.target.closest(".cbox")) pick(r); } },
+          h("td", { class: "cbox" }, h("label", null, h("input", { type: "checkbox", "aria-label": "Select " + (r.name || phone(r.phone)), checked: CT.all || CT.sel.has(r.id), onchange: e => { e.target.checked ? CT.sel.add(r.id) : (CT.sel.delete(r.id), CT.all = false); chrome(); } }))),
+          cols.map(k => h("td", { class: k === "name" ? "bold" : "", "data-label": k === "name" ? null : k.startsWith("attr:") ? k.slice(5) : (BUILT_IN.find(b => b[0] === k) || [, k])[1] }, cellText(r, k), k === "name" && (r.blocked || r.opted_out) ? [" ", pill(r.blocked ? "Blocked" : "Opted out", r.blocked ? "bad" : "")] : null))));
+        tableBox.replaceChildren(h("table", { class: "cards" }, h("thead", null, head), h("tbody", null, body)));
       }
       const a = CT.rows.length ? CT.offset + 1 : 0, b = CT.offset + CT.rows.length;
       status.textContent = CT.sticky || (CT.rows.length ? `${a}–${b} of ${CT.total}` : "");
@@ -106,11 +123,12 @@ PAGES.contacts = {
       if (CT.cur && CT.rows.some(r => r.id === CT.cur) && right.dataset.cid !== CT.cur) pick(CT.rows.find(r => r.id === CT.cur), true);
     }
     function chrome() {
+      drawViews(); phoneHead.hidden = !CT.rows.length; phoneSort.value = CT.sort + " " + CT.dir;
       let desc = filterEmpty(CT.filter) ? "" : describeFilter(CT.filter, CT.defs);
       if (CT.segName && desc) desc = CT.segName + ": " + desc;
       summary.hidden = !desc;
       summary.replaceChildren(h("span", { class: "grow" }, desc), btn("Clear filter", () => { CT.filter = {}; CT.segName = ""; CT.offset = 0; load(); }, "ghost small"));
-      filterBtn.textContent = "⚲ Filters" + (desc ? " •" : "");
+      filterBtn.replaceChildren(iconed("⚲ Filters" + (desc ? " •" : "")));
       const n = selCount();
       bulk.hidden = !n;
       if (n) {
@@ -125,7 +143,7 @@ PAGES.contacts = {
       }
     }
     async function bulkCall(route, data) {
-      try { await api(route, data); CT.sel.clear(); CT.all = false; CT.sticky = ""; } catch (e) { CT.sticky = "Couldn't save that change — " + e.message; }
+      try { if (!holdDelete(route, data)) await api(route, data); CT.sel.clear(); CT.all = false; CT.sticky = ""; } catch (e) { CT.sticky = "Couldn't save that change — " + e.message; }
       load();
     }
     function pick(r, quiet) {          // quiet: remembered from before, so a phone keeps showing the list
@@ -138,6 +156,7 @@ PAGES.contacts = {
       document.querySelectorAll(".popmenu").forEach(n => n.remove());
       const r = anchor.getBoundingClientRect();
       const box = h("div", { class: "popmenu", style: `left:${Math.min(r.left, innerWidth - 240)}px;top:${r.bottom + 4}px` },
+        h("label", { class: "check menucheck" }, h("input", { type: "checkbox", checked: !!kept("dense"), onchange: e => compactRows(e.target.checked) }), "Compact rows, on every table"), h("hr"),
         [...BUILT_IN.filter(b => b[0] !== "name").map(b => [b[0], b[1]]), ...CT.attrKeys.map(a => ["attr:" + a, a])].map(([k, l]) =>
           h("label", { class: "check menucheck" }, h("input", { type: "checkbox", checked: CT.columns.includes(k), onchange: e => {
             if (e.target.checked && !CT.columns.includes(k)) CT.columns.push(k); if (!e.target.checked) CT.columns = CT.columns.filter(x => x !== k);
@@ -171,7 +190,7 @@ PAGES.contacts = {
         { key: "attest_consent", label: "This person agreed to get WhatsApp messages from my business", type: "check" },
         { key: "evidence", label: "Where did they agree?", placeholder: "e.g. shop counter, enquiry form" }];
       await form("Add a contact", fields, "Add contact", async v => {
-        if (v.attest_consent && !v.evidence) return "Say where they agreed — it is kept as your record if anyone asks.";
+        if (v.attest_consent && !v.evidence) return { wrong: ["evidence", "Say where they agreed — it is kept as your record if anyone asks."] };
         const attributes = {}; for (const [k, x] of Object.entries(v)) if (k.startsWith("attr:") && x !== "" && x != null) attributes[k.slice(5)] = x;
         const r = await api("contacts/create", { name: v.name, phone: v.phone, email: v.email, tags: v.tags, attributes, attest_consent: v.attest_consent, evidence: v.attest_consent ? v.evidence : "" });
         CT.cur = (r || {}).contact_id || CT.cur; load(); toast("Added."); return true;
@@ -181,7 +200,7 @@ PAGES.contacts = {
       const n = selCount();
       await form("Manage tags", [{ key: "add", label: "Add", type: "tags", placeholder: "Tags to add — separate several with commas" },
         { key: "remove", label: "Remove", type: "tags", placeholder: "Tags to take off — separate several with commas" }], "Apply", async v => {
-        if (!v.add.length && !v.remove.length) return "Type at least one tag to add or remove.";
+        if (!v.add.length && !v.remove.length) return { wrong: ["add", "Type at least one tag to add or remove."] };
         await api("contacts/tags/set", { ...target(), add: v.add, remove: v.remove });
         api("tags/list").then(r => CT.tags = (r.tags || []).map(t => t.name)).catch(() => {});
         load(); if (CT.cur) profilePanel(right, CT.cur, { changed: () => load() }); return true;
@@ -279,9 +298,9 @@ importContacts = async function (done, presetTags) {
   await modal("Import contacts", h("div", null, h("p", { class: "mute" }, "From a spreadsheet saved as CSV. It needs a Mobile column; Name, Email and Tags are used when present, and any other column becomes a detail you can put in a message."), formBox, result, err),
     [["Cancel", null], ["Import", async d => {
       if (finished) return true;
-      if (!text) { err.replaceChildren(note("Choose a file first.", "bad")); return undefined; }
+      if (!text) return fieldErr(drop, "Choose a file first.");
       if (!Object.values(roles()).includes("mobile")) { checkMobile(); return undefined; }
-      if (attest.checked && !evidence.value.trim()) { err.replaceChildren(note("Say where they agreed — it is kept as your record if anyone asks.", "bad")); evidence.focus(); return undefined; }
+      if (attest.checked && !evidence.value.trim()) return fieldErr(evidence, "Say where they agreed — it is kept as your record if anyone asks.");
       const mapping = {}; for (const [hd, r] of Object.entries(roles())) mapping[hd] = r === "attr" ? (attrKey(hd) ? "attr:" + attrKey(hd) : "ignore") : r;
       const data = { csv: text, source: "IMPORT", attest_consent: attest.checked, file_name: fileName, mapping, evidence: attest.checked ? evidence.value.trim() : "", _timeout: 180 };
       const tags = tagsIn.value.split(",").map(s => s.trim()).filter(Boolean); if (tags.length) data.tags = tags;

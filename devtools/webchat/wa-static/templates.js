@@ -144,7 +144,7 @@ templateAI = async function (done) {
     { key: "tone", label: "Tone", type: "select", options: [["friendly", "Friendly"], ["formal", "Formal"], ["warm", "Warm"], ["urgent", "Urgent"], ["playful", "Playful"]] },
     { key: "goal", label: "Goal", type: "select", options: [["replies", "Get replies"], ["clicks", "Get clicks"], ["reads", "Be read"], ["conversions", "Get orders"]] },
     { key: "language", label: "Language", type: "select", options: TPL_LANGUAGES }], "Write templates", async x => {
-    if (x.description.length < 8) return "Describe what the message is for, in a sentence.";
+    if (x.description.length < 8) return { wrong: ["description", "Describe what the message is for, in a sentence."] };
     return x;
   }, "Say what the message is for. Each suggestion is checked against Meta's rules before you see it.");
   if (!v) return;

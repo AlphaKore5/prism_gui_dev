@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Email Outreach · Prism</title>
+<link rel="icon" href="/logo.svg">
+<link rel="stylesheet" href="/wa-static/style.css">
+<style>
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px; } .two .card + .card { margin-top:0; }
+  .page { max-width:980px; margin:0 auto; } .page > .card, .page > div:not(.two) > .card { margin:0 0 12px; } summary input[type=checkbox] { min-height:0; vertical-align:middle; }
+  .line { display:flex; gap:12px; align-items:center; padding:10px 0; border-top:1px solid var(--line); } .line:first-of-type { border-top:0; }
+  .line .grow { min-width:0; } .line p { margin:2px 0 0; } .line .grow b, .line .grow p { overflow-wrap:anywhere; }
+  .bigpick { display:grid; grid-template-columns:1fr 1fr; gap:10px; } .bigpick button { text-align:left; white-space:normal; border-radius:var(--box); padding:14px; height:auto; }
+  .bigpick small { display:block; color:var(--n600); font-weight:400; margin-top:3px; }
+  .meter { height:8px; border-radius:var(--round); background:var(--well); overflow:hidden; margin:8px 0; } .meter i { display:block; height:100%; background:var(--ink); }
+  .cols { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:0 12px; }
+  .people { max-height:240px; overflow:auto; border:1px solid var(--line); border-radius:var(--box); margin:8px 0; } .people table { border:0; }
+  .dayticks { display:flex; gap:12px; flex-wrap:wrap; } .chip { display:inline-flex; gap:4px; align-items:center; background:var(--well); border:1px solid var(--line); border-radius:var(--round); padding:2px 4px 2px 12px; margin:0 6px 6px 0; }
+  .chip button { border:0; background:none; min-height:0; padding:2px 8px; }
+  details.card > summary { cursor:pointer; font-weight:600; font-size:15px; } details.card > summary small { font-weight:400; color:var(--n600); margin-left:8px; }
+  .sendbar { position:sticky; bottom:0; background:#fff; border:1px solid var(--line); border-radius:var(--box); padding:12px 16px; box-shadow:0 -6px 20px rgba(0,0,0,.05); display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .mailtext { white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line); border-radius:var(--in); padding:10px 12px; margin:6px 0 14px; }
+  .kvs { display:grid; grid-template-columns:90px 1fr; gap:6px 12px; } .kvs span { color:var(--n600); } .kvs b { font-weight:500; overflow-wrap:anywhere; }
+  .code { font:12.5px ui-monospace, Menlo, Consolas, monospace; background:var(--well); border-radius:var(--in); padding:8px 10px; overflow-wrap:anywhere; margin:4px 0; }
+  .warn-t { color:var(--warn-ink); } .bad-t { color:var(--err-ink); } h4 { margin:16px 0 4px; font-size:13px; }
+  .remt td input { min-width:110px; }
+  .note.warn { background:#FFF6DD; border-color:#EFDFB0; }
+  #send.idle { opacity:.6; } .sendbar #saved { display:block; }
+  body.dense .line { padding:4px 0; } body.dense .line p { margin:0; }
+  body.dropping main { outline:2px dashed var(--ink); outline-offset:-8px; border-radius:var(--box); }
+  @media (max-width: 760px) { .two, .bigpick { grid-template-columns:1fr; } .line { flex-wrap:wrap; } .sendbar button { flex:1 1 auto; } .sendbar .grow { flex:1 0 100%; } .sendbar #paceSum { display:none !important; } }
+  @media (max-width: 760px) { header #change, header #new { display:none; } }          /* both are in the bar at the bottom */
+</style>
+</head>
+<body>
+<header>
+  <button id="back" class="ghost small" hidden title="Back to Prism Today">← Prism Today</button>
+  <div class="grow"><h1>Email Outreach<span id="where"></span></h1><p class="blurb" id="blurb">To one person or to a whole list. You read every word before it goes.</p></div>
+  <button id="find" class="ghost" title="Find a page, a sent mail or a person (Ctrl or ⌘ + K)">Find</button>
+  <button id="change">Change account</button>
+  <button id="new" class="primary">New email</button>
+</header>
+<div id="tabbar"><nav id="tabs" aria-label="Email Outreach pages"></nav></div>
+<main id="main"></main>
+<nav id="bottom" aria-label="Email Outreach pages"></nav>
+<div id="toast" hidden></div>
+<script>
+const TOKEN = "__TOKEN__";
+const MODE = "live";
+const WHO = "__WHO__";
+const EMBEDDED = window.parent !== window;
+</script>
+<script src="/wa-static/core.js"></script>
+<script src="/wa-static/mail.js"></script>
+<script>startMail();</script>
+</body>
+</html>

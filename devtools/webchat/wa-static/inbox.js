@@ -44,7 +44,7 @@ function stateTag(r) {
 }
 // an empty state as the desktop draws it: a grey tile with a glyph, a title, a help line, maybe a button
 function emptyState(glyph, title, text, ...more) {
-  return h("div", { class: "estate" }, h("div", { class: "etile" }, glyph), h("b", null, title), text ? h("p", null, text) : null, ...more);
+  return h("div", { class: "estate" }, h("div", { class: "etile" }, iconed(glyph)), h("b", null, title), text ? h("p", null, text) : null, ...more);
 }
 
 // ═════════════ unread, per person (this browser), as readstate.py ═════════════
@@ -55,8 +55,8 @@ const readState = {
   mark(id, stamp) { const d = this.data(); if (!stamp || (d[id] || "") >= stamp) return; d[id] = stamp; try { localStorage.setItem("wa-read", JSON.stringify(d)); } catch (e) { /* a badge, not the inbox */ } },
 };
 function setUnread(n) {
-  const b = document.querySelector('#tabs button[data-tab="inbox"] .count');
-  if (b) b.textContent = n ? `(${n})` : "";
+  document.querySelectorAll('button[data-tab="inbox"] .count').forEach(b => b.textContent = n ? String(n) : "");
+  document.title = (n ? `(${n}) ` : "") + "WhatsApp · Prism";
   if (EMBEDDED) parent.postMessage({ wa: "unread", count: n }, location.origin);
 }
 
@@ -88,6 +88,14 @@ function announce(items) {
     shown++;
   }
   if (shown && p.sound) beep();
+}
+
+// the unread number everywhere it shows, and an alert for what is new since the last look
+function noteUnread(rows) {
+  const unread = new Set(rows.filter(x => readState.isUnread(x)).map(x => x.id));
+  setUnread(unread.size);
+  announce(notifyEvents(IB.announced, rows, unread));
+  IB.announced = { requesting: new Set(rows.filter(x => x.status === "requesting").map(x => x.id)), unread };
 }
 
 // ═════════════ the filter builder (Contacts, Campaigns and the Inbox share it), as filter_builder.py ═════════════
@@ -204,7 +212,7 @@ function filterEditor(flt, defs, tagNames, onChange) {
       const os = h("select", { "aria-label": "How it compares", onchange: () => { leaf.op = os.value; changed(); } }, f.ops.map(([o, l]) => h("option", { value: o }, l)));
       os.value = leaf.op;
       return h("div", { class: "fb-row" }, h("span", { class: "fb-glue mute small" }, i ? (match === "all" ? "and" : "or") : ""), fs, os, valueInput(leaf, f),
-        h("button", { type: "button", class: "ghost icon", title: "Remove this condition", onclick: () => { leaves.splice(i, 1); changed(); } }, "✕"));
+        h("button", { type: "button", class: "ghost icon", title: "Remove this condition", onclick: () => { leaves.splice(i, 1); changed(); } }, iconed("✕")));
     }));
   }
   draw();
@@ -277,7 +285,7 @@ const KIND_GLYPH = { image: "🖼", video: "🎬", audio: "🎤", document: "�
 const sizeText = n => !n ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB";
 function mediaBlock(m) {
   const kind = m.kind || "document";
-  if (!m.ready || !m.id) return h("div", { class: "mtile" }, h("span", { class: "mglyph" }, KIND_GLYPH[kind] || "📄"), h("div", null, h("b", null, KIND_NAME[kind] || "File"), h("small", null, "Fetching the file…")));
+  if (!m.ready || !m.id) return h("div", { class: "mtile" }, h("span", { class: "mglyph" }, iconed(KIND_GLYPH[kind] || "📄")), h("div", null, h("b", null, KIND_NAME[kind] || "File"), h("small", null, "Fetching the file…")));
   const fail = e => toast("Couldn't open the file: " + (e.message || "it is too big to open from here."), true);
   const save = async () => { try { const b = await mediaBytes(m); if (!b) throw new Error("That file is too big to download from here."); const a = h("a", { href: URL.createObjectURL(b), download: m.filename || "file" }); document.body.append(a); a.click(); a.remove(); } catch (e) { fail(e); } };
   const open = async () => { try { const b = await mediaBytes(m); if (!b) throw new Error("That file is too big to open from here."); window.open(URL.createObjectURL(b), "_blank", "noopener"); } catch (e) { fail(e); } };
@@ -294,7 +302,7 @@ function mediaBlock(m) {
     el.addEventListener("play", async function once() { el.removeEventListener("play", once); try { const b = await mediaBytes(m); if (b) { el.src = URL.createObjectURL(b); el.play(); } } catch (e) { fail(e); } });
     return h("div", null, el, h("div", { class: "row end" }, btn("Save a copy", save, "ghost small")));
   }
-  return h("div", { class: "mtile" }, h("span", { class: "mglyph" }, KIND_GLYPH[kind] || "📄"),
+  return h("div", { class: "mtile" }, h("span", { class: "mglyph" }, iconed(KIND_GLYPH[kind] || "📄")),
     h("div", { class: "grow", style: "min-width:0" }, h("b", { class: "ell", title: m.filename || "" }, m.filename || KIND_NAME[kind] || "File"), h("small", null, (KIND_NAME[kind] || "File") + (m.size ? " · " + sizeText(m.size) : ""))),
     h("div", { class: "mact" }, btn("Save a copy", save, "ghost small"), btn("Open", open, "small")));
 }
@@ -310,7 +318,10 @@ const TICKS = { sending: ["🕓", "Sending…", ""], sent: ["✓", "Sent", ""], 
 const INBOX_STATE_CHOICES = [["", "All chats"], ["requesting", "Needs a person"], ["mine", "Mine"], ["unassigned", "Unassigned"], ["bot", "With the bot"],
   ["intervened", "With an agent"], ["closed", "Resolved"], ["unread", "Unread"]];
 const IB = { view: "live", state: "", search: "", filter: {}, rows: [], counts: {}, cur: null, agents: [], me: "", canned: [], templates: {}, announced: null,
-             defs: null, tags: [], cursor: "", listening: false, pending: [], stamp: {}, railOpen: true, inflight: 0, sig: null, msgs: [] };
+             defs: null, tags: [], cursor: "", listening: false, pending: [], stamp: {}, railOpen: true, inflight: 0, sig: null, msgs: [], drafts: {},
+             ...(() => { try { const s = JSON.parse(localStorage.getItem("wa-inbox") || "{}"); return { view: s.view === "history" ? "history" : "live", state: String(s.state || "") }; } catch (e) { return {}; } })() };
+const QUICK_STATES = [["", "All"], ["requesting", "Needs you"], ["mine", "Mine"], ["unassigned", "Unassigned"]];      // one press; the other states stay in the drop-down
+const EMOJI = [..."😀😊😂😍🤝👍👌🙏👏🎉🔥✅❌⭐❤️💐🎁📞📍📅⏰💰🧾📦🚚🏠🛠️💡👋🙂😅🤔😢"].filter(c => c !== "\uFE0F");
 
 PAGES.inbox = {
   title: "Inbox",
@@ -318,8 +329,12 @@ PAGES.inbox = {
     if (args.conversation_id) IB.cur = { id: args.conversation_id };
     const gen = (IB.gen = (IB.gen || 0) + 1), alive = () => IB.gen === gen && current === "inbox";
     // ── the list card ──
-    const stateSel = h("select", { class: "grow", "aria-label": "Show chats that are", onchange: () => { IB.state = stateSel.value; loadList(); } });
-    const fillStates = () => { stateSel.replaceChildren(...INBOX_STATE_CHOICES.map(([k, l]) => { const n = IB.counts[k || "all"]; return h("option", { value: k }, n != null && k !== "unread" ? `${l}  (${n})` : l); })); stateSel.value = IB.state; };
+    const setState = k => { IB.state = k; fillStates(); loadList(); }, quick = h("div", { class: "quick", role: "group", "aria-label": "Show chats that are" });
+    const stateSel = h("select", { class: "grow", "aria-label": "Other chats", onchange: () => setState(stateSel.value) });
+    const fillStates = () => {
+      quick.replaceChildren(...QUICK_STATES.map(([k, l]) => { const n = IB.counts[k || "all"]; return h("button", { type: "button", class: IB.state === k ? "cur" : "", "aria-pressed": String(IB.state === k), onclick: () => setState(k) }, l, n ? h("small", null, String(n)) : null); }));
+      stateSel.replaceChildren(h("option", { value: "" }, "More…"), ...INBOX_STATE_CHOICES.filter(([k]) => !QUICK_STATES.some(q => q[0] === k)).map(([k, l]) => { const n = IB.counts[k || "all"]; return h("option", { value: k }, n != null && k !== "unread" ? `${l}  (${n})` : l); })); stateSel.value = QUICK_STATES.some(q => q[0] === IB.state) ? "" : IB.state;
+      try { localStorage.setItem("wa-inbox", JSON.stringify({ view: IB.view, state: IB.state })); } catch (e) { /* only a convenience */ } };
     const filterBtn = btn("⚲ Filters", async () => {
       if (!IB.defs) { const d = await loadDefs(); IB.defs = d.defs; IB.tags = d.tags; }
       const f = await filterDialog(IB.filter, { defs: IB.defs, tags: IB.tags, segments: false, title: "Filter chats" });
@@ -330,16 +345,16 @@ PAGES.inbox = {
     search.oninput = () => { clearTimeout(st); st = setTimeout(() => { IB.search = search.value.trim(); loadList(true); }, 350); };
     search.addEventListener("keydown", e => { if (e.key === "Escape") { search.value = ""; IB.search = ""; loadList(true); } });
     const seg = h("div", { class: "seg2" });
-    const drawSeg = () => seg.replaceChildren(...[["live", "Live"], ["history", "History"]].map(([k, l]) => h("button", { type: "button", class: IB.view === k ? "cur" : "",
+    const drawSeg = () => seg.replaceChildren(...[["live", "Live"], ["history", "History"]].map(([k, l]) => h("button", { type: "button", class: IB.view === k ? "cur" : "", "aria-pressed": String(IB.view === k),
       onclick: () => { IB.view = k; IB.state = ""; IB.counts = {}; drawSeg(); fillStates(); loadList(); } }, l)));
     drawSeg(); fillStates();
     const list = h("div", { class: "clist" }), status = h("div", { class: "lstatus" });
-    const listCard = h("div", { class: "icard listcard" }, seg, h("div", { class: "row", style: "flex-wrap:nowrap" }, stateSel, filterBtn), search, list, status);
+    const listCard = h("div", { class: "icard listcard" }, seg, quick, h("div", { class: "row", style: "flex-wrap:nowrap" }, stateSel, filterBtn), search, list, status);
     // ── the thread card ──
     const threadCard = h("div", { class: "icard threadcard" });
     // ── the profile card ──
     const rail = h("div", { class: "railin" });
-    const railCard = h("div", { class: "icard railcard" + (IB.railOpen ? "" : " closed") }, h("button", { type: "button", class: "ghost small pclose", onclick: () => page.classList.remove("drawer") }, "✕ Close"), rail);
+    const railCard = h("div", { class: "icard railcard" + (IB.railOpen ? "" : " closed") }, h("button", { type: "button", class: "ghost small pclose", onclick: () => page.classList.remove("drawer") }, iconed("✕ Close")), rail);
     const page = h("div", { class: "inbox3 nochat" + (IB.railOpen ? "" : " norail") }, listCard, threadCard, railCard);
     root.replaceChildren(page);
 
@@ -374,10 +389,7 @@ PAGES.inbox = {
       status.className = "lstatus"; status.textContent = "Updated " + clock(new Date().toISOString());
       setConn("live"); fillStates(); drawList(); drawWaiting();
       if (IB.view === "live" && unfiltered()) {
-        const unread = new Set(IB.rows.filter(x => readState.isUnread(x)).map(x => x.id));
-        setUnread(unread.size);
-        announce(notifyEvents(IB.announced, IB.rows, unread));
-        IB.announced = { requesting: new Set(IB.rows.filter(x => x.status === "requesting").map(x => x.id)), unread };
+        noteUnread(IB.rows);
       }
       if (IB.cur && IB.cur.id) {
         const fresh = IB.rows.find(x => x.id === IB.cur.id);
@@ -392,8 +404,14 @@ PAGES.inbox = {
       }
     }
     function drawList() {
-      const rows = IB.state === "unread" ? IB.rows.filter(x => readState.isUnread(x)) : IB.rows;
-      filterBtn.textContent = "⚲ Filters" + (filterEmpty(IB.filter) ? "" : " •");
+      const shown = IB.state === "unread" ? IB.rows.filter(x => readState.isUnread(x)) : IB.rows;
+      const rows = [...shown.filter(x => x.status === "requesting"), ...shown.filter(x => x.status !== "requesting")];       // whoever needs a person comes first
+      filterBtn.replaceChildren(iconed("⚲ Filters" + (filterEmpty(IB.filter) ? "" : " •")));
+      // nothing changed: leave the list, its scroll and the focus alone
+      const sig = JSON.stringify([IB.view, IB.state, IB.search, IB.cur && IB.cur.id, rows.map(r => [r.id, r.contact_name, r.last_text, shortTime(r.last_active_at), r.status, r.assignee_name, r.opt_out, readState.isUnread(r)])]);
+      if (sig === list.dataset.sig && list.children.length) return;
+      list.dataset.sig = sig;
+      const had = list.contains(document.activeElement) && document.activeElement.dataset.id;
       if (!rows.length) {
         const filtered = IB.state || IB.search || !filterEmpty(IB.filter);
         return list.replaceChildren(filtered ? emptyState("🔍", "Nothing matches", "Try a different search or filter.")
@@ -408,8 +426,9 @@ PAGES.inbox = {
                           onclick: () => openChat(r), onkeydown: e => { if (e.key === "Enter") openChat(r); } },
           avatar(who, 44, r.opt_out), h("div", { class: "cbody" },
             h("div", { class: "cl1" }, h("b", { class: "ell" }, who), h("span", { class: "ctime" }, shortTime(r.last_active_at))),
-            h("div", { class: "cl2" }, tag ? h("span", { class: "ctag " + tag[1] }, tag[0]) : null, h("span", { class: "ell clast" }, text), unread ? h("span", { class: "udot" }) : null)));
+            h("div", { class: "cl2" }, tag ? h("span", { class: "ctag " + tag[1] }, tag[0]) : null, h("span", { class: "ell clast" }, text), unread ? h("span", { class: "udot", title: "Unread" }) : null)));
       }));
+      if (had) { const n = [...list.children].find(x => x.dataset.id === had); if (n) n.focus({ preventScroll: true }); }
     }
 
     // nothing open yet: who is waiting, as the desktop's "Who is waiting on WhatsApp?" page
@@ -426,21 +445,24 @@ PAGES.inbox = {
 
     // ── one chat ──
     function openChat(r) {
-      IB.cur = r; IB.sig = null; IB.pending = [];
+      const opening = !page.classList.contains("showing");
+      IB.cur = r; IB.sig = null; IB.pending = []; attached = null;          // a file picked for one person never goes to the next
+      lastArgs = { conversation_id: r.id }; setAddress(addressOf("inbox", lastArgs), opening && innerWidth <= 760 ? "pushState" : "replaceState");      // on a phone, Back closes the chat
       threadCard.dataset.cid = r.id;
       list.querySelectorAll(".crow").forEach(n => n.classList.toggle("cur", n.dataset.id === r.id));
       page.classList.add("showing"); page.classList.remove("nochat");
       const who = r.contact_name || phone(r.contact_phone) || "Unknown";
       const head = h("div", { class: "thead" },
-        btn("‹", () => page.classList.remove("showing"), "ghost icon backbtn"),
+        btn("‹", () => { page.classList.remove("showing"); lastArgs = {}; setAddress("#inbox", "replaceState"); }, "ghost icon backbtn"),
         avatar(who, 40, r.opt_out), h("div", { class: "grow", style: "min-width:0" }, h("div", { class: "tname ell" }, who), h("div", { class: "tsub" }, phone(r.contact_phone))),
         h("div", { class: "tacts" }, h("span", { class: "pill", id: "winPill", hidden: true }),
           h("button", { type: "button", class: "small", id: "tplBtn", hidden: true, onclick: () => sendTemplate({ id: r.contact_id, name: r.contact_name }, () => { loadList(true); loadThread(true); loadProfile(); }) }, "Send a template"),
-          h("button", { type: "button", class: "ghost icon", title: "Show or hide contact details", onclick: toggleRail }, "👤")));
+          h("button", { type: "button", class: "ghost icon", title: "Show or hide contact details", onclick: toggleRail }, iconed("👤"))));
       const bar = h("div", { class: "tbar", id: "tbar" });
       const box = h("div", { class: "tmsgs", id: "tmsgs" }, h("p", { class: "tnote" }, "Loading…"));
       const banner = h("div", { class: "banner", id: "banner", hidden: true });
       threadCard.replaceChildren(head, bar, box, h("div", { class: "tfoot" }, banner, composer()));
+      const kept = IB.drafts[r.id], edit = threadCard.querySelector("#cedit"); if (kept) { edit.value = kept; edit.dispatchEvent(new Event("input")); }
       drawBar(); loadThread(); loadProfile();
     }
     function say(text, tone = "warn") { const b = threadCard.querySelector("#banner"); if (!b) return; b.className = "banner " + tone; b.textContent = text; b.hidden = !text; }
@@ -453,7 +475,8 @@ PAGES.inbox = {
       else if (s === "requesting") { words = "Needs a person"; tone = "warn"; }
       else if (s === "closed") { words = "Resolved"; tone = "quiet"; }
       const actb = (label, route, cls = "small", extra = {}) => btn(label, async () => {
-        try { await api(route, { conversation_id: IB.cur.id, ...extra }); await refreshChat(); } catch (e) { say(e.message, "bad"); }
+        const data = { conversation_id: IB.cur.id, ...extra };
+        try { if (!holdDelete(route, data)) await api(route, data); await refreshChat(); } catch (e) { say(e.message, "bad"); }
       }, cls);
       const quiet = IB.cur.window_open === false && (s === "new" || s === "active");
       const btns = [];
@@ -461,6 +484,7 @@ PAGES.inbox = {
       else if (["new", "active", "requesting"].includes(s)) btns.push(actb("Take over", "inbox/intervene"), actb("Resolve", "inbox/resolve", "ghost"));
       else if (owned) btns.push(actb("Hand back to the bot", "inbox/hand_back"), btn("Transfer…", e => transferMenu(e.currentTarget), "ghost"), actb("Resolve", "inbox/resolve", "ghost"));
       btns.push(btn("🗒 Notes", notesDialog, "ghost"));
+      btns.filter(b => b.textContent === "Resolve").forEach(b => b.dataset.do = "resolve");
       bar.replaceChildren(h("span", { class: "pill " + tone }, words), ...btns);
     }
     async function refreshChat() { await loadList(true); const f = IB.rows.find(x => x.id === (IB.cur || {}).id); if (f) IB.cur = f; await loadThread(true); drawBar(); }
@@ -540,7 +564,7 @@ PAGES.inbox = {
         if (m.error) meta.title = typeof m.error === "string" ? m.error : (m.error.message || "");
       } else {
         meta.append(clock(m.created_at));
-        if (outb) { const [g, tip, cls] = TICKS[m.status || "sent"] || TICKS.sent; meta.append(h("span", { class: "ticks " + cls, title: tip }, g)); }
+        if (outb) { const [g, tip, cls] = TICKS[m.status || "sent"] || TICKS.sent; meta.append(h("span", { class: "ticks " + cls, title: tip }, iconed(g))); }
       }
       b.append(meta);
       return b;
@@ -563,7 +587,7 @@ PAGES.inbox = {
       const edit = h("textarea", { id: "cedit", rows: 1, placeholder: "Type a message", title: "Enter sends the message. Shift+Enter starts a new line.", maxlength: 4096 });
       const chip = h("div", { class: "achip", id: "achip", hidden: true });
       const hint = h("div", { class: "qhint", id: "qhint" });
-      const grow = () => { edit.style.height = "auto"; edit.style.height = Math.min(edit.scrollHeight, 5 * 21 + 14) + "px"; };
+      const grow = () => { IB.drafts[IB.cur.id] = edit.value; ready(); edit.style.height = "auto"; edit.style.height = Math.min(edit.scrollHeight, 5 * 21 + 14) + "px"; };
       edit.addEventListener("input", () => {
         grow();
         const m = edit.value.match(/^\/(\w*)$/);
@@ -573,22 +597,32 @@ PAGES.inbox = {
       edit.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
       const quickBtn = h("button", { type: "button", class: "ghost icon", title: "Quick replies", onclick: e => popMenu(e.currentTarget, IB.canned.length
         ? IB.canned.map(q => ["/" + q.shortcut + "   " + (q.body || q.asset_name || "").replace(/\s+/g, " ").slice(0, 60), () => pickCanned(q)])
-        : [["No quick replies yet — add them in Settings", null]]) }, "✦");
-      const clip = h("button", { type: "button", class: "ghost icon", id: "clip", title: "Attach a picture, video, voice note or document", onclick: async () => { const a = await pickMedia(); if (a) { attached = a; showChip(); edit.focus(); } } }, "📎");
-      const send = h("button", { type: "button", class: "primary plain", id: "csend", onclick: submit }, "Send");
-      return h("div", null, hint, chip, h("div", { class: "composer" }, quickBtn, clip, edit, send));
+        : [["No quick replies yet — add them in Settings", null]]) }, iconed("✦"));
+      const smile = h("button", { type: "button", class: "ghost icon", id: "smile", title: "Emoji", onclick: e => { popMenu(e.currentTarget, EMOJI.map(c => [c, () => { edit.setRangeText(c, edit.selectionStart, edit.selectionEnd, "end"); edit.dispatchEvent(new Event("input")); edit.focus(); }])); document.querySelector(".popmenu").classList.add("emoji"); } }, iconed("🙂"));
+      // a picture pasted, or a file dropped on the chat: upload it and show it as a chip, nothing is sent yet
+      const take = async f => { const cid = IB.cur.id; if (!f || edit.disabled) return; if (f.size > 16e6) return toast("A file can be 16 MB at most.", true); toast("Uploading…");
+        try { const r = await api("media/upload", { filename: f.name || "picture.png", mime: f.type, data: await fileB64(f), _timeout: 120 }); if (IB.cur.id !== cid) return; attached = r.asset || r; showChip(); edit.focus(); toast("Ready to send."); } catch (e) { toast(e.message, true); } };
+      edit.addEventListener("paste", e => { const f = [...e.clipboardData.files][0]; if (f) { e.preventDefault(); take(f); } });
+      threadCard.ondragover = e => { if ([...e.dataTransfer.types].includes("Files")) { e.preventDefault(); threadCard.classList.add("over"); } };
+      threadCard.ondragleave = e => { if (!threadCard.contains(e.relatedTarget)) threadCard.classList.remove("over"); };
+      threadCard.ondrop = e => { e.preventDefault(); threadCard.classList.remove("over"); take(e.dataTransfer.files[0]); };
+      const clip = h("button", { type: "button", class: "ghost icon", id: "clip", title: "Attach a picture, video, voice note or document", onclick: async () => { const a = await pickMedia(); if (a) { attached = a; showChip(); edit.focus(); } } }, iconed("📎"));
+      const send = h("button", { type: "button", class: "primary plain idle", id: "csend", onclick: submit }, "Send");
+      return h("div", null, hint, chip, h("div", { class: "composer" }, quickBtn, clip, smile, edit, send));
     }
+    function ready() { const s = threadCard.querySelector("#csend"), t = threadCard.querySelector("#cedit"); if (s) s.classList.toggle("idle", !attached && !t.value.trim()); }
     function showChip() {
       const chip = threadCard.querySelector("#achip"), edit = threadCard.querySelector("#cedit"); if (!chip) return;
+      ready();
       chip.hidden = !attached;
-      chip.replaceChildren(...(attached ? [h("span", null, (KIND_GLYPH[attached.kind] || "📄") + " " + (attached.filename || "File") + (attached.size ? " · " + sizeText(attached.size) : "")),
-        h("button", { type: "button", class: "ghost icon", title: "Remove the attachment", onclick: () => { attached = null; showChip(); } }, "✕")] : []));
+      chip.replaceChildren(...(attached ? [h("span", null, iconed(KIND_GLYPH[attached.kind] || "📄"), " " + (attached.filename || "File") + (attached.size ? " · " + sizeText(attached.size) : "")),
+        h("button", { type: "button", class: "ghost icon", title: "Remove the attachment", onclick: () => { attached = null; showChip(); } }, iconed("✕"))] : []));
       edit.placeholder = attached ? "Add a caption (optional)" : edit.dataset.ph || "Type a message";
     }
     function setComposer(on, placeholder) {
       const edit = threadCard.querySelector("#cedit"); if (!edit) return;
       edit.disabled = !on; edit.dataset.ph = placeholder; if (!attached) edit.placeholder = placeholder;
-      threadCard.querySelector("#clip").disabled = !on; threadCard.querySelector("#csend").disabled = !on;
+      threadCard.querySelector("#clip").disabled = !on; threadCard.querySelector("#smile").disabled = !on; threadCard.querySelector("#csend").disabled = !on;
     }
     async function pickCanned(q) {
       const edit = threadCard.querySelector("#cedit"); threadCard.querySelector("#qhint").replaceChildren();
@@ -600,7 +634,7 @@ PAGES.inbox = {
       const edit = threadCard.querySelector("#cedit"); if (!edit || edit.disabled) return;
       const text = edit.value.trim();
       if (!text && !attached) return;
-      const a = attached; attached = null; edit.value = ""; edit.style.height = ""; showChip();
+      const a = attached; attached = null; edit.value = ""; delete IB.drafts[IB.cur.id]; edit.style.height = ""; showChip();
       sendOne({ direction: "out", sender: "You", text: a ? (`[${a.kind || "file"}] ` + text).trim() : text, created_at: new Date().toISOString(), status: "sending",
                 client_ref: "web-" + Date.now() + Math.random().toString(36).slice(2, 6), media: a ? { ...a, ready: true } : null, _asset: a, _caption: text });
     }
@@ -654,7 +688,7 @@ function popMenu(anchor, items) {
   document.querySelectorAll(".popmenu").forEach(n => n.remove());
   const r = anchor.getBoundingClientRect();
   const m = h("div", { class: "popmenu", style: `left:${Math.min(r.left, innerWidth - 320)}px;top:${r.bottom + 4}px` },
-    items.map(([label, fn]) => h("button", { type: "button", disabled: !fn, onclick: () => { m.remove(); if (fn) fn(); } }, label)));
+    items.map(([label, fn]) => h("button", { type: "button", disabled: !fn, onclick: () => { m.remove(); if (fn) fn(); } }, iconed(label))));
   document.body.append(m); m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + "px";
   if (r.bottom + m.offsetHeight > innerHeight) m.style.top = Math.max(8, r.top - m.offsetHeight - 4) + "px";
   setTimeout(() => document.addEventListener("click", function off(e) { if (!m.contains(e.target)) { m.remove(); document.removeEventListener("click", off); } }), 0);
@@ -667,7 +701,7 @@ async function pickMedia() {
   const grid = h("div", { class: "mgrid" });
   let chosen = null;
   const draw = () => grid.replaceChildren(...(assets.length ? assets.map(a => h("button", { type: "button", class: "mitem" + (chosen === a ? " cur" : ""), onclick: () => { chosen = a; draw(); } },
-    h("span", { class: "mglyph" }, KIND_GLYPH[a.kind] || "📄"), h("span", { class: "ell" }, a.filename || a.name || "File"), h("small", { class: "mute" }, sizeText(a.size)))) : [h("p", { class: "mute" }, "Your media library is empty. Upload a file.")]));
+    h("span", { class: "mglyph" }, iconed(KIND_GLYPH[a.kind] || "📄")), h("span", { class: "ell" }, a.filename || a.name || "File"), h("small", { class: "mute" }, sizeText(a.size)))) : [h("p", { class: "mute" }, "Your media library is empty. Upload a file.")]));
   draw();
   return modal("Attach a file", h("div", null, h("label", { class: "f" }, h("span", null, "Upload a new file (16 MB at most)"), up), h("div", { class: "sect" }, "Or pick from your media library"), grid),
     [["Cancel", null], ["Attach", async () => {
@@ -712,7 +746,7 @@ async function profilePanel(root, contactId, opts = {}) {
     root.replaceChildren(h("div", { class: "prof" },
       h("div", { class: "phead" }, avatar(who, 68, c.opted_out), h("div", { class: "pname" }, who),
         c.phone ? h("div", { class: "row center" }, h("span", { class: "mute" }, String(c.phone).startsWith("*") ? c.phone : phone(c.phone)),
-          String(c.phone).startsWith("*") ? null : h("button", { type: "button", class: "ghost icon", title: "Copy number", onclick: () => { navigator.clipboard.writeText(c.phone); toast("Copied."); } }, "⧉")) : null,
+          String(c.phone).startsWith("*") ? null : h("button", { type: "button", class: "ghost icon", title: "Copy number", onclick: () => { navigator.clipboard.writeText(c.phone); toast("Copied."); } }, iconed("⧉"))) : null,
         h("div", { class: "row center" }, pills),
         h("div", { class: "row center" }, btn("Edit", () => editContact(c, reload), "small"), btn("Send a template", () => (opts.sendTemplate || (x => sendTemplate({ id: x.id, name: x.name }, reload)))(c), "small"),
           btn("New order", () => go("shop", { sub: "orders", contact: { id: c.id, name: c.name, phone: c.phone } }), "small"),
@@ -723,7 +757,7 @@ async function profilePanel(root, contactId, opts = {}) {
       c.counts ? h("div", { class: "pcounts" }, [["Templates sent", "template_messages"], ["Chat messages", "session_messages"], ["Asked for a person", "unresolved_queries"]]
         .map(([l, k]) => h("div", null, h("b", null, String(c.counts[k] || 0)), h("small", null, l)))) : null,
       box("Attributes", ...(Object.keys(c.attrs || {}).length ? Object.entries(c.attrs).sort().map(([k, v]) => kv(k, v)) : [h("p", { class: "mute small" }, "Nothing saved yet. Use Edit to add details such as their city.")])),
-      box("Tags", h("div", { class: "row" }, (c.tags || []).map(t => h("span", { class: "tchip" }, t, h("button", { type: "button", title: "Remove tag", onclick: () => setTags([], [t]) }, "✕")))),
+      box("Tags", h("div", { class: "row" }, (c.tags || []).map(t => h("span", { class: "tchip" }, t, h("button", { type: "button", title: "Remove tag", onclick: () => setTags([], [t]) }, iconed("✕"))))),
         tagIn, h("datalist", { id: "ptags-" + contactId }, st.tagNames.filter(t => !(c.tags || []).includes(t)).map(t => h("option", { value: t })))),
       (c.campaigns || []).length ? box("Campaigns they got", ...c.campaigns.slice(0, 5).map(x => h("div", { class: "kvr" }, h("b", { class: "ell" }, x.name || ""), h("span", null, shortTime(x.at))))) : null,
       box("Customer journey", ...(st.journey.length ? shown.map(e => h("div", { class: "jrow" }, h("div", null, journeyWords(e)), h("small", null, (e.who ? e.who + " · " : "") + shortTime(e.at))))

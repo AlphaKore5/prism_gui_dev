@@ -22,7 +22,7 @@ import inquiry_config
 import licensing
 import send_ledger
 import setup_steps as S
-from more import COMMAND, FIND_EMAIL, PAGES, More, locked, lock_to_plan, wa_place
+from more import COMMAND, FIND_EMAIL, PAGES, More, locked, lock_to_plan, mail_place, wa_place
 from addons.email import versions
 from addons.inquiry import autoquote, documents
 from addons.inquiry.service import followup
@@ -294,6 +294,8 @@ class Chat(More):
         if self.asking == "listname":
             self.asking = ""
             return self.list_add(said)
+        if mail_place(said):
+            return self.mail_open(said)
         if wa_place(said):
             return self.wa_open(said)
         if re.search(r"^setup$|my details|my setup|what do you (know|remember)", low):

@@ -46,8 +46,8 @@ async function flowEditor(body, id) {
     issues.replaceChildren(h("b", { style: `color:var(--${bad ? "err" : soft ? "warn" : "ok"}-ink)` }, bad ? `${bad} problems to fix before publishing` : soft ? `Ready to publish — with ${soft} things to look at` : "No problems found"), ...(list || []).map(i => note((i.node ? i.node + ": " : "") + (i.message || String(i)), i.severity === "error" ? "bad" : ""))); };
   setIssues(r.issues);
   const ctx = { graph, flowId: id, templates: [], agents: [], flows: [], products: [], forms: [], get issues() { return issueMap; },
-    edited: () => {}, shape: () => drawView(),
-    move: (nid, d) => { const o = order(), i = o.indexOf(nid), j = i + d; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; graph.order = o; drawSteps(); } };
+    edited: edited_, shape: () => { edited_(); drawView(); },
+    move: (nid, d) => { const o = order(), i = o.indexOf(nid), j = i + d; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; graph.order = o; edited_(); drawSteps(); } };
   Promise.all([api("templates/list").then(x => ctx.templates = (x.templates || []).filter(t => String(t.status).toUpperCase() === "APPROVED")),
     api("ai/agents/list").then(x => ctx.agents = x.agents || []), api("flows/list").then(x => ctx.flows = x.flows || []),
     api("forms/list").then(x => ctx.forms = (x.forms || []).filter(f => f.status === "published")), api("catalog/list").then(x => ctx.products = x.products || [])]
@@ -63,20 +63,20 @@ async function flowEditor(body, id) {
       flowView = "list"; drawView();
       const el = steps.querySelector(`[data-nid="${nid}"]`);
       if (el) { el.scrollIntoView({ block: "center" }); el.style.outline = "2px solid #C8161D"; setTimeout(() => el.style.outline = "", 1500); }
-    }, () => {}));
+    }, edited_));
   };
   drawView();
   const trigBox = h("div");
-  const drawTrigger = () => trigBox.replaceChildren(h("div", { class: "row" }, h("b", null, "Starts when: "), flowTrigger(trigger), btn("Change", async () => { const v = await triggerDialog(trigger); if (v) { trigger = v; drawTrigger(); } }, "small"),
+  const drawTrigger = () => trigBox.replaceChildren(h("div", { class: "row" }, h("b", null, "Starts when: "), flowTrigger(trigger), btn("Change", async () => { const v = await triggerDialog(trigger); if (v) { trigger = v; edited_(); drawTrigger(); } }, "small"),
     trigger.type === "keyword" && (trigger.keywords || []).length ? btn("Link and QR code", () => flowLinkDialog(trigger.keywords), "small") : null));
   drawTrigger();
   const save = async quiet => {
     graph.order = order();
-    const res = await act("flows/update", { flow_id: id, name: name.value.trim() || f.name, trigger, graph }, quiet ? null : "Saved.");
+    const res = await inLine(() => act("flows/update", { flow_id: id, name: name.value.trim() || f.name, trigger, graph }, quiet ? null : "Saved."));
     if (res) { setIssues(res.issues); if (flowView === "list") drawSteps(); }
     return res;
   };
-  body.replaceChildren(h("div", { class: "bar" }, btn("← All flows", () => go("automations", { sub: "flows" }), "small"), name, flowStatus({ ...f, version: f.version || r.version }), h("span", { class: "grow" }),
+  body.replaceChildren(h("div", { class: "bar" }, btn("← All flows", () => go("automations", { sub: "flows" }), "small"), name, flowStatus({ ...f, version: f.version || r.version }), savedNote(), h("span", { class: "grow" }),
       btn("Try it", () => { graph.order = order(); flowTry(graph, trigger, setIssues); }),
       btn("Versions", async () => {
         const vr = await api("flows/versions", { flow_id: id }), v = vr.versions || [];
@@ -99,9 +99,11 @@ async function flowEditor(body, id) {
       graph.nodes[k] = newStepNode(type);
       const o = order(); const last = o[o.length - 1];
       if (last && graph.nodes[last] && !graph.nodes[last].next && !["buttons", "list", "end"].includes(graph.nodes[last].type)) graph.nodes[last].next = k;
-      graph.order = [...o, k]; if (!graph.entry) graph.entry = k; flowView = "list"; drawView();
+      graph.order = [...o, k]; edited_(); if (!graph.entry) graph.entry = k; flowView = "list"; drawView();
       setTimeout(() => { const el = steps.querySelector(`[data-nid="${k}"]`); if (el) el.scrollIntoView({ block: "center" }); }, 0);
     }), "primary")));
+  // saves the draft by itself, as the desktop does; customers see it only after Publish
+  editing(async () => { graph.order = order(); const res = await api("flows/update", { flow_id: id, name: name.value.trim() || f.name, trigger, graph }); if (name.isConnected) setIssues(res.issues); });
 }
 
 // ── AI agents ──
@@ -137,7 +139,7 @@ async function agentEditor(body, id) {
     { key: "max_replies", label: "Most replies in one chat before handing over", type: "number", value: a.max_replies },
     { key: "business_hours_only", label: "Only answer outside business hours", type: "check", value: a.business_hours_only }];
   const formBox = h("div", null, fields.map(field));
-  const know = h("div", null, loading()), test = h("div", { class: "msgs", style: "min-height:160px;border-radius:10px" }), said = [];
+  const know = h("div", null, loading()), test = h("div", { class: "msgs", style: "min-height:160px;border-radius:var(--in)" }), said = [];
   const loadKnow = async () => {
     const k = (await api("ai/knowledge/list", { agent_id: id })).documents || [];
     know.replaceChildren(table([["What", d => h("b", null, d.title || d.source || d.url || "Text")], ["Kind", d => d.kind || ""], ["Size", d => (d.characters || 0) + " characters"],
@@ -202,7 +204,7 @@ async function autoRepliesView(body) {
     const on = h("input", { type: "checkbox", role: "switch", checked: !!x.enabled, "aria-label": "Send it" });
     const mode = h("select", { "aria-label": "What is sent" }, h("option", { value: "text" }, "Words, and a file if you like"), h("option", { value: "template" }, "An approved template"));
     mode.value = x.template ? "template" : "text";
-    const text = h("textarea", { rows: 3 }, x.text || ""), every = h("input", { type: "number", min: 1, max: 168, value: x.once_per_hours || 12, style: "width:80px" });
+    const text = h("textarea", { rows: 3, "aria-label": "The words" }, x.text || ""), every = h("input", { type: "number", "aria-label": "At most once in this many hours", min: 1, max: 168, value: x.once_per_hours || 12, style: "width:80px" });
     let assetId = x.asset_id || null;
     const fileName = h("span", { class: "grow small" }, assetId ? "File " + assetId : "No file — words only");
     if (assetId) api("media/list").then(r => { const a = (r.assets || []).find(m => m.id === assetId); if (a) fileName.textContent = a.name || a.file_name || a.id; }).catch(() => {});

@@ -36,7 +36,8 @@ class ThreadingHTTPServer(_StdServer):
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 MAX_BODY = 10 * 1024 * 1024
-ONLY_WHATSAPP = os.environ.get("PRISM_WEB_ONLY") == "whatsapp"   # set by whatsapp.py
+# set by whatsapp.py and outreach.py: one dashboard alone -> (plan feature, name, page)
+ONLY = {"whatsapp": ("marketing", "WhatsApp", "/wa"), "outreach": ("email", "Email Outreach", "/mail")}.get(os.environ.get("PRISM_WEB_ONLY", ""))
 
 # the key's own rules, loaded on their own: importing the licensing package would read real settings
 _spec = importlib.util.spec_from_file_location("keyformat", os.path.join(ROOT, "licensing", "keyformat.py"))
@@ -154,8 +155,8 @@ class Front:
             port = self.start(space)
             _status, _kind, raw, _tag = self.ask(port, "POST", "/activate", json.dumps({"key": key, "release": release}).encode())
             answer = json.loads(raw)
-            if answer.get("ok") and ONLY_WHATSAPP and "marketing" not in answer.get("plan", []):
-                answer = {"ok": False, "text": "Your key works, but WhatsApp is not in its plan. Ask us to add it."}
+            if answer.get("ok") and ONLY and ONLY[0] not in answer.get("plan", []):
+                answer = {"ok": False, "text": f"Your key works, but {ONLY[1]} is not in its plan. Ask us to add it."}
             if not answer.get("ok"):
                 if answer.get("wrong"):                         # no internet or no free seat is not a guess at a key
                     self.wrong.append(time.time())
@@ -210,10 +211,10 @@ def handler(front: Front, port: int):
             if self.headers.get("Host") not in hosts:
                 return self._send(403, b"", "text/plain")
             if self.path == "/" and self._cookie() not in front.sessions:
-                page = LOGIN.replace("Open Prism", "Open WhatsApp").replace("<h2>Prism</h2>", "<h2>Prism WhatsApp</h2>") if ONLY_WHATSAPP else LOGIN
+                page = LOGIN.replace("Open Prism", "Open " + ONLY[1]).replace("<h2>Prism</h2>", f"<h2>Prism {ONLY[1]}</h2>") if ONLY else LOGIN
                 return self._send(200, page.encode(), "text/html; charset=utf-8")
-            if self.path == "/" and ONLY_WHATSAPP:              # whatsapp.py: the dashboard alone, no chat around it
-                self.send_response(302); self.send_header("Location", "/wa"); self.send_header("Content-Length", "0"); self.end_headers()
+            if self.path == "/" and ONLY:                       # the one dashboard alone, no chat around it
+                self.send_response(302); self.send_header("Location", ONLY[2]); self.send_header("Content-Length", "0"); self.end_headers()
                 return
             self._forward("GET")
 

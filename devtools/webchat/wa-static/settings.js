@@ -27,7 +27,8 @@ async function attachNumber() {
     h("label", { class: "check" }, app, "This number is also used in the WhatsApp Business app on the phone"), err),
     [["Cancel", null], ["Connect", async () => {
       const v = { phone_number_id: clean(num), waba_id: clean(waba), access_token: clean(token), coexistence: app.checked };
-      if (!v.phone_number_id || !v.waba_id || !v.access_token) { goodNote(err, "Fill in all three boxes first.", true); return undefined; }
+      for (const [box, ok] of [[token, v.access_token], [waba, v.waba_id], [num, v.phone_number_id]]) if (!ok) fieldErr(box, "This one is needed.");
+      if (!v.phone_number_id || !v.waba_id || !v.access_token) return undefined;
       goodNote(err, "Connecting…");
       try {
         const r = await api("onboarding/attach", v); token.value = "";
@@ -76,7 +77,7 @@ SECTION.team = async function (b) {
   const [al, sr, mon] = await Promise.all([api("inbox/agents/list"), api("inbox/settings/get"), api("inbox/monitor").catch(() => null)]);
   const st = sr.settings || {}, m = mon && (mon.monitor || mon);
   const upd = (a, changes) => act("inbox/agents/update", { agent_id: a.id, changes }, "Saved.").then(r => { if (r) Object.assign(a, changes); else SECTION.team(b); return r; });
-  const sw = (a, key) => h("input", { type: "checkbox", role: "switch", checked: !!a[key], onchange: e => upd(a, { [key]: e.target.checked }) });
+  const sw = (a, key) => h("input", { type: "checkbox", role: "switch", "aria-label": a.name + ": " + ({ active: "active", available: "available for chats" }[key] || key.replace(/_/g, " ")), checked: !!a[key], onchange: e => upd(a, { [key]: e.target.checked }) });
   const rules = [{ key: "routing", label: "When a chat needs a person", type: "select", value: st.routing, options: [["least_busy", "Give it to the teammate with the fewest open chats"], ["round_robin", "Take turns"], ["manual", "Nobody — people pick up chats themselves"]] },
     { key: "sla_minutes", label: "Reply within (minutes)", type: "number", value: st.sla_minutes, hint: "Chats left longer are flagged to the manager." }, { key: "auto_resolve_hours", label: "Close quiet chats after (hours)", type: "number", value: st.auto_resolve_hours, hint: "0 means never." }];
   const box = h("div", null, rules.map(field)), open = m ? Object.values(m.by_state || {}).reduce((x, y) => x + y, 0) - ((m.by_state || {}).closed || 0) : 0;
@@ -85,7 +86,7 @@ SECTION.team = async function (b) {
       table([["Name", a => h("div", null, h("b", null, a.name), h("div", { class: "small" }, btn(a.email || "Add e-mail", async () => {
             const v = await form("Company e-mail", [{ key: "email", label: "E-mail", value: a.email || "", hint: "Leave empty to remove it." }], "Save", null, `${a.name}: the address they use to sign in with their company account.`);
             if (v && await upd(a, { email: v.email.trim() })) SECTION.team(b); }, "small link")))],
-        ["Role", a => h("select", { onchange: e => upd(a, { role: e.target.value }) }, [["owner", "Owner"], ["manager", "Manager"], ["agent", "Agent"]].map(([v, l]) => h("option", { value: v, selected: v === a.role }, l)))],
+        ["Role", a => h("select", { "aria-label": "Role of " + a.name, onchange: e => upd(a, { role: e.target.value }) }, [["owner", "Owner"], ["manager", "Manager"], ["agent", "Agent"]].map(([v, l]) => h("option", { value: v, selected: v === a.role }, l)))],
         ["Available", a => sw(a, "available")], ["Hide numbers", a => sw(a, "masked")], ["Active", a => sw(a, "active")],
         ["", a => h("div", { class: "row", style: "flex-wrap:nowrap" }, btn("Hours", async () => { const v = await teammateHours(a); if (v) upd(a, { working_hours: v.value }); }, "ghost small"),
           btn("Rules" + ((a.rules || []).length ? ` (${a.rules.length})` : ""), async () => { const v = await teammateRules(a); if (v && await upd(a, { rules: v.value })) SECTION.team(b); }, "ghost small"))]], al.agents || [])),
@@ -189,7 +190,9 @@ async function storeDialog(tpls, store) {
     setField("Country code for numbers without one", country), err),
     [["Cancel", null], [store ? "Save" : "Connect", async () => {
       const events = Object.fromEntries(blocks.map(x => [x.key, x.value()]).filter(([, v]) => v)), sec = secret.value.trim();
-      const bad = !name.value.trim() ? "Give the connection a name." : !store && sec.length < 8 ? "Paste the store's signing secret." : !Object.keys(events).length ? "Choose at least one thing to send a message about." : "";
+      if (!name.value.trim()) return fieldErr(name, "Give the connection a name.");
+      if (!store && sec.length < 8) return fieldErr(secret, "Paste the store's signing secret.");
+      const bad = !Object.keys(events).length ? "Choose at least one thing to send a message about." : "";
       if (bad) { goodNote(err, bad, true); return undefined; }
       const data = { name: name.value.trim(), config: { events, consent_attested: consent.checked, default_country: country.value.trim() || "91" }, ...(sec ? { secret: sec } : {}) };
       try { return (await api(store ? "integrations/update" : "integrations/create", store ? { integration_id: store.id, ...data } : { kind: kind.value, ...data })).integration || {}; } catch (e) { goodNote(err, e.message, true); }
@@ -243,7 +246,7 @@ SECTION.developers = async function (b) {
 SECTION.capi = async function (b) {
   const s = (await api("capi/get")).settings || {}, ds = h("input", { value: s.dataset_id || "", placeholder: "The number from Events Manager" }), code = h("input", { value: s.test_code || "" }), on = h("input", { type: "checkbox", checked: s.dataset_id ? s.enabled !== false : true }), msg = h("div");
   const save = async () => { const v = { dataset_id: ds.value.trim(), test_code: code.value.trim(), enabled: on.checked };
-    if (v.dataset_id && !/^\d+$/.test(v.dataset_id)) { goodNote(msg, "The dataset id is only digits — copy the number from Events Manager.", true); return false; }
+    if (v.dataset_id && !/^\d+$/.test(v.dataset_id)) { fieldErr(ds, "The dataset id is only digits — copy the number from Events Manager."); return false; }
     try { await api("capi/save", v); goodNote(msg, v.dataset_id ? "Saved." : "Saved. Nothing is sent until you add a dataset id."); return true; } catch (e) { goodNote(msg, e.message, true); return false; } };
   b.replaceChildren(card("Tell Meta what your ads earned", h("p", { class: "mute small" }, "When someone who came from your ad becomes a lead or a customer, tell Meta, so your ads find more people like them."),
     setField("Dataset id", ds, "In Meta Events Manager, open your dataset: the id is the long number under its name."), setField("Test event code (only for trying it)", code, "Events Manager, Test events. A test event shows there and never counts toward your ads."),
@@ -300,11 +303,11 @@ SECTION.partner = async function (b) {
     card("Your reseller", h("p", { class: "mute small" }, "If a reseller looks after you, give them this code to link your workspace. It works once, for three days."), h("p", null, rs.reseller ? `Linked to ${rs.reseller.name || "your reseller"}.` : "Not linked to a reseller."),
       rs.reseller ? btn("End the link", async () => { if (await confirmIt("End the link", "End the link to your reseller? They stop seeing how busy this workspace is.", "End it", "danger") && await act("partner/unlink", {}, "Ended.")) again(); }, "ghost") : btn("Make a code for my reseller", async () => { const r = await act("partner/invite", {}); if (r) codeLine.textContent = r.code || ""; }), codeLine),
     card("Your customers", h("p", { class: "mute small" }, "Customer workspaces linked to you. You see how busy they are, never what is in them."), h("div", { class: "row" }, setField("Code from your customer", code), setField("Your commission (%)", percent),
-        btn("Link a customer", async () => { if (!code.value.trim()) return goodNote(pn, "Paste the code your customer gave you.", true); try { await api("partner/redeem", { code: code.value.trim(), commission_percent: percent.value.trim() || "0" }); toast("Linked."); again(); } catch (e) { goodNote(pn, e.message, true); } })), pn,
+        btn("Link a customer", async () => { if (!code.value.trim()) return fieldErr(code, "Paste the code your customer gave you."); try { await api("partner/redeem", { code: code.value.trim(), commission_percent: percent.value.trim() || "0" }); toast("Linked."); again(); } catch (e) { goodNote(pn, e.message, true); } })), pn,
       cs.error ? planNote(cs.error, locked) : customers.length ? table([["Customer", c => h("b", null, who(c))], ["This month", c => `${c.sent} sent · ${c.received} received · ${c.contacts} contacts`], ["Commission", c => c.commission_percent + "%"],
         ["", c => btn("Unlink", async () => { if (await confirmIt("Unlink customer", "Unlink this customer? You stop seeing how busy it is. Commission already recorded is kept.", "Unlink", "danger") && await act("partner/unlink", { child_tenant_id: c.child_tenant_id }, "Unlinked.")) again(); }, "ghost small")]], customers) : h("p", { class: "mute" }, "No customers linked yet.")),
     card("Commission", h("p", { class: "mute small" }, "Add what a customer paid you for a month; Prism works out your share."), h("div", { class: "row" }, setField("Customer", cust), setField("Month", period), setField("Paid you (Rs)", base),
-        btn("Add", async () => { if (!cust.value) return goodNote(ln, "Link a customer first.", true); if (!(Number(base.value.replace(/,/g, "")) > 0)) return goodNote(ln, "Write the amount in rupees, like 4999.", true);
+        btn("Add", async () => { if (!cust.value) return fieldErr(cust, "Link a customer first."); if (!(Number(base.value.replace(/,/g, "")) > 0)) return fieldErr(base, "Write the amount in rupees, like 4999.");
           try { const r = await api("partner/ledger/add", { child_tenant_id: cust.value, period: period.value.trim(), base: base.value.trim() }); toast("Your share: " + money(r.amount_paise)); again(); } catch (e) { goodNote(ln, e.message, true); } })), ln,
       lg.error ? null : h("b", null, `Owed to you: ${money(lg.owed_paise)}   ·   Paid: ${money(lg.paid_paise)}`),
       ...((lg.entries || []).map(e => h("div", { class: "row kbrow" }, h("span", { class: "grow" }, e.period + "  ·  " + (names[e.child_tenant_id] || "Customer")), h("span", { class: "small mute" }, `${money(e.base_paise)} × ${e.percent}% = ${money(e.amount_paise)}`),
@@ -315,22 +318,28 @@ SECTION.partner = async function (b) {
 const FORM_FOR = [["LEAD_GENERATION", "Getting enquiries"], ["APPOINTMENT_BOOKING", "Booking a visit"], ["SURVEY", "Asking for feedback"], ["SIGN_UP", "Collecting details"], ["CONTACT_US", "Contact us"], ["CUSTOMER_SUPPORT", "Customer support"], ["SIGN_IN", "Signing in"], ["OTHER", "Something else"]];
 const FORM_CHOICE = ["dropdown", "radio", "checkbox"], FORM_STATUS = { draft: ["Not published", ""], published: ["Published", "good"], deprecated: ["Retired", ""], throttled: ["Slowed by Meta", "warn"], blocked: ["Blocked by Meta", "bad"] };
 formEditor = async function (root, id) {
-  const f = (await api("forms/get", { form_id: id })).form, screens = JSON.parse(JSON.stringify(f.screens || [])), set0 = f.settings || {}, map = { ...(f.mapping || {}) };
+  let f = (await api("forms/get", { form_id: id })).form; const isLive = !!f.status && f.status !== "draft", draftName = "form-" + id, mineOnly = isLive && kept(draftName);
+  if (mineOnly) f = { ...f, ...mineOnly.data };
+  const screens = JSON.parse(JSON.stringify(f.screens || [])), set0 = f.settings || {}, map = { ...(f.mapping || {}) };
   const av = { weekdays: [0, 1, 2, 3, 4, 5], start: "10:00", end: "17:00", slot_minutes: 60, capacity: 1, min_notice_hours: 2, window_days: 21, tz: "Asia/Kolkata", ...(set0.availability || {}) };
   screens.forEach(s => (s.fields || []).forEach(x => x._to = map[x.name] || ""));
   const name = h("input", { value: f.name, "aria-label": "Form name", class: "agname" }), cats = FORM_FOR.some(c => c[0] === (f.categories || [])[0]) || !(f.categories || []).length ? FORM_FOR : [[f.categories[0], f.categories[0].replace(/_/g, " ").toLowerCase()], ...FORM_FOR];
   const cat = h("select", null, cats.map(([v, l]) => h("option", { value: v }, l))); cat.value = (f.categories || [])[0] || "LEAD_GENERATION";
   const live = h("input", { type: "checkbox", checked: !!f.endpoint, onchange: () => draw() }), tag = h("input", { value: f.tag_on_submit || "", placeholder: "walls-enquiry" }), thanks = h("input", { value: set0.thank_you || "", placeholder: "Thank you! We will be in touch." });
-  const box = h("div"), problems = h("div"), all = () => screens.flatMap(s => s.fields || []);
-  const showProblems = list => problems.replaceChildren(...(list || []).slice(0, 8).map(p => note((p.where ? p.where + " — " : "") + (p.message || String(p)), "bad")));
-  showProblems(f.problems);
+  const box = h("div"), problems = h("div"), all = () => screens.flatMap(s => s.fields || []); let offs = [];
+  // each problem goes under the field or the screen it names; the rest stay on top
+  const showProblems = list => { offs.forEach(x => x()); offs = []; const left = [];
+    for (const p of list || []) { const w = p.where || "", card = [...box.querySelectorAll("[data-where]")].find(n => (n._where ? n._where() : n.dataset.where) === w), m = p.message || String(p);
+      const at = card && (/choice/i.test(m) && card.querySelector("textarea") || card.querySelector("input:not([type=checkbox])")) || (/name\./.test(m) && w === "Form" ? name : /categor/i.test(m) ? cat : null);
+      if (at) offs.push(under(at, m)); else left.push(p); }
+    problems.replaceChildren(offs.length ? note(offs.length === 1 ? "1 thing to fix, marked in red below." : offs.length + " things to fix, marked in red below.", "bad") : null, ...left.slice(0, 8).map(p => note((p.where ? p.where + " — " : "") + (p.message || String(p)), "bad"))); };
   const num = (k, min, max) => h("input", { type: "number", min, max, value: av[k], oninput: e => av[k] = Number(e.target.value) || min }), swap = (a, i, j) => { if (j >= 0 && j < a.length) { [a[i], a[j]] = [a[j], a[i]]; draw(); } };
   const fieldCard = (s, x, i) => {
     const detailBox = h("input", { value: x._to && !x._to.startsWith("@") ? x._to : "", placeholder: "Detail name, like City", hidden: !x._to || x._to.startsWith("@"), oninput: e => x._to = e.target.value.trim() });
     const to = h("select", { "aria-label": "Save the answer to", onchange: () => { x._to = to.value === "__detail__" ? detailBox.value.trim() : to.value; detailBox.hidden = to.value !== "__detail__"; } }, [["", "Don't save on the contact"], ["@name", "The contact's name"], ["@email", "The contact's e-mail"], ["__detail__", "A detail called…"]].map(([v, l]) => h("option", { value: v }, l)));
     to.value = !x._to ? "" : x._to.startsWith("@") ? x._to : "__detail__";
     const kind = h("select", { "aria-label": "Kind of answer", onchange: () => { x.kind = kind.value; draw(); } }, FIELD_KINDS.map(([v, l]) => h("option", { value: v, selected: v === x.kind }, l)));
-    return h("div", { class: "flow-node" }, h("div", { class: "row fieldhead" }, kind, h("input", { value: x.label || "", placeholder: "What the customer sees", oninput: e => { if (!x.name || x.name === slugOf(x.label)) x.name = slugOf(e.target.value); x.label = e.target.value; } }),
+    return h("div", { class: "flow-node", "data-where": "", _where: () => `Screen ${screens.indexOf(s) + 1} · ${x.label || x.name || "a field"}` }, h("div", { class: "row fieldhead" }, kind, h("input", { value: x.label || "", placeholder: "What the customer sees", "aria-label": "What the customer sees", oninput: e => { if (!x.name || x.name === slugOf(x.label)) x.name = slugOf(e.target.value); x.label = e.target.value; } }),
         h("label", { class: "check", style: "margin:0;white-space:nowrap" }, h("input", { type: "checkbox", checked: !!x.required, onchange: e => x.required = e.target.checked }), "Required"),
         btn("↑", () => swap(s.fields, i, i - 1), "ghost small"), btn("↓", () => swap(s.fields, i, i + 1), "ghost small"), btn("✕", () => { s.fields.splice(i, 1); draw(); }, "ghost small danger")),
       FORM_CHOICE.includes(x.kind) && x.live !== "slots" ? setField("Choices", h("textarea", { rows: 3, oninput: e => x.options = e.target.value.split("\n").map(t => t.trim()).filter(Boolean).map(t => ({ id: slugOf(t) || "x", title: t.slice(0, 30) })) }, (x.options || []).map(o => o.title).join("\n")), "One per line, up to 30 characters each.") : null,
@@ -338,8 +347,9 @@ formEditor = async function (root, id) {
       h("div", { class: "row", style: "flex-wrap:nowrap" }, setField("Hint under it", h("input", { value: x.helper || "", oninput: e => x.helper = e.target.value })), setField("Save the answer to", h("div", { class: "row", style: "flex-wrap:nowrap" }, to, detailBox))));
   };
   function draw() {
+    edited_();
     const hasSlots = live.checked && all().some(x => x.live === "slots");
-    box.replaceChildren(...screens.map((s, i) => h("div", { class: "card" }, h("div", { class: "row" }, h("b", { class: "grow" }, "Screen " + (i + 1)), btn("↑", () => swap(screens, i, i - 1), "ghost small"), btn("↓", () => swap(screens, i, i + 1), "ghost small"), screens.length > 1 ? btn("Remove screen", () => { screens.splice(i, 1); draw(); }, "ghost small danger") : null),
+    box.replaceChildren(...screens.map((s, i) => h("div", { class: "card", "data-where": "Screen " + (i + 1) }, h("div", { class: "row" }, h("b", { class: "grow" }, "Screen " + (i + 1)), btn("↑", () => swap(screens, i, i - 1), "ghost small"), btn("↓", () => swap(screens, i, i + 1), "ghost small"), screens.length > 1 ? btn("Remove screen", () => { screens.splice(i, 1); draw(); }, "ghost small danger") : null),
         h("div", { class: "row", style: "flex-wrap:nowrap" }, setField("Title", h("input", { value: s.title || "", placeholder: "Tell us about you", oninput: e => s.title = e.target.value })), setField("Button", h("input", { value: s.button || "Continue", oninput: e => s.button = e.target.value }))),
         setField("Words above the fields", h("textarea", { rows: 2, oninput: e => s.texts = e.target.value.split(/\n\s*\n/).map(t => t.trim()).filter(Boolean).map(text => ({ style: "body", text })) }, (s.texts || []).map(t => t.text).join("\n\n")), "Optional. Leave a blank line between paragraphs."),
         ...(s.fields || []).map((x, j) => fieldCard(s, x, j)), btn("+ Add a field", e => popMenu(e.currentTarget, [...FIELD_KINDS.map(([k, l]) => [l, () => { (s.fields = s.fields || []).push({ kind: k, name: "", label: "", required: false, _to: "" }); draw(); }]),
@@ -358,16 +368,21 @@ formEditor = async function (root, id) {
     if (live.checked && sl) settings.availability = { ...av, date_field: d ? d.name : "date", slot_field: sl.name };
     return { name: name.value.trim() || f.name, categories: [cat.value], endpoint: live.checked, tag_on_submit: tag.value.trim(), mapping, settings, screens: out };
   };
-  const save = async quiet => { const r = await act("forms/update", { form_id: id, ...collect() }, quiet ? null : "Saved."); if (r && r.form) showProblems(r.form.problems); return r; };
+  const save = async quiet => { const r = await inLine(() => act("forms/update", { form_id: id, ...collect() }, quiet ? null : "Saved.")); if (r) keep(draftName, null); if (r && r.form) showProblems(r.form.problems); return r; };
   const [sw, tone] = FORM_STATUS[f.status] || [f.status || "", ""];
-  root.replaceChildren(h("div", { class: "bar" }, btn("← All forms", () => go("forms"), "small"), name, pill(sw, tone), h("span", { class: "grow" }),
-      btn("Check", async () => { const r = await act("forms/check", { form_id: id, ...collect() }), bad = r && (r.problems || r.issues || []); if (!r) return; showProblems(bad); toast(bad.length ? `${bad.length} things to fix before it can be published.` : "Nothing wrong. It is ready to publish.", !!bad.length); }),
+  root.replaceChildren(h("div", { class: "bar" }, btn("← All forms", () => go("forms"), "small"), name, pill(sw, tone), savedNote(), h("span", { class: "grow" }),
+      btn("Check", async () => { const r = await act("forms/check", { form_id: id, ...collect() }), bad = r && (r.problems || r.issues || []); if (!r) return; showProblems(bad); toast(bad.length ? `${bad.length === 1 ? "1 thing" : bad.length + " things"} to fix before it can be published.` : "Nothing wrong. It is ready to publish.", !!bad.length); }),
       btn("See the code", async () => { if (!await save(true)) return; const r = await act("forms/preview", { form_id: id }); if (!r) return; const code = JSON.stringify(r.flow_json, null, 2);
         modal("The form as Meta sees it", h("div", null, h("p", { class: "mute" }, "You never need to touch this."), h("pre", { class: "code" }, code)), [["Copy", () => { navigator.clipboard.writeText(code).then(() => toast("Copied.")); }], ["Close", null, "primary"]]); }, "ghost"), btn("Save", () => save()),
       btn(f.status === "published" ? "Save and publish a new version" : "Save and publish", async () => { if (!await save(true)) return; try { await api("forms/publish", { form_id: id }); toast("Published. You can send it now."); formEditor(root, id); } catch (e) { toast(e.message, true); showProblems((e.detail || {}).problems || (e.detail || {}).issues); } }, "primary"),
       f.status === "published" ? btn("Retire", () => retireForm(f, () => formEditor(root, id)), "ghost") : null,
-      btn("Answers", () => formAnswers(f), "ghost")), problems,
+      btn("Answers", () => formAnswers(f), "ghost")),
+    mineOnly ? h("div", { class: "note" }, `Carrying on from what you changed ${when(mineOnly.at)}. Customers do not see it until you save. `, btn("Start again", () => { UNSAVED = false; keep(draftName, null); formEditor(root, id); }, "link")) : null, problems,
     h("div", { class: "card" }, setField("What it is for", cat, "Meta asks."), h("label", { class: "check" }, live, "Live form — Prism answers while the customer fills it in (free times, no double bookings)"),
       h("p", { class: "small mute" }, "A live form needs a key that lets Meta send Prism the customer's choices safely. Prism makes it and sends it to Meta when you publish."),
       h("div", { class: "row", style: "flex-wrap:nowrap" }, setField("Tag the contact", tag, "Added when they finish."), setField("Thank-you words", thanks, "Sent in the chat after they finish."))), box);
+  showProblems(f.problems);
+  // a form nobody uses yet saves itself. One that customers are using is kept in this browser until Save: its hours, tag and thank-you words may count for them at once.
+  editing(isLive ? async () => { if (!keep(draftName, { at: new Date().toISOString(), data: collect() })) throw new Error("this browser has no room."); return "Kept in this browser. Press Save when it is right."; } : () => api("forms/update", { form_id: id, ...collect() }));
+  if (mineOnly) savedWords("Kept in this browser. Press Save when it is right.");
 };

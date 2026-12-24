@@ -10,17 +10,21 @@
 <body>
 <header>
   <button id="back" class="ghost small" hidden title="Back to Prism Today">← Prism Today</button>
-  <div class="grow"><h1>WhatsApp</h1><p class="blurb">Every conversation, contact and broadcast on your WhatsApp number.</p></div>
-  <button id="plans" title="See every plan and ask for a bigger one.">✧ Plans</button>
-  <button id="aitools" class="ghost">⊞ AI tools</button>
+  <div class="grow"><h1>WhatsApp<span id="where"></span></h1><p class="blurb">Every conversation, contact and broadcast on your WhatsApp number.</p></div>
+  <button id="find" class="ghost" title="Find a page, a person, a template or a flow (Ctrl or ⌘ + K)">Find</button>
+  <button id="plans" hidden title="See every plan and ask for a bigger one.">Plans</button>
+  <button id="aitools" class="ghost">AI tools</button>
   <button id="newCampaign" class="primary">New campaign</button>
 </header>
-<div id="tabbar"><button id="allTabs" type="button" aria-haspopup="true">☰ Menu</button><nav id="tabs"></nav><span id="conn" class="pill">Connecting…</span></div>
+<div id="tabbar"><nav id="tabs" aria-label="WhatsApp pages"></nav><span id="conn" class="pill">Connecting…</span></div>
+<div id="guide"></div>
 <main id="main"></main>
+<nav id="bottom" aria-label="WhatsApp pages"></nav>
 <div id="toast" hidden></div>
 <script>
 const TOKEN = "__TOKEN__";
 const MODE = "__MODE__";
+const WHO = "__WHO__";
 const EMBEDDED = window.parent !== window;
 </script>
 <script src="/wa-static/core.js"></script>
@@ -28,6 +32,7 @@ const EMBEDDED = window.parent !== window;
 <script src="/wa-static/pages2.js"></script>
 <script src="/wa-static/pages3.js"></script>
 <script src="/wa-static/inbox.js"></script>
+<script src="/wa-static/find.js"></script>
 <script src="/wa-static/contacts.js"></script>
 <script src="/wa-static/templates.js"></script>
 <script src="/wa-static/agents.js"></script>

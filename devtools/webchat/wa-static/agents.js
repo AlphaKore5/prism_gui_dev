@@ -109,7 +109,7 @@ agentEditor = async function (body, id) {
     const profNote = h("div");
     const fill = btn("✦ Fill from my website", async () => {
       const url = site.value.trim();
-      if (!/^https?:\/\//.test(url)) return profNote.replaceChildren(note("Write your website address first, starting with https://", "bad"));
+      if (!/^https?:\/\//.test(url)) return fieldErr(site, "Write your website address first, starting with https://");
       fill.disabled = true; profNote.replaceChildren(note("Reading your website…"));
       try {
         const r = await api("ai/agents/draft_profile", { url, _timeout: 120 }), d = r.profile || {};
@@ -162,7 +162,7 @@ agentEditor = async function (body, id) {
       rows, btn("+ Add a detail", () => addRow({}), "ghost small"),
       h("div", { class: "sect" }, "When every needed detail is in"), fieldOf("Tag the contact", f.tag), h("label", { class: "check" }, f.handoff, "Then hand the chat to a person"), fieldOf("Note for your team", f.reason), err),
       [["Cancel", null], ["Save skill", () => {
-        if (!f.name.value.trim()) { err.replaceChildren(note("Give the skill a name.", "bad")); return undefined; }
+        if (!f.name.value.trim()) return fieldErr(f.name, "Give the skill a name.");
         const names = new Set(), vars = [];
         for (const e of entries) {
           const label = e.label.value.trim(); if (!label) continue;
@@ -274,8 +274,9 @@ agentEditor = async function (body, id) {
       h("div", { class: "sect" }, "Try it"), tryBox, tryBtn, result, err),
       [["Cancel", null], ["Save action", () => {
         const v = value();
-        if (!v.name || !v.description) { err.replaceChildren(note("Give the action a name and say what it is for.", "bad")); return undefined; }
-        if (!/^https:\/\//.test(v.url)) { err.replaceChildren(note("The address must start with https://", "bad")); return undefined; }
+        if (!v.name) return fieldErr(f.name, "Give the action a name.");
+        if (!v.description) return fieldErr(f.description, "Say what it is for, so the agent knows when to use it.");
+        if (!/^https:\/\//.test(v.url)) return fieldErr(f.url, "The address must start with https://");
         return v;
       }, "primary"]]);
   }
@@ -332,7 +333,7 @@ agentEditor = async function (body, id) {
     const head = agent.status === "published" ? `You are talking to your draft. Customers meet version ${agent.published_version || 1} until you publish.`
       : agent.status === "paused" ? "You are talking to your draft. The agent is paused, so customers get no AI answers." : "You are talking to your draft. Customers meet nothing yet — publish when you are happy.";
     const tail = tests ? `${tests} test numbers can chat with the draft on WhatsApp.` : "Add test numbers in Settings to chat with the draft on a real phone.";
-    const chat = h("div", { class: "msgs", style: "min-height:320px;border-radius:10px" });
+    const chat = h("div", { class: "msgs", style: "min-height:320px;border-radius:var(--in)" });
     const bubble = (who, text, meta) => { chat.append(h("div", { class: "bubble " + (who === "customer" ? "in" : "out") }, text, meta ? h("div", { class: "small mute", style: "margin-top:4px" }, meta) : null)); chat.scrollTop = chat.scrollHeight; };
     said.forEach(m => bubble(m.from, m.text));
     const ask = h("input", { placeholder: "Ask it something a customer would", onkeydown: e => e.key === "Enter" && send() });

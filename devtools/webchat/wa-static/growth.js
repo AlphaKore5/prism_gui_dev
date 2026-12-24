@@ -43,7 +43,7 @@ async function writeAd(goal, use) {
   const offer = h("textarea", { rows: 3, placeholder: "What you sell or offer, and what makes it worth a look. Only facts you want in the ad." }), who = h("input", { placeholder: "e.g. people building a house in Vadodara" });
   const lang = sel(["English", "Hindi", "Gujarati", "Marathi"].map(x => [x, x]), "English"), out = h("div");
   const go_ = btn("Write three versions", async () => {
-    if (offer.value.trim().length < 8) return out.replaceChildren(note("Say a little more about the offer first.", "bad"));
+    if (offer.value.trim().length < 8) return fieldErr(offer, "Say a little more about the offer first.");
     go_.disabled = true; out.replaceChildren(loading("Writing…"));
     try {
       const r = await api("ads/copy", { goal, offer: offer.value.trim(), audience: who.value.trim(), language: lang.value, _timeout: 120 });
@@ -158,7 +158,7 @@ async function autoEditor(body, auto) {
     kids.push(card("When", h("p", { class: "small mute" }, "Based on a date held in a detail of each contact."),
         setField("The date to go by", h("div", { class: "row", style: "flex-wrap:nowrap" }, attr, btn("New date detail", async () => {
           const v = await form("New date detail", [{ key: "key", label: "Name", required: true, placeholder: "Birthday", hint: "Letters, numbers and underscores; it starts with a letter." }], "Add it", async x => {
-            const key = x.key.replace(/ /g, "_"); if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(key)) return "A name starts with a letter and uses letters, numbers and underscores.";
+            const key = x.key.replace(/ /g, "_"); if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(key)) return { wrong: ["key", "A name starts with a letter and uses letters, numbers and underscores."] };
             await api("attributes/define", { key, type: "date" }); return { key }; }, "A detail every contact can have, holding a date. You can fill it in on a contact, or import it.");
           if (v) { attrs.push({ key: v.key, type: "date" }); fill(v.key); toast(`Added the detail “${v.key}”. Fill it in on your contacts, or import it.`); } }, "small"))),
         setField("It comes round", match), setField("Send it", h("div", { class: "row", style: "flex-wrap:nowrap" }, way, days)), h("div", { class: "row two" }, setField("At", time), setField("Time zone", tz)),
@@ -179,7 +179,7 @@ async function autoEditor(body, auto) {
     const addStep = s => { const m = s.delay_minutes || 0, u = m && m % 1440 === 0 ? 1440 : m && m % 60 === 0 ? 60 : 1; const amount = h("input", { type: "number", min: 0, value: m / u, style: "width:90px", "aria-label": "Wait for" }), unit = sel([[1, "minutes"], [60, "hours"], [1440, "days"]], u);
       const row = { minutes: () => Math.max(0, Math.round(Number(amount.value) || 0)) * Number(unit.value), tpl: templateChoice(templates, s.template), amount, unit }; amount.oninput = unit.onchange = () => hints(); row.hint = h("div", { class: "small mute" }); steps.push(row); };
     const hints = () => steps.forEach((s, i) => s.hint.textContent = !i && !s.minutes() ? "Sent when they start." : delayWords(s.minutes()) + (i ? " after the message before" : " after they start"));
-    const drawSteps = () => { hints(); stepsBox.replaceChildren(...steps.map((s, i) => h("div", { class: "flow-node" }, h("div", { class: "row", style: "flex-wrap:nowrap" }, h("b", { class: "grow" }, "Message " + (i + 1)), h("span", { class: "small mute" }, "Wait"), s.amount, h("div", null, s.unit),
+    const drawSteps = () => { edited_(); hints(); stepsBox.replaceChildren(...steps.map((s, i) => h("div", { class: "flow-node" }, h("div", { class: "row", style: "flex-wrap:nowrap" }, h("b", { class: "grow" }, "Message " + (i + 1)), h("span", { class: "small mute" }, "Wait"), s.amount, h("div", null, s.unit),
         steps.length > 1 ? btn("✕", () => { steps.splice(i, 1); drawSteps(); }, "ghost small danger") : null), s.hint, s.tpl.node)), steps.length < MAX ? btn("+ Add a message", () => { addStep({ delay_minutes: 1440 }); drawSteps(); }, "ghost small") : null); };
     (cfg.steps && cfg.steps.length ? cfg.steps : [{ delay_minutes: 0 }]).forEach(addStep); drawSteps();
     const onReply = h("input", { type: "checkbox", checked: stop.on_reply !== false }), stopTags = h("input", { value: (stop.tags || []).join(", "), placeholder: "customer, do-not-disturb" });
@@ -212,6 +212,7 @@ async function autoEditor(body, auto) {
       btn("Save", async () => { const fresh = !auto.id; if (await save()) { toast(fresh ? "Saved. Switch it on when you are ready." : "Saved."); autoEditor(body, auto); } }, "primary"),
       auto.id ? btn("Delete", async () => { if (await confirmIt("Delete", `Delete “${auto.name}”? What it already sent stays sent. This can't be undone.`, "Delete", "danger") && await act("autos/delete", { auto_id: auto.id }, "Deleted.")) go("automations", { sub: "auto" }); }, "ghost danger") : null),
     auto.id ? null : note("Choose the template to send, then save it."), ...kids, auto.id ? card("What it has done", log) : null);
+  editing();
   if (auto.id) api("autos/log", { auto_id: auto.id, limit: 12 }).then(r => {
     const s = r.stats || {}, bits = [`${s.sent || 0} sent`, s.skipped ? `${s.skipped} skipped` : "", s.failed ? `${s.failed} failed` : "", ...(auto.kind === "drip" ? [`${s.active || 0} still in it`, `${s.done || 0} finished`, `${s.stopped || 0} stopped`] : [])].filter(Boolean);
     log.replaceChildren(h("p", null, bits.join("  ·  ")), ...(r.log || []).map(e => h("div", { class: "small " + (e.state === "failed" ? "errtext" : "mute") }, `${e.name || e.phone || ""} — ${e.state}${e.reason ? ` (${e.reason})` : ""}    ${when(e.at)}`)),
