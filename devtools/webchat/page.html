@@ -81,6 +81,24 @@
   #wait { color:var(--mute); height:19px; font-size:13px; }
   body > footer { background:#000; color:#8b8b86; font-size:11px; text-align:right; padding:4px 16px; }
   #hello h1:empty { display:none; } #hello:has(h1:empty) .hi { font-size:36px; font-weight:700; }
+  #work { width:292px; margin:14px 14px 14px 0; background:#fff; border:1px solid var(--line); border-radius:18px; padding:14px; overflow-y:auto; flex:none; }
+  #work h2 { font-size:15px; margin:0; font-weight:600; } #work .top { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px; }
+  #work .top button { min-height:32px; padding:4px 12px; font-size:12px; }
+  #work h3 { font-size:12px; font-weight:600; margin:16px 0 6px; display:flex; justify-content:space-between; align-items:baseline; }
+  #work h3 button { border:0; background:none; color:var(--mute); padding:4px 0; font-size:12px; text-decoration:underline; }
+  #work p { margin:0; color:var(--mute); font-size:12px; overflow-wrap:anywhere; }
+  .task { border:1px solid var(--line); border-radius:12px; padding:9px 11px; margin-bottom:7px; }
+  .task b { font-weight:500; font-size:13px; display:flex; gap:7px; overflow-wrap:anywhere; }
+  .task b::before { content:""; flex:none; width:8px; height:8px; margin-top:6px; border-radius:50%; background:var(--faint); }
+  .task.yes b::before, .task.yours b::before, .task.failed b::before { background:var(--red); } .task.running b::before { background:#1f8a4c; }
+  .task .row { margin-top:7px; gap:6px; } .task .row button { padding:4px 12px; font-size:12px; min-height:32px; }
+  .task progress { width:100%; height:6px; margin-top:6px; accent-color:var(--ink); }
+  #workOpen { display:none; position:fixed; right:12px; top:12px; z-index:5; background:#fff; min-height:40px; }
+  body.nowork #work, body.wide #work { display:none; } body.nowork #workOpen, body.wide #workOpen { display:block; }      /* a manual screen needs the width */
+  @media (max-width:1180px) { #work { display:none; } #workOpen { display:block; } }
+  body.seework #work { display:block; position:fixed; inset:0 0 0 auto; z-index:7; margin:0; border-radius:18px 0 0 18px; width:min(330px, 100vw); box-shadow:0 0 40px rgba(0,0,0,.25); }
+  @media (max-width:760px) { #work button { min-height:44px !important; } }
+  body.framed #workOpen { top:auto; bottom:34px; }
   #menu { display:none; }
   @media (max-width:760px) { #menu { display:block; position:fixed; left:12px; top:12px; z-index:5; background:#fff; } nav { display:none; } nav.open { display:flex; position:fixed; inset:0 auto 0 0; z-index:6; margin:0; border-radius:0 18px 18px 0; box-shadow:0 0 60px rgba(0,0,0,.35); }
     #scroll { padding-top:52px; } #live { padding-top:56px; } #hello { margin-top:3vh; } iframe { min-width:0; } }
@@ -116,7 +134,7 @@
     <div class="bar"><button type="button" id="toChat">← Ask Prism instead</button><span id="liveNote">This is your real Prism screen. Click and type as in the app.</span></div>
     <div id="liveBox"><img id="screen" tabindex="0" alt="Prism screen" draggable="false"></div>
   </section>
-  <section id="wa" hidden><iframe id="waFrame" title="WhatsApp"></iframe><iframe id="mailFrame" title="Email Outreach"></iframe></section>
+  <section id="wa" hidden><iframe id="waFrame" title="WhatsApp"></iframe><iframe id="mailFrame" title="Email Outreach"></iframe><iframe id="leadsFrame" title="Leads"></iframe></section>
   <div id="scroll">
     <section id="home">
       <div id="hello"><p class="hi" id="greet">Hello,</p><h1>__NAME__</h1><p class="sub">Let's turn ideas <em>into outcomes.</em></p></div>
@@ -142,6 +160,8 @@
     </div>
   </div></div>
 </main>
+<aside id="work" aria-label="Today's work"><div class="top"><h2>Today's work</h2><span><button type="button" id="pause">Pause</button> <button type="button" id="workClose" aria-label="Hide today's work">✕</button></span></div><div id="workList"><p>Looking…</p></div></aside>
+<button type="button" id="workOpen">Today's work</button>
 </div>
 <footer>Prism · by AlphaKore</footer>
 <input id="file" type="file" hidden>
@@ -157,13 +177,13 @@ function el(tag, text, cls) { const n = document.createElement(tag); if (text !=
 
 const TITLES = { inquiries: "Email Inquiries", outreach: "Email Outreach", leads: "Leads & Outreach", whatsapp: "WhatsApp", settings: "Settings", studio: "Reels & Posts" };
 
-const LIVE = { inquiries: 1, leads: 1 };
+const LIVE = { inquiries: 1 };
 
 // WhatsApp is a real web dashboard (wa.html), opened here; Prism Today can point it at any tab: {tab, args}
 function openWA(where = {}) {
   show("whatsapp");
-  const f = $("#waFrame"), tab = where.tab || "", args = where.args || {};          // no tab named: back to where they were
-  if (!f.src) f.src = "/wa" + (tab && "#" + tab) + (args.sub || args.section ? "/" + (args.sub || args.section) : "");
+  const f = $("#waFrame"), tab = where.tab || "", args = where.args || {}, place = args.sub || args.section || args.conversation_id;          // no tab named: back to where they were
+  if (!f.src) f.src = "/wa" + (tab && "#" + tab) + (place ? "/" + encodeURIComponent(place) : "");
   else if (tab) f.contentWindow.postMessage({ wa: "go", tab, args }, location.origin);
 }
 // Email Outreach too (mail.html): {tab: home | write | reminders | accounts | sent, args}
@@ -173,6 +193,13 @@ function openMail(where = {}) {
   if (!f.src) f.src = "/mail#" + tab + (args.sub ? "/" + args.sub : "");
   else f.contentWindow.postMessage({ wa: "go", tab, args }, location.origin);
 }
+// Leads (mirror.html): {tab: people | companies | buyers | lists | deals | …, args: {find}}
+function openLeads(where = {}) {
+  show("leads");
+  const f = $("#leadsFrame"), tab = where.tab || "", args = where.args || {};
+  if (!f.src) f.src = "/leads" + (tab && "#" + tab);
+  else if (tab) f.contentWindow.postMessage({ wa: "go", tab, args }, location.origin);
+}
 window.addEventListener("message", e => {
   if (e.origin === location.origin && e.data && e.data.wa === "back") open("home");
   if (e.origin === location.origin && e.data && e.data.wa === "unread") document.title = (e.data.count ? `(${Number(e.data.count)}) ` : "") + "Prism";
@@ -180,23 +207,24 @@ window.addEventListener("message", e => {
 let livePage = "", liveTag = "", liveTimer = 0;
 
 function show(page) {
-  const live = !!LIVE[page], framed = page === "whatsapp" || page === "outreach";
+  const live = !!LIVE[page], framed = page === "whatsapp" || page === "outreach" || page === "leads";
   $("#live").hidden = !live; $("#scroll").hidden = live || framed;
-  $("#wa").hidden = !framed; $("#waFrame").hidden = page !== "whatsapp"; $("#mailFrame").hidden = page !== "outreach";
+  $("#wa").hidden = !framed; $("#waFrame").hidden = page !== "whatsapp"; $("#mailFrame").hidden = page !== "outreach"; $("#leadsFrame").hidden = page !== "leads";
   if (!live) { livePage = ""; clearInterval(liveTimer); }
   $("#home").hidden = page !== "home"; $("#panel").hidden = page === "home";
-  $("#composer").hidden = page !== "home";
+  $("#composer").hidden = page !== "home"; document.body.classList.toggle("framed", framed); document.body.classList.toggle("wide", framed || live); document.body.classList.remove("seework");
   $("#menu").hidden = framed;          // that page has its own way back
   $("#timer").hidden = page !== "inquiries";
   document.querySelectorAll("nav button").forEach(b => b.id !== "new" && b.classList.toggle("cur", b.dataset.page === page));
 }
 
-async function open(page) {
+async function open(page, record = "") {
   show(page);
   if (page === "home") return;
-  if (LIVE[page]) return openLive(page);
+  if (LIVE[page]) return openLive(page, record);
   if (page === "whatsapp") return openWA();
   if (page === "outreach") return openMail();
+  if (page === "leads") return openLeads();
   $("#title").textContent = TITLES[page]; $("#page").replaceChildren(el("p", "Loading…"));
   try { const reply = await send("/do", JSON.stringify({ do: "view", args: { name: page } })); $("#page").replaceChildren(card(reply, "card")); }
   catch (e) { $("#page").replaceChildren(el("p", "I could not do that: " + e.message)); }
@@ -208,6 +236,7 @@ function add(who, reply) {
   msg.append(card(reply, "bubble")); log.append(msg);
   if (reply.wa && reply.wa.now) return openWA(reply.wa);
   if (reply.mail) return openMail(reply.mail);
+  if (reply.leads) return openLeads(reply.leads);
   msg.scrollIntoView({ block: reply.doc || reply.table ? "start" : "end" });
 }
 
@@ -215,6 +244,7 @@ function card(reply, cls) {
   const bubble = el("div", null, cls);
   bubble.append(el("div", reply.text, "text"));
   if (reply.file) { const v = el("video"); fetch(reply.file).then(r => r.blob()).then(b => v.src = URL.createObjectURL(b)); v.controls = true; v.style.cssText = "display:block;max-height:420px;margin-top:10px"; const a = el("a", "Download the reel"); a.href = reply.file; a.download = "reel.mp4"; bubble.append(v, a); }
+  for (const f of reply.files || []) { const a = el("a", "🎬 " + f.name); a.href = f.url; a.download = f.name; a.style.cssText = "display:block;margin-top:8px"; bubble.append(a); }
   if (reply.doc) { const f = el("iframe"); f.src = reply.doc; f.title = "Quotation"; const a = el("a", "Open the PDF"); a.href = reply.doc; a.target = "_blank"; bubble.append(f, a); }
   for (const t of [reply.table, reply.table2]) if (t && t.rows.length) {
     const table = el("table"), head = el("tr");
@@ -253,7 +283,7 @@ function card(reply, cls) {
         if (b.do === "view") return open(b.args.name);
         if (b.do === "form" && cls === "card") return send("/do", JSON.stringify({ do: "form", args: b.args })).then(r => bubble.append(card(r, "card")));
         add("me", { text: b.label });
-        call("/do", { do: b.do, args: b.args });
+        call("/do", { do: b.do, args: b.args, label: b.label });
       };
       row.append(button);
     }
@@ -273,7 +303,7 @@ async function call(path, data, headers, raw) {
   busy = true; $("#wait").textContent = "Prism is working…";
   try { const reply = await send(path, raw || JSON.stringify(data), headers); if (reply) add("bot", reply); if (path === "/form" && data.name === "key") location.reload(); }
   catch (e) { add("bot", { text: "I could not do that: " + e.message }); }
-  finally { busy = false; $("#wait").textContent = ""; }
+  finally { busy = false; $("#wait").textContent = ""; drawWork(); }
 }
 
 function pick(kind) {
@@ -309,10 +339,10 @@ const hour = new Date().getHours();
 $("#greet").textContent = (hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening") + ($("#hello h1").textContent ? "," : "");
 
 // ── the real desktop screen ─────────────────────────────────────────────
-async function openLive(page) {
+async function openLive(page, record = "") {
   const box = $("#liveBox");
   $("#liveNote").textContent = "Opening your " + TITLES[page] + " screen…";
-  const r = await send("/screen/open", JSON.stringify({ name: page, w: box.clientWidth - 2, h: box.clientHeight - 2 }));
+  const r = await send("/screen/open", JSON.stringify({ name: page, w: box.clientWidth - 2, h: box.clientHeight - 2, record }));
   if (!r.ok) { $("#liveNote").textContent = TITLES[page] + " is not in your plan."; return; }
   $("#liveNote").textContent = "This is your real Prism screen. Click and type as in the app.";
   livePage = page; liveTag = ""; clearInterval(liveTimer);
@@ -405,7 +435,64 @@ if (__HOSTED__) {
   $("#logout").hidden = false;
   $("#logout").onclick = async () => { await fetch("/logout", { method: "POST", headers: { "X-Login": "1" } }); location.reload(); };
 }
-call("/do", { do: "hello", args: {} });
+
+// ── today's work: the same list the chat talks about, read from what the screens saved ──
+let workSeen = "", workBusy = false;
+function openTask(t) {
+  if (t.page === "whatsapp") return openWA(t.go);
+  if (t.page === "outreach") return openMail(t.go);
+  if (t.page === "leads") return openLeads(t.go);
+  open(t.page, t.go.record || "");
+}
+function drawTask(t) {
+  const box = el("div", null, "task " + t.state), row = el("div", null, "row");
+  box.append(el("b", t.text)); if (t.detail) box.append(el("p", t.detail));
+  if (t.progress) { const p = el("progress"); p.max = t.progress[1] || 1; p.value = t.progress[0]; p.setAttribute("aria-label", t.text); box.append(p); }
+  for (const b of t.buttons) {
+    const n = el("button", b.label, b.label === "Verify" || b.label === "Read it" ? "yes" : ""); n.type = "button"; n.setAttribute("aria-label", b.label + ": " + t.text);
+    n.onclick = () => { if (busy) return; add("me", { text: b.label + ": " + t.text }); call("/do", { do: b.do, args: b.args, label: b.label + ": " + t.text }); };
+    row.append(n);
+  }
+  const go = el("button", "Open"); go.type = "button"; go.setAttribute("aria-label", "Open: " + t.text); go.onclick = () => openTask(t); row.append(go);
+  box.append(row);
+  return box;
+}
+async function drawWork() {
+  if (workBusy || document.hidden) return;
+  workBusy = true;
+  try {
+    const seen = await send("/work", "{}"), now = JSON.stringify(seen);
+    if (now === workSeen) return;
+    workSeen = now;
+    const list = $("#workList"), at = document.activeElement && list.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : "";
+    list.replaceChildren(); let waiting = 0;
+    if (seen.problem) list.append(el("p", "I could not read today's work: " + seen.problem));
+    for (const g of seen.groups) {
+      const h = el("h3", g.title), all = el("button", g.more ? g.more + " more" : "Open"); all.type = "button"; all.setAttribute("aria-label", "Open " + g.title);
+      all.onclick = () => open(g.page); h.append(all); list.append(h);
+      waiting += g.tasks.filter(t => ["yes", "yours", "failed"].includes(t.state)).length + g.more;
+      if (g.problem) list.append(el("p", g.problem));
+      else if (!g.tasks.length) list.append(el("p", g.figures.length ? g.figures.map(f => f[0] + ": " + f[1]).join(" · ") : "Nothing waiting."));
+      g.tasks.forEach(t => list.append(drawTask(t)));
+    }
+    if (seen.done.length) { list.append(el("h3", "Done today")); seen.done.forEach(d => list.append(el("p", "✓ " + d))); }
+    if (at) list.querySelector(`[aria-label="${CSS.escape(at)}"]`)?.focus();
+    $("#pause").textContent = seen.paused ? "Start again" : "Pause"; $("#pause").dataset.on = seen.paused ? "" : "1";
+    $("#workOpen").textContent = "Today's work" + (waiting ? ` (${waiting})` : "");
+  } catch (e) { /* the next look tries again */ } finally { workBusy = false; }
+}
+$("#pause").onclick = () => { if (busy) return; const on = !!$("#pause").dataset.on, label = on ? "Pause everything" : "Start again"; add("me", { text: label }); call("/do", { do: "work_pause", args: { on }, label }); };
+$("#workClose").onclick = () => { document.body.classList.remove("seework"); if (innerWidth > 1180 && !document.body.classList.contains("wide")) document.body.classList.add("nowork"); $("#workOpen").focus(); };
+$("#workOpen").onclick = () => { document.body.classList.remove("nowork"); document.body.classList.add("seework"); $("#workClose").focus(); };
+setInterval(drawWork, 10000);
+
+// what was said before a reload is one click away
+send("/do", JSON.stringify({ do: "history", args: {} })).then(old => {
+  if (!old.lines || !old.lines.length) return;
+  const b = el("button", "Show earlier chat"); b.type = "button";
+  b.onclick = () => { $("#hello").hidden = true; b.replaceWith(...old.lines.map(x => { const m = el("div", null, "msg " + (x.who === "me" ? "me" : "bot")), c = el("div", null, "bubble"); c.append(el("div", x.text, "text")); c.title = x.at; m.append(c); return m; })); };
+  log.prepend(b);
+}).catch(() => {}).finally(() => call("/do", { do: "hello", args: {} }));
 </script>
 </body>
 </html>

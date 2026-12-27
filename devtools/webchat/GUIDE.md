@@ -76,6 +76,13 @@ Everything is also on its own page: click **Email Outreach** in the left menu, o
 - To check this on pretend mail: `python devtools/webchat/selfcheck_mail_page.py`
 
 Tabs: Overview, New email, Deadline reminders, Sending accounts, Sent. To run only this page: `python devtools/webchat/outreach.py` (port 8771).
+
+### Leads (page `/leads`)
+
+The app's own Leads screen, drawn as a web page (`mirror.py`, `mirror.html`, `wa-static/mirror.js`). Its buttons, rules, prices and questions
+are the app's own code, so a button added to the app shows here too. Everything saved is the same data the app reads.
+In the chat: "open my deals", "open leads companies". To run only this page: `python devtools/webchat/leadgen.py` (port 8773).
+To try it with sample people and pretend lookups: `python devtools/webchat/selfcheck_leads_page.py demo`, then http://127.0.0.1:8776.
 Nothing is sent until you read the question and press "Yes, send". Reminders ask once, when you switch them on; after that each one goes by itself.
 
 Put **only your own addresses** in the list. Sending is real.
@@ -115,6 +122,17 @@ These are built but nobody has run them with a real key. Please report what happ
 
 Click a name in the left menu (Email Inquiries, Email Outreach, Settings…) to see the lists and use the buttons without chatting.
 BOQ, Gerber, STEP, History, Artifacts and Prism Today are locked: they are not on the web yet.
+
+## Today's work (the list on the right)
+
+One list for the chat, the list on the right and the manual screens. It uses no AI.
+
+- **Verify** prepares the quotation, **Read it** shows a reminder before it goes. **Open** goes to that exact enquiry or chat.
+- Type `what is pending?`, `status`, `pause everything` or `start again`.
+- If you chose reminders at setup, they go by themselves: one at a time, in office hours, never on Sunday, and only
+  after the mail has been read. Each waits 10 minutes first, with a **Stop** button. Everything else waits for your yes.
+- The chat and a mail you began in it are still there after a restart. Finished reels are kept in `chat/studio`.
+- To check it on pretend mail: `python devtools/webchat/selfcheck_work.py`
 
 ## 7. Good to know
 

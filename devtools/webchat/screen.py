@@ -96,6 +96,8 @@ class Screen(QObject):
     # ── the desktop's ways out, made web ones ────────────────────────────
     def _patch(self) -> None:
         screen = self
+        from addons.inquiry.dialog import InquiryDialog
+        InquiryDialog._chase_automatically = lambda self: None      # work.py sends those here: two senders would send twice
 
         def ask_browser(kind: str, accept: str = "") -> str:
             ident = os.urandom(6).hex()
@@ -173,7 +175,7 @@ class Screen(QObject):
         self.picked[ident] = "\n".join(paths)
 
     # ── what is on screen ────────────────────────────────────────────────
-    def open(self, name: str, width: int, height: int) -> None:
+    def open(self, name: str, width: int, height: int, record: str = "") -> None:
         width, height = max(900, min(width, 1920)), max(600, min(height, 1200))
         if self.host is None:
             from main_window import MainWindow
@@ -182,8 +184,16 @@ class Screen(QObject):
             self.host.show()
         self.host.move(0, 0)
         self.host.resize(width, height)
-        self.host._handle_command(COMMANDS[name])
+        if name == "inquiries" and record:           # straight to one enquiry, after the same licence check as the page
+            self.host._authorized_then("inbox", "addon", lambda: self._open_record(record))
+        else:
+            self.host._handle_command(COMMANDS[name])
         self.host.activateWindow()
+
+    def _open_record(self, record: str) -> None:
+        self.host._open_inquiry_dialog()
+        if self.host.inquiry_work_panel is not None:
+            self.host.inquiry_work_panel._open_card(record)
 
     def refresh_cfg(self) -> None:
         """The chat saved settings: the screens see them without a restart (same dict, new contents)."""
@@ -193,7 +203,8 @@ class Screen(QObject):
 
     def windows(self) -> list:
         """Visible windows, bottom first: the page, then dialogs, then menus and tips."""
-        shown = [w for w in self.app.topLevelWidgets() if w.isVisible() and w.width() > 1]
+        from mirror import top_of                       # Leads runs beside this window and has a page of its own
+        shown = [w for w in self.app.topLevelWidgets() if w.isVisible() and w.width() > 1 and not top_of(w).property("prismWeb")]
         rank = lambda w: (2 if w.windowType() in (Qt.Popup, Qt.ToolTip) else 1 if w is not self.host else 0)
         return sorted(shown, key=rank)
 

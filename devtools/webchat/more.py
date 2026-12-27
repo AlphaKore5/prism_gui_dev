@@ -22,7 +22,7 @@ NEEDS = {
               "list_new", "list_add", "lists_view"),
     "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign", "mail_open"),
     "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open"),
-    "leads": ("leads_ask", "_search_leads", "email_find", "_find_email"),
+    "leads": ("leads_ask", "_search_leads", "leads_open", "email_find", "_find_email"),
     "reel": ("reel", "render_reel", "post"),
 }
 NAMES = {"inbox": "Email Inquiries", "email": "Email Outreach", "marketing": "WhatsApp",
@@ -315,6 +315,10 @@ class More:
     def mail_open(self, said: str) -> dict:
         return _say("Opening Email Outreach.", mail=mail_place(said))
 
+    def leads_open(self, said: str) -> dict:
+        import leads_web
+        return _say("Opening Leads.", leads=leads_web.place(said))
+
     def wa_open(self, said: str) -> dict:
         place = wa_place(said)
         name = place["tab"].capitalize() + (" · " + place["args"]["sub"] if place["args"].get("sub") else "")
@@ -410,7 +414,8 @@ class More:
             return self.reel()
         if self.video["running"]:
             return _say("A reel is already being made.", _b("Is it ready?", "reel_ready"))
-        path = os.path.join(self.uploads, f"reel_{secrets.token_hex(6)}.mp4")
+        path = os.path.join(self.studio, f"reel {time.strftime('%Y-%m-%d %H.%M.%S')}.mp4")
+        making = os.path.join(self.uploads, f"reel_{secrets.token_hex(6)}.mp4")      # a half-made one never shows among the finished
         job = self.video = {"running": True, "done": 0, "total": 1, "path": path, "error": "", "seconds": 0.0}
         spec = self.spec
 
@@ -418,12 +423,14 @@ class More:
             try:
                 with render_turn():
                     started = time.time()
-                    CB.get_reel().render(spec, path, on_progress=lambda d, t: job.update(done=d, total=t or 1))
+                    CB.get_reel().render(spec, making, on_progress=lambda d, t: job.update(done=d, total=t or 1))
+                    os.replace(making, path)
                     job["seconds"] = time.time() - started
             except Exception as e:                              # noqa: BLE001
                 job["error"] = str(e)
             finally:
                 job["running"] = False
+                self.notes.append(self.reel_ready())
 
         threading.Thread(target=run, daemon=True).start()
         return _say("Making your reel. You can carry on with other things.", _b("Is it ready?", "reel_ready"))
@@ -435,6 +442,11 @@ class More:
         if job["error"] or not os.path.exists(job["path"]):
             return _say("The reel failed: " + (job["error"] or "nothing has been made yet."), _b("Try again", "render_reel"))
         return _say(f"Your reel is ready (made in {job['seconds']:.0f} seconds).", file=self.share(job["path"]), kind="video")
+
+    def reels(self) -> list:
+        """The finished reels, newest first."""
+        names = sorted((n for n in os.listdir(self.studio) if n.endswith(".mp4")), reverse=True)[:20]
+        return [{"name": n, "url": self.share(os.path.join(self.studio, n))} for n in names]
 
     def post(self, said: str = "") -> dict:
         if not self.has_ai():

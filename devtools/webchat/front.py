@@ -36,8 +36,9 @@ class ThreadingHTTPServer(_StdServer):
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 MAX_BODY = 10 * 1024 * 1024
-# set by whatsapp.py and outreach.py: one dashboard alone -> (plan feature, name, page)
-ONLY = {"whatsapp": ("marketing", "WhatsApp", "/wa"), "outreach": ("email", "Email Outreach", "/mail")}.get(os.environ.get("PRISM_WEB_ONLY", ""))
+# set by whatsapp.py, outreach.py and leadgen.py: one dashboard alone -> (plan feature, name, page)
+ONLY = {"whatsapp": ("marketing", "WhatsApp", "/wa"), "outreach": ("email", "Email Outreach", "/mail"),
+        "leads": ("leads", "Leads", "/leads")}.get(os.environ.get("PRISM_WEB_ONLY", ""))
 
 # the key's own rules, loaded on their own: importing the licensing package would read real settings
 _spec = importlib.util.spec_from_file_location("keyformat", os.path.join(ROOT, "licensing", "keyformat.py"))

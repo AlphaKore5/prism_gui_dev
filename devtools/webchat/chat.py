@@ -9,6 +9,7 @@ One process serves one Prism key: front.py starts a copy per customer.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -22,10 +23,12 @@ import inquiry_config
 import licensing
 import send_ledger
 import setup_steps as S
+from leads_web import place as leads_place
 from more import COMMAND, FIND_EMAIL, PAGES, More, locked, lock_to_plan, mail_place, wa_place
 from addons.email import versions
-from addons.inquiry import autoquote, documents
+from addons.inquiry import autoquote, documents, jobs
 from addons.inquiry.service import followup
+from work import Work
 
 # a number followed by one of these is not the quantity it looks like
 _VAGUE = re.compile(
@@ -49,13 +52,14 @@ def say(text, *buttons, view="", **more):
     return out
 
 
-class Chat(More):
+class Chat(Work, More):
     def __init__(self, data: str):
         self.data = data
-        self.folder = os.path.join(data, "Inquiries")
+        self.first_folder = os.path.join(data, "Inquiries")
+        self.studio = os.path.join(data, "studio")         # finished reels, kept
         self.drafts = os.path.join(data, "drafts")
         self.uploads = os.path.join(data, "uploads")
-        for f in (self.folder, self.drafts, self.uploads):
+        for f in (self.first_folder, self.drafts, self.uploads, self.studio):
             os.makedirs(f, exist_ok=True)
         self.docs: dict[str, str] = {}
         self.pending: dict | None = None     # the one thing a "yes" would do
@@ -69,12 +73,18 @@ class Chat(More):
         self.notes: list = []                # things to tell the owner when the page next asks (/tick)
         self.spec: dict | None = None        # the reel written, not yet made
         self.video = {"running": False, "done": 0, "total": 1, "path": "", "error": "", "seconds": 0.0}
+        self.start_work()
 
     # ── settings ─────────────────────────────────────────────────────────
+    @property
+    def folder(self) -> str:
+        """Where the enquiries are. The owner can move it in Setup, so it is read each time."""
+        return self.cfg()["inquiry"].get("folder") or self.first_folder
+
     def cfg(self) -> dict:
         cfg = CB.config.load()
         inq = cfg.setdefault("inquiry", {})
-        inq.setdefault("folder", self.folder)
+        inq.setdefault("folder", self.first_folder)
         inq["auto_quote"] = False            # this screen always asks
         return cfg
 
@@ -280,6 +290,9 @@ class Chat(More):
         low = re.sub(r"[?!.,]+", "", said.lower()).strip()
         if not said:
             return say("Type something for me.")
+        about_work = self.work_words(said)
+        if about_work:
+            return about_work
         offer, self.offer = self.offer, ""
         if self.asking.startswith("profile:"):
             key, self.asking = self.asking.split(":", 1)[1], ""
@@ -296,6 +309,8 @@ class Chat(More):
             return self.list_add(said)
         if mail_place(said):
             return self.mail_open(said)
+        if leads_place(said):
+            return self.leads_open(said)
         if wa_place(said):
             return self.wa_open(said)
         if re.search(r"^setup$|my details|my setup|what do you (know|remember)", low):
@@ -376,22 +391,31 @@ class Chat(More):
             return say("Connect your mailbox first.", B("Connect mailbox", "form", name="mail"))
         if not self.has_ai():
             return say("I need your Prism key to read mails from new customers.", B("Add Prism key", "form", name="key"))
-        mailflow, inbox = CB.get_mailflow(), CB.get_inbox()
+        mailflow, inbox, triage = CB.get_mailflow(), CB.get_inbox(), CB.get_triage()
+        settings, paths = cfg["inquiry"], self.paths()
         new, replies, errors = [], [], []
         for box in boxes:
             if not inquiry_config.is_active(box):
                 continue
-            engine = dict(cfg, inbox={k: box[k] for k in ("address", "password", "host", "port") if k in box},
-                          api_key=CB.ai_client.AI_KEY)
-            result = mailflow.check(engine, self.paths(), state=inbox.State.from_dict(box.get("state")))
+            engine = dict(cfg, inbox={k: v for k, v in box.items() if k != "state"}, api_key=CB.ai_client.AI_KEY)
+            # as the desktop's check: the owner's customer list, privacy switch and reminder days all count
+            result = mailflow.check(engine, paths, state=inbox.State.from_dict(box.get("state")),
+                                    knowledge=triage.Knowledge.from_dict(settings.get("knowledge")), local_only=bool(settings.get("local_only")),
+                                    followup_days=int(settings.get("followup_days", 2) or 2), max_reminders=int(settings.get("max_reminders", 3) or 3))
             if result.error:
                 errors.append(f"{box['address']}: {result.error}")
-                continue
+                if not result.fetched:
+                    continue
+            self._bank(paths.root, box["address"], result)      # before the bookmark moves: this mail is not read again
             box["state"] = result.state.to_dict()
+            settings.setdefault("knowledge", {})["learned"] = dict(result.knowledge.learned)
             new += result.new_inquiries + [o for o in result.orders]
             replies += result.replies
-        cfg["inquiry"]["accounts"] = boxes
-        self.save(cfg)
+            settings["accounts"] = boxes
+            self.save(cfg)
+        self.want_mail = False
+        if not errors:
+            jobs.mail_checked(paths.root)
         if errors and not new:
             return say("I could not read the mail. " + " ".join(errors), view="settings")
         if not new and not replies:
@@ -416,6 +440,22 @@ class Chat(More):
         buttons = [B("Who is it from?", "who"), B("What is he asking?", "what"),
                    B("Not an enquiry", "forget")] if new else []
         return say("\n".join(lines), *buttons, view="inquiries")
+
+    def _bank(self, folder: str, address: str, result) -> None:
+        """Put what one check found on the lists the Email Inquiries screen reads, and note which mailbox it came to."""
+        from addons.inquiry.dialog import _arrived_entry, _worklist_entry
+        worklist = CB.get_worklist()
+        for kind, entries in (("arrived", [_arrived_entry(m, v) for m, v in result.sorted_mail]),
+                              ("replies", [_worklist_entry(i) for i in result.replies]), ("orders", [_worklist_entry(i) for i in result.orders])):
+            if entries:
+                worklist.append(folder, kind, entries)
+        mine = {i.inquiry_no for i in [*result.new_inquiries, *result.orders] if i.inquiry_no}
+        rows = self.rows() if mine else []
+        blank = [r for r in rows if r.get("Inquiry no") in mine and not (r.get("Mailbox") or "").strip()]
+        for r in blank:
+            r["Mailbox"] = address
+        if blank:
+            CB.get_register().save(rows, self.paths().register_csv)
 
     def _name(self, row) -> str:
         return row.get("Customer") or row.get("Contact person") or row.get("Email") or row.get("Inquiry no", "")
@@ -625,6 +665,7 @@ class Chat(More):
         cfg = self.cfg()
         rows = self.rows()
         register = CB.get_register()
+        seen = register.row_keys(rows)
         row = register.find(rows, p["row"])
         if row is None or row.get("Quotation no") or not self.draft:
             return say("This enquiry was already dealt with. Nothing was sent.", view="inquiries")
@@ -646,8 +687,12 @@ class Chat(More):
                     os.remove(f)             # or the number looks used
             return say(f"Not sent: {failed[0][1] if failed else 'the server took nothing'}", view="inquiries")
         register.mark_quoted(row, quote.number, quote.total)
-        register.save(rows, self.paths().register_csv)
+        register.save_merged(rows, self.paths().register_csv, seen)
         followup.log_sent(self.folder, "quotation", row, subject, body)
+        try:                                 # a spare copy: the mail has gone, so a failure here must not hide that
+            CB.config.save_artifact(pdf or written, quote.number, kind="quote", task=row["Inquiry no"].replace("/", "-"))
+        except Exception:                    # noqa: BLE001
+            logging.getLogger("prism.webchat").exception("no copy of %s was kept in Artifacts", quote.number)
         self.draft = None
         return say(f"Sent quotation {quote.number} to {row['Email']}.", B("Any enquiries?", "check"), view="inquiries")
 
@@ -778,6 +823,7 @@ class Chat(More):
                                        attachments=[f["name"] for f in files], sender=account["address"])
                     if sent:             # off the list, so nobody gets it twice
                         self.out["recipients"] = [r for r in self.out["recipients"] if r["email"] != person["email"]]
+                        self.remember()  # also after a restart
                     if failed and i == 0:
                         break            # a wrong password fails for everyone
             except Exception as e:                              # noqa: BLE001
@@ -870,7 +916,7 @@ class Chat(More):
             return locked(PAGES[name])
         if name == "studio":
             return say("Reels and social posts.", B("Make a reel", "reel"), B("Write a post", "post"),
-                       *([B("Is my reel ready?", "reel_ready")] if self.video["path"] else []))
+                       *([B("Is my reel ready?", "reel_ready")] if self.video["path"] else []), files=self.reels())
         if name == "inquiries":
             cols = ["Inquiry no", "Customer", "Email", "Product asked", "Quantity", "Status", "Quotation value"]
             rows = [[r.get(c, "") for c in cols] for r in reversed(self.rows())]
@@ -907,7 +953,8 @@ class Chat(More):
                "sample", "outedit", "versions", "approve", "progress", "stop", "whatsapp", "wa_reply", "view", "open",
                "reel", "render_reel", "reel_ready", "post", "broadcast", "wa_template", "add_to_list",
                "skip_detail", "details", "change_detail", "pick_step", "step_done", "later", "setup_view",
-               "continue_setup", "change_menu", "list_new", "list_add", "list_skip", "list_priority", "lists_view")
+               "continue_setup", "change_menu", "list_new", "list_add", "list_skip", "list_priority", "lists_view",
+               "history", "work_report", "work_see", "work_yes", "work_skip", "work_stop", "work_went", "work_pause")
 
     def do(self, name: str, args: dict) -> dict:
         if name not in self.ACTIONS:

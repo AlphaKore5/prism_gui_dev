@@ -34,6 +34,7 @@ DASHBOARDS = {"inquiries": "inbox", "outreach": "email", "leads": "leads", "what
 LOCK = threading.Lock()                 # one thing at a time: a request, or the mail check
 NEWS: list = []                         # what the mail check found, waiting for the page
 ASSETS.update({f"/geist-{w}.ttf": (f"fonts/Geist-{w}.ttf", "font/ttf") for w in ("Regular", "Medium", "SemiBold")})
+ASSETS["/geist-mono.ttf"] = ("fonts/GeistMono-Regular.ttf", "font/ttf")
 
 
 def start_home() -> str:
@@ -91,7 +92,7 @@ def watch_mail(chat) -> None:
         try:
             with LOCK:
                 wish = chat.cfg().get("webchat") or {}
-                if time.time() - last < max(5, int(wish.get("every") or 20)) * 60:
+                if not chat.want_mail and time.time() - last < max(5, int(wish.get("every") or 20)) * 60:
                     continue
                 last = time.time()
                 import licensing
@@ -218,6 +219,14 @@ def handler(chat, port: int, token: str, screen=None):
                 with open(os.path.join(HERE, "mail.html"), encoding="utf-8") as f:
                     page = f.read().replace("__TOKEN__", token).replace("__WHO__", hashlib.sha256(os.path.expanduser("~").encode()).hexdigest()[:10])
                     return self._send(200, page.encode(), "text/html; charset=utf-8")
+            if self.path.split("#")[0] == "/leads":       # Leads: the desktop's own screen, drawn as a page
+                with open(os.path.join(HERE, "mirror.html"), encoding="utf-8") as f:
+                    page = f.read().replace("__TOKEN__", token).replace("__BASE__", "/leads").replace("__TITLE__", "Leads · Prism")
+                    return self._send(200, page.encode(), "text/html; charset=utf-8")
+            if self.path.startswith("/leads/img/"):
+                import leads_web
+                data = leads_web.picture(self.path.rsplit("/", 1)[1])
+                return self._send(200 if data else 404, data, "image/png")
             if self.path.startswith("/wa-static/"):
                 name = os.path.basename(self.path)
                 path = os.path.join(HERE, "wa-static", name)
@@ -245,6 +254,8 @@ def handler(chat, port: int, token: str, screen=None):
                 return self._json({"text": "That file is too big (10 MB at most).", "buttons": []})
             raw = self.rfile.read(size)
             if self.path.startswith("/screen/") and screen:
+                import mirror
+                mirror.FRONT[0] = None
                 return self.screen_post(raw)        # never waits behind a long chat answer
             if self.path.startswith("/wa/"):            # the WhatsApp dashboard: its own calls, not queued behind the chat
                 import wa_web
@@ -254,6 +265,17 @@ def handler(chat, port: int, token: str, screen=None):
                 except Exception as e:                  # noqa: BLE001
                     logging.getLogger("prism.webchat").exception("whatsapp request failed")
                     return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
+            if self.path.startswith("/leads/"):
+                import leads_web
+                try:
+                    if self.path == "/leads/upload":
+                        return self._json(leads_web.upload(self.headers.get("X-Pick", ""), unquote(self.headers.get("X-Filename", "")),
+                                                           raw, self.headers.get("X-Done") != "1"))
+                    data = json.loads(raw or b"{}")
+                    return self._json(leads_web.call(self.path[len("/leads/"):], data if isinstance(data, dict) else {}))
+                except Exception as e:                  # noqa: BLE001
+                    logging.getLogger("prism.webchat").exception("leads request failed")
+                    return self._json({"ok": False, "error": str(e) if isinstance(e, TimeoutError) else "Something went wrong on our side. Please try again."})
             if self.path.startswith("/mail/"):          # Email Outreach: writing with AI or signing in must not hold up the chat
                 import mail_web
                 route = self.path[len("/mail/"):]
@@ -264,8 +286,15 @@ def handler(chat, port: int, token: str, screen=None):
                 except Exception as e:                  # noqa: BLE001
                     logging.getLogger("prism.webchat").exception("email outreach request failed")
                     return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
+            if self.path == "/work":                    # the sidebar only reads: it must not wait behind a long answer
+                try:
+                    return self._json(chat.work())
+                except Exception as e:                  # noqa: BLE001
+                    logging.getLogger("prism.webchat").exception("today's work could not be read")
+                    return self._json({"groups": [], "done": [], "paused": False, "problem": str(e)})
             with LOCK:
                 self.route(raw)
+                chat.remember()
 
         # ── the real desktop screens ─────────────────────────────────────
         def screen_get(self):
@@ -301,7 +330,7 @@ def handler(chat, port: int, token: str, screen=None):
                         return self._send(404, b"", "text/plain")
                     if not licensing.has(DASHBOARDS[name]):
                         return self._json({"ok": False})
-                    screen.post(lambda: screen.open(name, int(body.get("w", 1280)), int(body.get("h", 800))))
+                    screen.post(lambda: screen.open(name, int(body.get("w", 1280)), int(body.get("h", 800)), str(body.get("record") or "")[:80]))
                     return self._json({"ok": True})
                 if self.path == "/screen/input":
                     events = json.loads(raw)[:50]
@@ -326,20 +355,27 @@ def handler(chat, port: int, token: str, screen=None):
                 logging.getLogger("prism.webchat").exception("screen request failed")
                 self._json({"error": str(e)}, 500)
 
+        def _said(self, reply, typed):
+            """Answer, and keep both sides of the talk."""
+            chat.note_said("me", typed)
+            chat.note_said("bot", (reply or {}).get("text", ""))
+            self._json(reply)
+
         def route(self, raw):
             try:
                 if self.path == "/activate" and gate:       # the front door asks: is this key good?
                     asked = json.loads(raw)
                     return self._json(check_key(str(asked.get("key", "")), asked.get("release")))
                 if self.path == "/upload":
-                    from urllib.parse import unquote
                     return self._json(chat.upload(self.headers.get("X-Kind", ""),
                                                   unquote(self.headers.get("X-Filename", "")), raw))
                 body = json.loads(raw or b"{}")
                 if self.path == "/text":
-                    return self._json(chat.text(str(body.get("text", ""))[:2000]))
+                    typed = str(body.get("text", ""))[:2000]
+                    return self._said(chat.text(typed), typed)
                 if self.path == "/do":
-                    return self._json(chat.do(body.get("do", ""), body.get("args") or {}))
+                    reply = chat.do(body.get("do", ""), body.get("args") or {})
+                    return self._said(reply, str(body.get("label") or "")[:200]) if body.get("label") else self._json(reply)
                 if self.path == "/form":
                     return self._json(chat.submit(body.get("name", ""), body.get("values") or {}))
                 if self.path == "/tick":
@@ -350,6 +386,8 @@ def handler(chat, port: int, token: str, screen=None):
                         chat.save(cfg)
                     found, NEWS[:] = NEWS[:] + chat.notes, []
                     chat.notes.clear()
+                    for note in found:
+                        chat.note_said("bot", note.get("text", ""))
                     return self._json(found)
                 self._send(404, b"", "text/plain")
             except Exception as e:                  # noqa: BLE001 — say it in the chat, keep running
@@ -375,14 +413,16 @@ def main() -> int:
     app, chat = make_chat(home)
     import core_bridge as CB
     import screen as screen_mod
+    import leads_web
+    downloads = os.path.join(home, "Downloads")
+    os.makedirs(downloads, exist_ok=True)
     screen = None
     if sys.platform != "win32":
-        downloads = os.path.join(home, "Downloads")
-        os.makedirs(downloads, exist_ok=True)
         screen = screen_mod.Screen(app, CB.config.load, chat.uploads, downloads)
         screen_mod.style(app, CB.config.load())
         save = chat.save
         chat.save = lambda cfg: (save(cfg), screen._call.emit(screen.refresh_cfg))
+    leads_web.start(app, chat, downloads)                   # after screen: its files and links go to whichever page is in use
     port = int(os.environ.get("PRISM_CHAT_PORT", "8765"))
     server = ThreadingHTTPServer(("127.0.0.1", port), BaseHTTPRequestHandler)
     server.daemon_threads = True
@@ -390,6 +430,8 @@ def main() -> int:
     server.RequestHandlerClass = handler(chat, port, secrets.token_urlsafe(24), screen)
     threading.Thread(target=watch_mail, args=(chat,), daemon=True).start()
     threading.Thread(target=watch_licence, daemon=True).start()
+    import work
+    threading.Thread(target=work.watch, args=(chat, LOCK), daemon=True).start()
     import mail_web
     threading.Thread(target=mail_web.watch, args=(chat,), daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
