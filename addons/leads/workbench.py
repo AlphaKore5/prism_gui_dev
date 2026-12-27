@@ -1336,6 +1336,7 @@ class LeadsWorkbench(QWidget):
         self._cockpit.deleteSavedSearchRequested.connect(self._delete_saved_search)
         self._cockpit.verifyRequested.connect(self._verify_selected)
         self._cockpit.emailsRequested.connect(self._find_emails)
+        self._cockpit.callHistoryRequested.connect(self._call_history)
         self._cockpit.phonesRequested.connect(self._find_phones)
         self._cockpit.mobilesRequested.connect(self._find_mobiles)
         self._cockpit.movedRequested.connect(self._check_moved)
@@ -1374,6 +1375,7 @@ class LeadsWorkbench(QWidget):
         pp.taskRequested.connect(self._panel_task)
         pp.taskDoneRequested.connect(self._panel_task_done)
         pp.logRequested.connect(self._panel_log)
+        pp.callRequested.connect(self._panel_call)
         pp.editRequested.connect(self._panel_edit)
         pp.flagRequested.connect(self._panel_flag)
         pp.deleteRequested.connect(self._panel_delete)
@@ -2042,6 +2044,46 @@ class LeadsWorkbench(QWidget):
             self._status.setText(str(e))
             return
         self._panel_done(i18n.t("Logged."))
+
+    # ── calls (call_log.py; the windows are dialogs/call_dialog.py) ──────────
+    def _panel_call(self, lead) -> None:
+        from dialogs.call_dialog import start_call
+        start_call(self, number=lead.phone, name=lead.name, company=lead.company, source="leads", ref=lead.email or "",
+                   on_saved=lambda entry: self._call_noted(lead, entry))
+
+    def _call_noted(self, lead, entry: dict) -> None:
+        """The call goes in the person's Activities too. A call-back date becomes a task, so Due today shows it; reaching them, or
+        setting a new date, ticks the earlier call-back off."""
+        from addons.leads import contacts as CT
+        from dialogs.call_dialog import summary
+        if not self._ensure_contact(lead):
+            return
+        back = i18n.t("Call back")
+        try:
+            CT.log(self._contacts_dir(), lead, "call", summary(entry))
+            if entry.get("outcome") == "spoke" or entry.get("follow_up"):
+                saved = CT.find(CT.list_contacts(self._contacts_dir()), lead)
+                for task in saved.tasks if saved is not None else ():
+                    if task["text"] == back and not task["done"]:
+                        CT.set_task_done(self._contacts_dir(), lead, task["id"], True)
+            if entry.get("follow_up"):
+                CT.add_task(self._contacts_dir(), lead, back, entry["follow_up"])
+        except CT.StoreError as e:
+            self._status.setText(str(e))
+            return
+        self._panel_done(i18n.t("Logged."))
+
+    def _call_history(self) -> None:
+        from dialogs.call_dialog import CallHistoryDialog
+        CallHistoryDialog(self, on_saved=self._call_again_noted).exec()
+
+    def _call_again_noted(self, entry: dict) -> None:
+        """A call placed from the history window: put it on the saved person with that number, when there is one."""
+        import call_log
+        for contact in self._contacts:
+            if entry.get("source") == "leads" and call_log.same_number(contact.lead.phone or "", entry["number"]):
+                self._call_noted(contact.lead, entry)
+                return
 
     def _panel_edit(self, lead, changes: dict) -> None:
         """Edit contact info — the saved record and the person on the page."""

@@ -31,7 +31,7 @@ ENGINEERING_ADDONS = ("boq", "bom", "step", "gerber")
 # matched on its second part; the rest on the first part.
 SALES_ADDONS = {"inquiry", "leads", "whatsapp", "email", "reel", "motion"}
 SALES_ROOT_MODULES = {"prospector", "inquiry_config", "email_config",
-                      "send_ledger", "selenium", "undetected_chromedriver"}
+                      "send_ledger", "call_log", "selenium", "undetected_chromedriver"}
 
 ENGINE_CORE = os.path.join(ROOT, "prism_terminal", "core")
 ENGINE_ENTRY = ("boq", "bom", "boq_price", "gerber", "gerber_clean",

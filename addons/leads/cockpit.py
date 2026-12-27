@@ -1041,6 +1041,7 @@ class LeadsCockpit(QWidget):
     # 23-Sep-2026. removedRequested: the rail's "N removed", to restore.
     removeRequested = Signal(list)
     removedRequested = Signal()
+    callHistoryRequested = Signal()
     importRequested = Signal(str)           # "contacts" | "accounts" | "check" (Check a list)
     tabChanged = Signal(str)                # "total" | "net_new" | "saved"
     pageRequested = Signal(int)             # 0-based
@@ -1323,6 +1324,9 @@ class LeadsCockpit(QWidget):
         title.setStyleSheet(f"color:{theme.INK};font-size:20px;font-weight:400;")
         lay.addWidget(title, 0, Qt.AlignVCenter)
         lay.addStretch(1)
+        self._calls_btn = C.button(i18n.t("Call history"), "secondary", icon_name="phone",
+                                   on_click=lambda: self.callHistoryRequested.emit())
+        lay.addWidget(self._calls_btn, 0, Qt.AlignVCenter)
         self._import_btn = self._menu_button("Import", "importBtn")
         menu = self._import_btn.menu()
         a = menu.addAction(i18n.t("Contacts — people from a CSV or Excel file…"))
@@ -4071,6 +4075,7 @@ class LeadsWorkspace(QWidget):
     deleteSavedSearchRequested = Signal(str)
     # Find People's own (LeadsCockpit), passed straight through.
     importRequested = Signal(str)
+    callHistoryRequested = Signal()
     tabChanged = Signal(str)
     pageRequested = Signal(int)
     sortChanged = Signal(str)
@@ -4096,7 +4101,7 @@ class LeadsWorkspace(QWidget):
                      "exportRequested", "saveListRequested", "sequenceRequested",
                      "qualifyRequested",
                      "saveContactsRequested", "stageRequested", "removeRequested",
-                     "removedRequested", "importRequested", "tabChanged",
+                     "removedRequested", "importRequested", "callHistoryRequested", "tabChanged",
                      "pageRequested", "sortChanged", "queryChanged",
                      "settingsRequested", "saveSearchRequested",
                      "findPrepareRequested", "starterPicked"):

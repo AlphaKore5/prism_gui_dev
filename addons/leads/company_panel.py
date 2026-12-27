@@ -167,6 +167,7 @@ class CompanyPanel(QWidget):
     taskRequested = Signal(object, str, str)       # Company, text, due (ISO date or "")
     taskDoneRequested = Signal(object, str, bool)  # Company, task id, done
     logRequested = Signal(object, str, str)        # Company, kind (accounts.LOGGED), text
+    callRequested = Signal(object)                 # Company: dial its number and note the call
     editRequested = Signal(object, dict)           # Company, {field: value}
     flagRequested = Signal(object)                 # Company
     deleteRequested = Signal(object)               # Company
@@ -839,10 +840,8 @@ class CompanyPanel(QWidget):
             self.open_url(PN.PersonPanel._url(self.view.company.linkedin))
 
     def _call(self) -> None:
-        phone = PN._text(self.view.company.phone) if self.view is not None else ""
-        if phone:
-            QDesktopServices.openUrl(QUrl("tel:" + "".join(ch for ch in phone
-                                                           if ch.isdigit() or ch == "+")))
+        if self.view is not None and PN._text(self.view.company.phone):
+            self.callRequested.emit(self.view.company)
 
     def _save(self) -> None:
         if self.view is not None:
