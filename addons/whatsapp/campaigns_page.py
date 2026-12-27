@@ -31,6 +31,7 @@ from addons.whatsapp import filter_model as FM
 from addons.whatsapp.campaign_detail import (ApiCampaignsDialog, CampaignReport, CampaignSettingsDialog, quick_replies_of,
                                              retarget_filter)
 from addons.whatsapp.chat import short_time
+from addons.whatsapp.import_dialog import people_in
 from addons.whatsapp.media_lib import AssetField
 from addons.whatsapp.template_editor import TemplatePreview, discard, fields_from, variables_of
 from addons.whatsapp.workers import PlatformWorker
@@ -292,6 +293,7 @@ class CampaignsPage(QWidget):
         self._picked: dict = {}                   # people chosen in Contacts: {"contact_ids": [...]} or {"filter": {...}}
         self._attr_defs: dict = {}
         self._tag_names: list = []
+        self._file_rows: list = []                # the chosen file's rows, for one message per row
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -376,6 +378,10 @@ class CampaignsPage(QWidget):
         fr.addWidget(self.filter_edit_btn)
         self.filter_row.hide()
         col.addWidget(self.filter_row)
+        self.every_row = QCheckBox(i18n.t("Send one message for every row, even to the same number"))
+        self.every_row.toggled.connect(self._audience_changed)
+        self.every_row.hide()
+        col.addWidget(self.every_row)
         self.tags_edit = QLineEdit()
         self.tags_edit.setPlaceholderText(i18n.t("Tags, separated by commas — e.g. vip, builder"))
         self.tags_edit.setMinimumHeight(38)
@@ -838,6 +844,7 @@ class CampaignsPage(QWidget):
         self.tags_edit.setVisible(choice == _TAGS)
         self.save_group_btn.setVisible(choice == _TAGS)
         self.filter_row.setVisible(choice in (_FILTER, _PICKED, _FILE))
+        self.every_row.setVisible(self._can_send_by_row())
         if choice == _FILTER:
             self.filter_text.setText(FM.describe(self._aud_filter, self._attr_defs) or i18n.t("Everyone — add a condition to narrow it."))
             self.filter_edit_btn.setText(i18n.t("Choose who"))
@@ -873,7 +880,17 @@ class CampaignsPage(QWidget):
         dlg.tags_edit.setText(tag)
         if dlg.exec():
             self._aud_filter = {"field": "tags", "op": "has", "value": [tag]}
+            self._file_rows = dlg.file_rows()
+            self.every_row.setChecked(False)
             self._audience_changed()
+
+    def _can_send_by_row(self) -> bool:
+        """Only a file whose numbers repeat, and only once: a repeating campaign would resend the same rows."""
+        return (self.audience_combo.currentData() == _FILE and self.when_combo.currentData() != "repeat"
+                and len(self._file_rows) > people_in(self._file_rows))
+
+    def _by_row(self) -> bool:
+        return self.every_row.isChecked() and self._can_send_by_row()
 
     def use_audience(self, target: dict):
         """'Broadcast' on a selection in Contacts: this campaign goes to exactly those people."""
@@ -910,6 +927,8 @@ class CampaignsPage(QWidget):
             return {"filter": retarget_filter(cid, action, negate == "1", button), "segment_name": self.audience_combo.currentText()}
         if choice == _PICKED:
             return dict(self._picked, segment_name=self.audience_combo.currentText())
+        if self._by_row():
+            return {"rows": self._file_rows, "segment_name": self.audience_combo.currentText()}
         if choice in (_FILTER, _FILE):
             return {"filter": self._aud_filter or {"all": []}, "segment_name": self.audience_combo.currentText()}
         if choice == _TAGS:
@@ -930,6 +949,11 @@ class CampaignsPage(QWidget):
         return {"all": []}
 
     def _count(self):
+        if self._by_row():
+            self._count_token += 1                                        # an older count must not overwrite this
+            self._reach(i18n.t("{n} messages to {p} people. Numbers that are wrong or opted out are left out when you press Check.")
+                        .format(n=len(self._file_rows), p=people_in(self._file_rows)))
+            return
         flt = self._count_filter()
         if flt is None:
             self._reach(i18n.t("Type a tag to see how many people have it."))
@@ -981,6 +1005,9 @@ class CampaignsPage(QWidget):
     # ── when, and the whole form ─────────────────────────────────────────────
     def _when_changed(self, *_):
         mode = self.when_combo.currentData()
+        if self._file_rows:
+            self.every_row.setVisible(self._can_send_by_row())
+            self._count_timer.start()
         self.when_edit.setVisible(mode == "later")
         self.repeat_box.setVisible(mode == "repeat")
         self._freq_changed()
