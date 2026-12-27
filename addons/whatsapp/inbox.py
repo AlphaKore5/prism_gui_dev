@@ -279,6 +279,10 @@ class InboxPage(QWidget):
         self.template_btn = C.button(i18n.t("Send a template"), "secondary", small=True, on_click=lambda: self._send_template(self._contact_row()))
         self.template_btn.hide()
         self._head_flow.addWidget(self.template_btn)
+        self.call_btn = C.button(i18n.t("Call"), "secondary", icon_name="phone", small=True, on_click=self._call_customer)
+        self.call_btn.setToolTip(i18n.t("Ring this customer on WhatsApp. They have to have said yes first, and your browser carries the call."))
+        self.call_btn.hide()
+        self._head_flow.addWidget(self.call_btn)
         self.rail_btn = C.icon_button("user", i18n.t("Show or hide contact details"), on_click=self._toggle_rail)
         self._head_flow.addWidget(self.rail_btn)
         hr.addWidget(self._head_acts)
@@ -631,9 +635,17 @@ class InboxPage(QWidget):
         self._repaint_list()
         self._update_window(messages)
 
+    def _call_customer(self):
+        row = self._current or {}
+        if not row.get("id"):
+            return
+        from addons.whatsapp import calls_ui
+        calls_ui.ring_back(self, row["id"], row.get("contact_name") or row.get("contact_phone") or i18n.t("this customer"))
+
     def _channel_ui(self, row: dict):
         """Pictures, files and templates are WhatsApp-only: hide their buttons on an Instagram or Messenger chat."""
         social = row.get("channel") in ("instagram", "messenger")
+        self.call_btn.setVisible(not social and not row.get("opt_out") and not row.get("blocked"))        # a call is a WhatsApp call
         self.composer.attach_btn.setVisible(not social)
         self.quick.setVisible(True)
 
