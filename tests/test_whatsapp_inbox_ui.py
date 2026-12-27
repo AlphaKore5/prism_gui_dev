@@ -481,3 +481,16 @@ def test_one_line_in_the_message_bar_sits_in_the_middle_with_no_stray_scroll_bar
     c.show()
     assert c.height() == Composer.MIN_H
     assert not c.edit.verticalScrollBar().isVisible()
+
+
+def test_a_long_reply_keeps_room_for_its_last_line():
+    """27-Dec-2026: the app's stylesheet gave bubbles a wider font than they were measured with, so a reply wrapped one line more
+    than its bubble had room for, and the live inbox showed "...which city" with the rest gone."""
+    from addons.whatsapp.thread import MessageThread
+    view = MessageThread()
+    view.setStyleSheet("QLabel { font-size: 19px; }")               # stands in for the app's stylesheet
+    view.set_messages([{"direction": "out", "text": "Nice to meet you! Could you let me know which city you are based in? " * 2,
+                        "created_at": "2026-12-27T15:37:00Z", "sender": "ai", "status": "read"}])
+    body = view._bubbles[0].body
+    assert body.minimumHeight() >= body.heightForWidth(body.width()) > 0
+    view.deleteLater()

@@ -366,6 +366,7 @@ class Bubble(QFrame):
         """Shrink-wrap the text: the widest line that fits, capped."""
         max_text = max(120, max_bubble - 26)
         text = self.body.text()
+        self.body.ensurePolished()                  # the app's stylesheet decides the font: measure with that one
         fm = QFontMetrics(self.body.font())
         rect = fm.boundingRect(QRect(0, 0, max_text, 100000),
                                Qt.TextWordWrap | Qt.AlignLeft, text)
@@ -376,6 +377,8 @@ class Bubble(QFrame):
             self.media_block.fit_width(max_text)
             wide = max(wide, self.media_block.width())
         self.body.setFixedWidth(wide)
+        self.body.setMinimumHeight(0)               # an earlier, narrower width must not keep its height
+        self.body.setMinimumHeight(self.body.heightForWidth(wide))     # or the last line of a long message is cut off
 
 
 class _DayChip(QLabel):
