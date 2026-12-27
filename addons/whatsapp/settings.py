@@ -479,7 +479,7 @@ class TestSection(QWidget):
 
 def _sections() -> list:
     # (key, label) — literal i18n.t calls so the string extractor sees every name
-    return [("connection", i18n.t("Connection")), ("test", i18n.t("Test message")), ("team", i18n.t("Team and inbox")),
+    return [("connection", i18n.t("Connection")), ("channels", i18n.t("Instagram and Messenger")), ("test", i18n.t("Test message")), ("team", i18n.t("Team and inbox")),
             ("replies", i18n.t("Quick replies")), ("media", i18n.t("Media library")), ("tags", i18n.t("Tags and attributes")), ("compliance", i18n.t("Opt-in and opt-out")),
             ("notifications", i18n.t("Notifications")), ("profile", i18n.t("Business profile")), ("plan", i18n.t("Plan and usage")),
             ("acquire", i18n.t("Links and QR")), ("bluetick", i18n.t("Blue tick")),
@@ -577,6 +577,9 @@ class SettingsPage(QWidget):
         elif key == "plan":
             from addons.whatsapp.settings_plan import PlanSection
             w = PlanSection()
+        elif key == "channels":
+            from addons.whatsapp.settings_channels import ChannelsSection
+            w = ChannelsSection()
         elif key == "acquire":
             from addons.whatsapp.settings_acquire import AcquireSection
             w = AcquireSection()

@@ -31,6 +31,7 @@ from addons.whatsapp import notify, readstate, ui
 from addons.whatsapp.chat import CONVO_ROW_H, ConversationDelegate, avatar_colour, human_delta, window_left
 from addons.whatsapp.inbox_actions import ConversationBar, QuickReplyButton
 from addons.whatsapp.profile_panel import ProfilePanel
+from addons.whatsapp.inbox_assist import AssistButton, SummaryDialog
 from addons.whatsapp.thread import Banner, Composer, MessageThread
 from widgets import controls as C
 
@@ -88,6 +89,7 @@ class InboxPage(QWidget):
         self._inflight = 0                      # sends still travelling
         self._loading = False
         self._view = "live"                     # live | history
+        self._channel = ""                      # "" = every chat, or whatsapp | instagram | messenger (shown once Instagram or Messenger is connected)
         self._state = ""
         self._filter: dict = {}
         self._defs: dict = {}
@@ -172,6 +174,12 @@ class InboxPage(QWidget):
         self.view_chips.changed.connect(self._on_view)
         self.view_chips.setMinimumWidth(170)
         col.addWidget(self.view_chips)
+
+        self.channel_chips = C.FilterChips([("all", i18n.t("All")), ("whatsapp", i18n.t("WhatsApp")), ("instagram", i18n.t("Instagram")),
+                                            ("messenger", i18n.t("Messenger"))], current="all")
+        self.channel_chips.changed.connect(self._on_channel)
+        self.channel_chips.setVisible(False)                 # only once Instagram or Messenger is connected (Settings, Channels)
+        col.addWidget(self.channel_chips)
 
         row = QHBoxLayout()
         row.setSpacing(theme.SPACE_2)
@@ -300,6 +308,11 @@ class InboxPage(QWidget):
         self.quick = QuickReplyButton()
         self.quick.chosen.connect(self._insert_reply)
         self.composer.layout().insertWidget(0, self.quick)          # a saved reply, one click from the box
+        self.assist = AssistButton(lambda: (self._current or {}).get("id"), lambda: self.composer.edit.toPlainText())
+        self.assist.suggested.connect(self._use_suggestion)
+        self.assist.summarized.connect(self._show_summary)
+        self.assist.problem.connect(lambda m: self.banner.show_note(m, "err"))
+        self.composer.layout().insertWidget(1, self.assist)         # AI help: summary, suggested reply, rewrite, translate (a person reads it, then sends)
         fl.addWidget(self.composer)
         lc.addWidget(foot)
         self.thread_stack.addWidget(live)
@@ -313,6 +326,7 @@ class InboxPage(QWidget):
         """The tab came on screen: load now, then keep current: a live question to the service (an answer the moment a chat changes), and the
         quiet look-again every few seconds as a safety net."""
         self._active = True
+        self._load_channels()
         self.refresh(silent=not self._first_load)
         self._timer.start()
         if self._first_load:
@@ -401,6 +415,16 @@ class InboxPage(QWidget):
         if dlg.exec() and dlg.asset:
             self.composer.set_attachment(dlg.asset)
 
+    def _use_suggestion(self, text: str):
+        """AI help hands back words for the box. They replace what was typed; the person reads, edits and presses Send."""
+        self.banner.hide()
+        self.composer.edit.setPlainText(text)
+        self.composer.focus()
+
+    def _show_summary(self, text: str):
+        who = (self._current or {}).get("contact_name") or (self._current or {}).get("contact_phone") or i18n.t("this customer")
+        SummaryDialog(who, text, parent=self).exec()
+
     def _insert_reply(self, text: str, asset=None):
         if asset:                                   # a saved reply with a file: the file attaches, its words become the caption
             self.composer.set_attachment(asset)
@@ -410,6 +434,8 @@ class InboxPage(QWidget):
     # ── the list ─────────────────────────────────────────────────────────────
     def _params(self) -> dict:
         data = {"window": self._view, "limit": 100}
+        if self._channel:
+            data["channel"] = self._channel
         if self._state and self._state != "unread":
             data["state"] = self._state
         text = self.search.text().strip()
@@ -508,6 +534,19 @@ class InboxPage(QWidget):
                 self.list_empty.set_text(i18n.t("No conversations yet"), i18n.t("When someone messages your WhatsApp number, the chat appears here."))
             self.list_stack.setCurrentIndex(1)
 
+    def _on_channel(self, value: str):
+        self._channel = "" if value in ("", "all") else value
+        self.refresh()
+
+    def _load_channels(self):
+        """Show the channel chips only when Instagram or Messenger is connected. A server that does not have them leaves the Inbox as it was."""
+        def shown(reply: dict):
+            on = bool(reply.get("accounts"))
+            self.channel_chips.setVisible(on)
+            if not on and self._channel:
+                self._channel = ""
+        ui.call(self, "social/status", {}, done=shown, failed=lambda _m, _d: self.channel_chips.setVisible(False))
+
     def _on_view(self, value: str):
         self._view = value
         self._state = ""
@@ -545,8 +584,9 @@ class InboxPage(QWidget):
         if self._mode == "single":
             self._show_thread_only = True
             self._apply_mode()
-        who = row.get("contact_name") or row.get("contact_phone") or i18n.t("Unknown")
+        who = row.get("contact_name") or row.get("handle") or row.get("contact_phone") or i18n.t("Unknown")
         self._set_head(row, who)
+        self._channel_ui(row)
         self.banner.hide()
         self.composer.set_active(True, i18n.t("Type a message"))
         self.thread.show_note(i18n.t("Loading…"))
@@ -566,6 +606,10 @@ class InboxPage(QWidget):
         self.head_avatar_holder.addWidget(C.Avatar(who, 40, avatar_colour(who, bool(row.get("opt_out")))))
         self.head_name.setText(who)
         phone = row.get("contact_phone") or ""
+        chan = row.get("channel")
+        if chan in ("instagram", "messenger"):
+            self.head_sub.setText("%s%s" % (i18n.t("Instagram") if chan == "instagram" else i18n.t("Messenger"), ("  ·  @" + row["handle"]) if row.get("handle") else ""))
+            return
         self.head_sub.setText(phone if phone.startswith("*") else (("+" + phone.lstrip("+")) if phone else ""))
 
     def _load_thread(self, cid, silent: bool = False):
@@ -587,9 +631,16 @@ class InboxPage(QWidget):
         self._repaint_list()
         self._update_window(messages)
 
+    def _channel_ui(self, row: dict):
+        """Pictures, files and templates are WhatsApp-only: hide their buttons on an Instagram or Messenger chat."""
+        social = row.get("channel") in ("instagram", "messenger")
+        self.composer.attach_btn.setVisible(not social)
+        self.quick.setVisible(True)
+
     def _update_window(self, messages: list):
         left = window_left(messages)
         row = self._current or {}
+        social = row.get("channel") in ("instagram", "messenger")
         opted = bool(row.get("opt_out"))
         if left is None:
             self.head_window.setText(i18n.t("Template only"))
@@ -602,8 +653,13 @@ class InboxPage(QWidget):
             self.head_window.set_tone("warn")
         self.head_window.show()
         open_now = left is not None and left.total_seconds() > 0
-        self.template_btn.setVisible(not opted and not open_now)
-        if opted:
+        self.template_btn.setVisible(not opted and not open_now and not social)
+        if social and not open_now:
+            name = i18n.t("Instagram") if row.get("channel") == "instagram" else i18n.t("Messenger")
+            self.banner.show_note(i18n.t("It's been over 24 hours since they wrote, and {n} only lets you reply within 24 hours. "
+                                         "When they write again you can reply.").format(n=name), "warn")
+            self.composer.set_active(False, i18n.t("Window closed — you can reply when they write again"))
+        elif opted:
             self.banner.show_note(i18n.t("This contact opted out. Replies are turned off — you can change that in the contact details."), "err")
             self.composer.set_active(False, i18n.t("Opted out — messaging is turned off"))
         elif not open_now:

@@ -53,6 +53,10 @@ LIST_PARTS = "list.parts"
 # Offered by: email.  Wanted by: inquiry (quotes, chasers, PO confirmation).
 SEND_MAIL = "send.mail"
 
+# Put a piece of work on the sales pipeline and say where it stands: a chat on WhatsApp becomes a deal on the board in Leads & Outreach.
+# Offered by: leads.  Wanted by: whatsapp.
+TRACK_DEAL = "track.deal"
+
 # Every intent this build knows about. The contract test checks that each
 # one is offered by at most one add-on, and that nothing `wants` a name that
 # does not appear here -- a typo'd intent is otherwise indistinguishable
@@ -63,4 +67,5 @@ ALL = (
     MEASURE_MODEL,
     LIST_PARTS,
     SEND_MAIL,
+    TRACK_DEAL,
 )

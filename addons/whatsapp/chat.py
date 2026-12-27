@@ -147,6 +147,16 @@ def _plate(p: QPainter, option, rect: QRectF) -> None:
         p.drawRoundedRect(rect, theme.R_CONTROL, theme.R_CONTROL)
 
 
+def channel_tag(row: dict):
+    """(words, colour) for a chat that is not on WhatsApp ("Instagram", "Messenger"), else None."""
+    ch = row.get("channel")
+    if ch == "instagram":
+        return i18n.t("Instagram"), "#C13584"
+    if ch == "messenger":
+        return i18n.t("Messenger"), "#0A7CFF"
+    return None
+
+
 def state_tag(row: dict):
     """(words, colour) for a chat that is not just with the bot, else None. Literal i18n.t calls, for the string extractor."""
     status = row.get("status")
@@ -177,7 +187,7 @@ class ConversationDelegate(QStyledItemDelegate):
         r = QRectF(option.rect).adjusted(6, 2, -6, -2)
         _plate(p, option, r)
 
-        who = row.get("contact_name") or row.get("contact_phone") or i18n.t("Unknown")
+        who = row.get("contact_name") or row.get("handle") or row.get("contact_phone") or i18n.t("Unknown")
         cy = r.center().y()
         _draw_avatar(p, r.left() + 10 + 22, cy, 44, who,
                      avatar_colour(who, bool(row.get("opt_out"))))
@@ -213,6 +223,15 @@ class ConversationDelegate(QStyledItemDelegate):
         prev_w = right - left - reserve
         line2 = r.top() + 37
         tag = state_tag(row)                       # "Needs a person" / "With Bala" / "Resolved" leads the line
+        chan = channel_tag(row)                    # "Instagram" / "Messenger" for a chat that is not on WhatsApp, before anything else
+        left_chan = left
+        if chan:
+            cfont = _font(12, 700)
+            p.setFont(cfont)
+            p.setPen(QColor(chan[1]))
+            chan_w = int(QFontMetrics(cfont).horizontalAdvance(chan[0])) + 10
+            p.drawText(QRectF(left, line2, chan_w, 18), Qt.AlignLeft | Qt.AlignVCenter, chan[0])
+            left, prev_w = left + chan_w, prev_w - chan_w
         if tag:
             tfont2 = _font(12, 700)
             p.setFont(tfont2)
