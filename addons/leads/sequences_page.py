@@ -68,6 +68,7 @@ class _StepEditor(QFrame):
 class SequencesPage(QWidget):
     openRequested = Signal(object)         # the lead, from a person's row
     changed = Signal()                     # a sequence was added, saved or deleted
+    testRequested = Signal(object)         # the first touch as written (sequences.Step): send it to the owner
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -132,6 +133,10 @@ class SequencesPage(QWidget):
         row = QHBoxLayout()
         self.add_step_btn = C.button(i18n.t("Add a touch"), small=True, on_click=self.add_step)
         row.addWidget(self.add_step_btn)
+        # What the first touch will look like in an inbox, before anyone else sees it (21-Dec-2026, the team:
+        # every other tool has a test send).
+        self.test_btn = C.button(i18n.t("Send me a test"), small=True, on_click=self._ask_test)
+        row.addWidget(self.test_btn)
         row.addStretch(1)
         self.delete_btn = C.button(i18n.t("Delete sequence"), small=True, on_click=self.delete_sequence)
         row.addWidget(self.delete_btn)
@@ -190,6 +195,7 @@ class SequencesPage(QWidget):
     def _show(self, seq_id) -> None:
         seq = next((s for s in self._seqs if s.id == seq_id), None)
         self.empty.setVisible(seq is None)
+        self.new_btn.setVisible(seq is not None)     # the empty card has its own: one button, not two
         self.editor_card.setVisible(seq is not None)
         self.status.hide()
         for ed in self._editors:
@@ -272,6 +278,10 @@ class SequencesPage(QWidget):
         self.refresh(keep=seq.id)
         self.changed.emit()
         return seq
+
+    def _ask_test(self) -> None:
+        if self._editors:
+            self.testRequested.emit(self._editors[0].value())
 
     def save(self) -> bool:
         seq = self.current()

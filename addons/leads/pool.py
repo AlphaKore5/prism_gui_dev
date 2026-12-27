@@ -194,18 +194,48 @@ def _steering(params) -> dict:
     return out
 
 
+def _placed(lead):
+    """A free Apollo row searched for one place has no place of its own: for the filters it is where it was asked for
+    (apollo.ASKED_PLACE). A copy, so the saved row is not changed. A revealed row keeps its real location."""
+    extra = getattr(lead, "extra", None) or {}
+    asked = extra.get("asked_place")
+    if not asked or extra.get("location"):
+        return lead
+    import copy
+    placed = copy.copy(lead)
+    placed.extra = dict(extra, location=asked)
+    return placed
+
+
 def _places(facet) -> tuple:
     return (frozenset(_fold(v) for v in facet.include),
             frozenset(_fold(v) for v in facet.exclude))
 
 
 def _asked_of_apollo(person, name: str, facet) -> bool:
-    """A search that found them already kept to this place filter: it asked
-    for nothing outside the places now included, and left out every place now
-    excluded."""
+    """A free Apollo row names no place, so the places the search asked for are
+    all there is. The row stays while the filter still agrees with at least
+    one of them, and is never taken out by an exclusion it cannot be checked
+    against.
+
+    Removing "Surat" from a Vadodara + Surat search must not empty the page
+    (21-Dec-2026: 4 found, 0 shown): the row may well be a Vadodara one, so it
+    stays. It goes only when the filter no longer lists any place the search
+    asked for, or excludes every place it asked for."""
     include, exclude = _places(facet)
-    return any((not include or (inc and inc <= include)) and exclude <= exc
-               for inc, exc in person.steered.get(name, ()))
+    if include:
+        include = include - exclude
+        if not include:
+            return False        # every place it lists is also excluded
+    for inc, _exc in person.steered.get(name, ()):
+        if include and not (inc and inc & include):
+            continue            # the search never asked for any place still listed
+        if exclude and inc and inc <= exclude:
+            continue            # it asked for nowhere but places now excluded
+        return True
+    # A row with no search behind it that names nowhere: only an exclusion
+    # leaves it be (it cannot be shown to be in the excluded place).
+    return bool(exclude) and not include and not person.steered.get(name)
 
 
 def _add_steering(person, steer: dict) -> None:
@@ -498,7 +528,7 @@ class Matcher:
         return bool(person.steered.get(facet, frozenset()) & self.steer[facet])
 
     def test(self, person: Person) -> bool:
-        spec, lead = self.spec, person.lead
+        spec, lead = self.spec, _placed(person.lead)
         if self.contact_imports and not self.contact_imports.intersection(person.imports):
             return False
         if spec.qualified_only and not person.qualified:
