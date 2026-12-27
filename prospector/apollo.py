@@ -259,6 +259,28 @@ def _revenue_span(bands) -> tuple:
     return low, high
 
 
+# A search that asks for several places is sent one place at a time (21-Dec-2026, the team: "the filter and the
+# people disagree"). A free Apollo row names no place, so one combined query leaves every row's place unknown and
+# the page cannot tell a Vadodara person from a Surat one. Asked apart — free, each is its own page of results — every row
+# carries the place it was asked for (extra["asked_place"]) and the page filters on that exactly.
+MAX_SPLIT_PLACES = 8
+MAX_SPLIT_SEARCHES = 24
+
+
+def split_places(spec, industries: int = 1) -> list:
+    """The places to ask one at a time: the person-location includes when there are two or more, no exclusion
+    (which turns them into "everywhere else", a different list), few enough that the calls stay few. [] = ask as one."""
+    spec = _as_spec(spec)
+    if spec.locations.exclude:
+        return []
+    places = _clean(spec.locations.include)
+    if len(places) < 2 or len(places) > MAX_SPLIT_PLACES:
+        return []
+    if len(places) * max(1, industries) > MAX_SPLIT_SEARCHES:
+        return []
+    return places
+
+
 def params_for(spec, industry: str = "") -> dict:
     """The Apollo search body for this spec (one industry at a time, since
     Apollo has no industry facet and the word belongs in `q_keywords`). Pure —
@@ -398,7 +420,7 @@ def _where(person) -> str:
     return ", ".join(p for p in parts if p)
 
 
-def _lead_of(person, industry: str = "") -> Lead | None:
+def _lead_of(person, industry: str = "", place: str = "") -> Lead | None:
     """The Lead one revealed person makes, or None when the record names no one
     or no employer — a person with neither can be neither filtered nor mailed."""
     if not isinstance(person, dict):
@@ -412,6 +434,8 @@ def _lead_of(person, industry: str = "") -> Lead | None:
     lead = Lead(name=name, title=_text(person.get("title")), company=company, email=email,
                 industry=_text(org.get("industry")) or _text(industry))
     lead.extra["location"] = _where(person)
+    if place:
+        lead.extra[ASKED_PLACE] = place
     lead.extra["linkedin"] = _text(person.get("linkedin_url"))
     lead.extra["apollo_id"] = _text(person.get("id"))
     if email:
@@ -484,6 +508,7 @@ def _card(person, industry: str) -> dict:
             "has_phone": bool(person.get("has_direct_phone")) and person.get("has_direct_phone") != "No"}
 
 
+ASKED_PLACE = "asked_place"     # lead.extra: the one place this person's search asked for (a free row names none)
 PREVIEW = "apollo_preview"      # lead.extra flag: a free search card, not revealed (no full name, no e-mail)
 
 
@@ -501,6 +526,8 @@ def _preview_of(card: dict) -> Lead:
                 industry=card["industry"])
     lead.extra["apollo_id"] = card["id"]
     lead.extra["linkedin"] = card["linkedin"]
+    if card.get("place"):
+        lead.extra[ASKED_PLACE] = card["place"]
     if card["domain"]:
         lead.extra["company_domain"] = card["domain"]
     lead.extra["apollo_has_email"] = card["has_email"]
@@ -583,8 +610,14 @@ def search_people(spec, api_key, *, target=25, skip=None, stats=None, on_progres
     max_pages = max(1, int(max_pages or 1))
 
     industries = [i for i in spec.industries.include if _text(i)] or [""]
-    searches = [{"industry": ind, "body": params_for(spec, ind), "page": 0, "done": False}
-                for ind in industries]
+    places = split_places(spec, len(industries)) or [""]
+    searches = []
+    for ind in industries:
+        for place in places:
+            body = params_for(spec, ind)
+            if place:
+                body["person_locations"] = [place]       # this search is for this place alone
+            searches.append({"industry": ind, "place": place, "body": body, "page": 0, "done": False})
     seen = identity.SeenIndex()          # everyone taken or queued in THIS run
     leads: list = []
     queue: list = []
@@ -626,6 +659,7 @@ def search_people(spec, api_key, *, target=25, skip=None, stats=None, on_progres
         for row in rows:
             counts["searched"] += 1
             card = _card(row, search["industry"])
+            card["place"] = search["place"]
             stub = _stub(card)
             if skip is not None and stub in skip:
                 counts["skipped_seen"] += 1
@@ -652,7 +686,7 @@ def search_people(spec, api_key, *, target=25, skip=None, stats=None, on_progres
             if not isinstance(person, dict) or not person:
                 continue                        # nobody found — and no credit
             counts["revealed"] += 1             # a credit, spent
-            lead = _lead_of(person, card["industry"])
+            lead = _lead_of(person, card["industry"], card.get("place", ""))
             if lead is None:
                 continue
             reason = filters.match_person(spec, lead)

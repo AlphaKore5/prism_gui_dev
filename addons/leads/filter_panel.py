@@ -188,6 +188,10 @@ def _clean(text) -> str:
     return " ".join(str(text or "").split())[:_MAX_LEN].strip()
 
 
+_MEANS_NO_FILTER = frozenset({"any", "all", "anything", "everything", "any industry", "all industries",
+                              "any title", "all titles", "no filter", "none"})
+
+
 def static_suggest(facet: str, text: str) -> list:
     """The typeahead before the richer lookups are wired in: the starter lists
     in prospector.filters, prefix matches first, then anything that contains
@@ -1673,6 +1677,14 @@ class FilterPanel(QWidget):
         """(value, side) pairs onto one facet as ONE edit — "Global except
         india" is a single change, not two."""
         pairs = [(_clean(v), side) for v, side in pairs if _clean(v)]
+        if name not in CLOSED_FACETS and name not in RECORD_GROUPS:
+            # "any" is the absence of a filter, not an industry called "any" that matches nobody.
+            pairs = [(v, side) for v, side in pairs
+                     if not (side == "include" and v.casefold() in _MEANS_NO_FILTER)]
+            if not pairs:
+                self._clear_input(name)
+                self._refresh_rows(name)
+                return
         if not pairs:
             return
         self._clear_input(name)         # the redraw below refreshes the rows once
@@ -1795,6 +1807,9 @@ class FilterPanel(QWidget):
             editor = self._sections[name].editor
             if len(words) == 1 and not out and not include and editor.values:
                 self._add(name, editor.values[0], "include")
+            elif len(words) == 1 and not out and not include and len(words[0]) >= 3 \
+                    and not self._place_suggestions(typed):
+                self._add(name, words[0], "include")         # the owner's own area: kept as typed
             return
         if not include and not exclude:
             self._clear_input(name)
@@ -1997,6 +2012,19 @@ class FilterPanel(QWidget):
                 break
         return rows, ""
 
+    def _place_suggestions(self, typed: str) -> list:
+        """What makes a typo a typo, not a new place: the map's suggestions for the half-typed text, or
+        a known place it is one slip away from ("Indai" is India, "sama sawli" is nobody's misspelling)."""
+        try:
+            found = [_clean(v) for v in (self._suggest("locations", typed) or []) if isinstance(v, str) and _clean(v)]
+        except Exception:                                   # noqa: BLE001
+            found = []
+        if found:
+            return found
+        import difflib
+        from prospector import places
+        return difflib.get_close_matches(places._key(typed), list(places._INDEX), n=1, cutoff=0.8)
+
     def _place_rows(self, typed: str, offered: list, chosen: set):
         """(rows, hint) for a place facet. The typed text leads only when it IS
         a known place, in the gazetteer's spelling ("bombay" offers Mumbai);
@@ -2017,7 +2045,12 @@ class FilterPanel(QWidget):
                 break
         words, out = parse_location_text(typed)
         one_word = len(words) == 1 and not out and not include
-        if unknown and not (one_word and rows):
+        if unknown and one_word and not rows and len(words[0]) >= 3 and not self._place_suggestions(typed):
+            # Nothing close on the map (so not a typo of a known place): the owner's own area, estate or
+            # neighbourhood. Enter keeps it as typed, and it matches profiles that name it.
+            rows.insert(0, (words[0], i18n.t("Add \u201c{place}\u201d as your own place").format(place=words[0])))
+            hint = i18n.t("Not on Prism's map: it will match profiles that name it")
+        elif unknown and not (one_word and rows):
             hint = i18n.t("Not a place Prism knows") + ": " + (
                 typed if one_word else ", ".join(unknown))
         elif exclude or len(include) > 1:

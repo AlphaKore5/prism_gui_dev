@@ -416,7 +416,7 @@ def _is_bounce(err: str) -> bool:
 
 # ── sending — separate, gated, human-pressed ──────────────────────────────────
 
-def send(drafts: list[Draft], cfg: dict, on_progress=None, should_stop=None):
+def send(drafts: list[Draft], cfg: dict, on_progress=None, should_stop=None, followup: bool = False):
     """Send the prepared drafts through the owner's own account. Deliberately a
     SECOND call, never folded into drafting: this is the step that costs money
     and goodwill, so it must be pressed on purpose.
@@ -425,13 +425,17 @@ def send(drafts: list[Draft], cfg: dict, on_progress=None, should_stop=None):
     plain-text opt-out to every message, and records each sent OR hard-bounced
     address to suppression so a re-run never re-contacts them — the reputation
     guardrails a real sending domain needs. Refuses outright with no account
-    configured. Returns (sent, failed)."""
+    configured. Returns (sent, failed).
+
+    `followup=True` is a later touch of a sequence to someone this sender already wrote to (21-Dec-2026): the
+    "already contacted from this address" list would refuse every one of them, so a follow-up is checked against
+    the machine-wide list only -- opted out, hard-bounced -- which still stops it."""
     import core_bridge as CB
     if not CB.mailer.is_configured(cfg):
         raise RuntimeError("No sending account is set up yet "
                            "(Email → Set up the sending account).")
     sender = ((cfg.get("email") or {}).get("address") or "").strip().lower()
-    suppressed = load_suppression(sender)
+    suppressed = _read_list(_suppression_path()) if followup else load_suppression(sender)
     sent, failed = [], []
     total = len(drafts)
 
