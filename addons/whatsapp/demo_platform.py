@@ -81,7 +81,7 @@ def lint(d: dict) -> list:
     variables = re.findall(r"\{\{\s*(\d+)\s*\}\}", text)
     if variables and re.match(r"^\s*\{\{", text):
         issue("error", "variable_at_start", "The body cannot start with a variable.", "BODY")
-    if variables and re.search(r"\}\}\s*$", text):
+    if variables and re.search(r"\}\}[\s.!?,;:'\")\]]*$", text):    # "...{{3}}." too: Meta refused it live, 28-Nov-2026
         issue("error", "variable_at_end", "The body cannot end with a variable.", "BODY")
     samples = ((body or {}).get("example") or {}).get("body_text") or [[]]
     if variables and len(samples[0]) != len(variables):
