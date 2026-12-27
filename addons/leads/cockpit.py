@@ -1200,7 +1200,7 @@ class LeadsCockpit(QWidget):
         self._dnc_link.setStyleSheet(
             f"QPushButton#dncLink{{background:transparent;border:none;"
             f"color:{theme.NEUTRAL[600]};padding:0px 2px;font-size:12px;"
-            f"font-weight:600;text-align:right;}}"
+            f"font-weight:500;text-align:right;}}"
             f"QPushButton#dncLink:hover{{color:{theme.TEXT};text-decoration:underline;}}")
         self._dnc_link.clicked.connect(lambda _=False: self.dncRequested.emit())
         lay.addWidget(self._dnc_link, 0, Qt.AlignRight)

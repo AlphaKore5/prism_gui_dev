@@ -35,6 +35,8 @@ ROOT_FILES = {
     # mail sent from Prism's server: Inquiry (payment reminders) and Email Outreach both use it, and neither add-on
     # may import the other (CONTRIBUTING.md rule 2), so it sits at the root like email_config.py (30-Nov-2026)
     "hosted_mail.py",
+    # the do-not-contact list: Email Outreach and Leads both read it, and neither may import the other (rule 2)
+    "suppression.py",
     "i18n.py", "identity.py", "inquiry_config.py", "main_window.py",
     "output_folders.py", "plans.py", "pulse.py", "quality.py", "roles.py", "send_ledger.py",
     "support_kb.py", "theme.py", "uninstall.py", "viewer.py", "viewer_data.py",
