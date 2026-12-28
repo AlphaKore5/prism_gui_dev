@@ -79,9 +79,9 @@ def _worker(calls: list, fail: dict = None):
 
 
 def routes(calls: list) -> list:
-    """The routes called, in order. The per-template numbers (templates/stats) are a bonus call beside every load of the list, so they are
-    left out: these tests are about what the list, sync and delete do."""
-    return [r for r, _d in calls if r != "templates/stats"]
+    """The routes called, in order. The per-template numbers (templates/stats) and the ready-made pack's progress (templates/pack_status)
+    are bonus calls beside every load of the list, so they are left out: these tests are about what the list, sync and delete do."""
+    return [r for r, _d in calls if r not in ("templates/stats", "templates/pack_status")]
 
 
 def labels_of(widget) -> str:
