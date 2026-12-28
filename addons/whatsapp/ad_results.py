@@ -25,7 +25,8 @@ def money(amount) -> str:
 
 def result_words(kind: str) -> tuple:
     """(what a result is called in plural, singular, the key in the numbers)."""
-    return {"ctwa": (i18n.t("Chats started"), i18n.t("chat"), "conversations"), "leadform": (i18n.t("Leads"), i18n.t("lead"), "leads")}.get(kind, (i18n.t("Link clicks"), i18n.t("click"), "outbound_clicks"))
+    chats = (i18n.t("Chats started"), i18n.t("chat"), "conversations")
+    return {"ctwa": chats, "instagram_dm": chats, "messenger_dm": chats, "leadform": (i18n.t("Leads"), i18n.t("lead"), "leads")}.get(kind, (i18n.t("Link clicks"), i18n.t("click"), "outbound_clicks"))
 
 
 def range_dates(key: str, today=None) -> tuple:
@@ -163,7 +164,8 @@ class AdResultsDialog(PrismDialog):
             self.explain.setText(i18n.t("Meta has nothing to report for these days yet. An ad that has not run has no numbers."))
             return
         results = t.get(self.key, 0)
-        cost = {"ctwa": t.get("cost_per_conversation"), "leadform": t.get("cost_per_lead")}.get(self.ad.get("kind"), t.get("cpc"))
+        cost = {"ctwa": t.get("cost_per_conversation"), "instagram_dm": t.get("cost_per_conversation"), "messenger_dm": t.get("cost_per_conversation"),
+                "leadform": t.get("cost_per_lead")}.get(self.ad.get("kind"), t.get("cpc"))
         self.k_spend.set_value(money(t.get("spend")))
         self.k_results.set_value(count_text(results))
         self.k_cost.set_value(money(cost) if cost else "—")
