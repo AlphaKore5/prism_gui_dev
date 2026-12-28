@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QCompleter, QFrame, QHBoxLayout, QLineEdit, QScrol
 
 import i18n
 import theme
-from addons.whatsapp import ui
+from addons.whatsapp import pipeline_dialog, ui
 from addons.whatsapp.chat import avatar_colour, short_time
 from widgets import controls as C
 
@@ -243,11 +243,21 @@ class ProfilePanel(QFrame):
         head.addWidget(ui.centered_row(*pills))
         self.order_btn = C.button(i18n.t("New order"), "secondary", small=True, on_click=lambda: self.startOrder.emit(dict(self._c or {})))
         self.form_btn = C.button(i18n.t("Send a form…"), "secondary", small=True, on_click=lambda: self.sendForm.emit(dict(self._c or {})))
-        head.addWidget(ui.centered_row(
-            C.button(i18n.t("Edit"), "secondary", small=True, on_click=self._edit),
-            C.button(i18n.t("Send a template"), "secondary", small=True, on_click=lambda: self.sendTemplate.emit(dict(self._c or {}))),
-            self.order_btn, self.form_btn, h_space=theme.SPACE_2, v_space=theme.SPACE_2))
+        buttons = [C.button(i18n.t("Edit"), "secondary", small=True, on_click=self._edit),
+                   C.button(i18n.t("Send a template"), "secondary", small=True, on_click=lambda: self.sendTemplate.emit(dict(self._c or {}))),
+                   self.order_btn, self.form_btn]
+        self.pipeline_btn = None
+        if pipeline_dialog.available():                                     # only when this build has a pipeline to put the deal on (Leads & Outreach)
+            self.pipeline_btn = C.button(i18n.t("Add to pipeline"), "secondary", small=True, on_click=self._add_to_pipeline)
+            buttons.append(self.pipeline_btn)
+        head.addWidget(ui.centered_row(*buttons, h_space=theme.SPACE_2, v_space=theme.SPACE_2))
         return head
+
+    def _add_to_pipeline(self):
+        dlg = pipeline_dialog.PipelineDialog(getattr(self, "cfg", {}) or {}, dict(self._c or {}), self)
+        if dlg.exec() and dlg.saved:
+            C.show_toast(self, i18n.t("Added to the pipeline"), dlg.saved.get("title") or "")
+            self.changed.emit()
 
     def _facts(self, c: dict) -> QWidget:
         box, col = self._box(i18n.t("Details"))
@@ -255,6 +265,8 @@ class ProfilePanel(QFrame):
                 (i18n.t("First message"), c.get("first_msg_tag")),
                 (i18n.t("Last wrote"), short_time(c.get("last_seen") or "") if c.get("last_seen") else i18n.t("Never")),
                 (i18n.t("Added"), short_time(c.get("created_at") or ""))]
+        for deal in pipeline_dialog.deals_for(getattr(self, "cfg", {}) or {}, c):
+            rows.append((i18n.t("On the pipeline"), "%s · %s%s" % (deal.get("title"), deal.get("stage"), (" · ₹%s" % format(int(deal["value"]), ",")) if deal.get("value") else "")))
         for k, v in rows:
             if not v:
                 continue
