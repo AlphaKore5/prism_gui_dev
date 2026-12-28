@@ -17,8 +17,9 @@ from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFileDialog, QFormLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QLabel, QLineEdit,
     QMessageBox, QTableWidget, QTableWidgetItem,
 )
 
@@ -27,7 +28,9 @@ import email_config
 import i18n
 import inquiry_config
 from inquiry_config import TABS
+from addons.inquiry import po_scan
 from dialogs.base import PrismDialog
+from widgets import controls as C
 from workers import SendWorker
 
 
@@ -55,6 +58,15 @@ class _AmountDialog(PrismDialog):
 
     def amount(self) -> Decimal:
         return CB.get_register().money(self.value.text())
+
+
+def _when(text):
+    """A saved ISO time back to a datetime, or None."""
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(text)) if text else None
+    except ValueError:
+        return None
 
 
 class _AddInquiryDialog(PrismDialog):
@@ -93,6 +105,84 @@ class _AddInquiryDialog(PrismDialog):
 
     def values(self) -> dict:
         return {k: e.text().strip() for k, e in self.edits.items()}
+
+
+class _ChatPickerDialog(PrismDialog):
+    """Which WhatsApp conversations are enquiries (chat_intake.py): the owner ticks them; the ones already in the register cannot be ticked again."""
+
+    def __init__(self, chats: list, rows: list, parent=None):
+        super().__init__(i18n.t("Add from WhatsApp"),
+                         i18n.t("Tick the conversations that are enquiries. Each becomes an inquiry with its own number and folder, and what the customer wrote is kept with it. "
+                                "Nothing is sent to anyone."),
+                         icon="message", parent=parent, scrollable=False)
+        self.setWindowTitle(i18n.t("Add from WhatsApp"))
+        self.resize(640, 520)
+        from addons.inquiry import chat_intake
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+        self.listing = QListWidget()
+        self.listing.setAccessibleName(i18n.t("WhatsApp conversations"))
+        for chat in chats:
+            who = chat.get("name") or chat.get("phone") or i18n.t("WhatsApp customer")
+            text = " ".join(str(chat.get("last_text") or "").split())[:90]
+            mark = "→ " if chat.get("last_direction") == "out" else ""
+            item = QListWidgetItem(f"{who}  ·  {chat.get('phone', '')}\n{mark}{text}")
+            item.setData(Qt.UserRole, chat)
+            if chat_intake.is_added(str(chat.get("ref")), rows):
+                item.setText(item.text() + "\n" + i18n.t("(already in the register)"))
+                item.setFlags(item.flags() & ~Qt.ItemIsEnabled & ~Qt.ItemIsUserCheckable)
+            else:
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Unchecked)
+            self.listing.addItem(item)
+        self.body.addWidget(self.listing, 1)
+        if not chats:
+            self.body.addWidget(C.label(i18n.t("There are no WhatsApp conversations yet."), "meta", wrap=True))
+        self.footer.add_secondary(self.button(i18n.t("Cancel"), on_click=self.reject))
+        self.footer.set_primary(self.button(i18n.t("Add to the register"), "primary", on_click=self.accept))
+
+    def chosen(self) -> list:
+        out = []
+        for i in range(self.listing.count()):
+            item = self.listing.item(i)
+            if item.flags() & Qt.ItemIsUserCheckable and item.checkState() == Qt.Checked:
+                out.append(item.data(Qt.UserRole))
+        return out
+
+
+class _IndiaMartDialog(PrismDialog):
+    """The key for IndiaMART's Pull API (indiamart.py) and whether to pull by itself after each mail check."""
+
+    def __init__(self, saved: dict, parent=None):
+        super().__init__(i18n.t("IndiaMART leads"),
+                         i18n.t("Enquiries from IndiaMART land in the register by themselves, with their number, folder and the buyer's words."),
+                         icon="inbox", parent=parent)
+        self.setWindowTitle(i18n.t("IndiaMART leads"))
+        self.pull_now = False
+        form = QFormLayout()
+        self.key = QLineEdit(str(saved.get("key") or ""))
+        self.key.setEchoMode(QLineEdit.Password)
+        self.key.setAccessibleName(i18n.t("IndiaMART Pull API key"))
+        form.addRow(i18n.t("Pull API key"), self.key)
+        self.auto = QCheckBox(i18n.t("Pull new enquiries after every mail check"))
+        self.auto.setChecked(bool(saved.get("auto", True)))
+        form.addRow("", self.auto)
+        self.body.addLayout(form)
+        last = str(saved.get("last_pull") or "")
+        self.body.addWidget(C.label(
+            i18n.t("Make the key in your IndiaMART seller account: Lead Manager → Import/Export Leads → Pull API → Generate Key. It needs a paid "
+                   "account, and stops working if it is not used for 7 days. IndiaMART allows one pull every 5 minutes.")
+            + ("\n" + i18n.t("Last pulled: {when}").replace("{when}", last.replace("T", " ")[:16]) if last else ""),
+            "meta", wrap=True))
+        self.footer.add_secondary(self.button(i18n.t("Cancel"), on_click=self.reject))
+        self.footer.add_secondary(self.button(i18n.t("Save and pull now"), on_click=self._save_and_pull))
+        self.footer.set_primary(self.button(i18n.t("Save"), "primary", on_click=self.accept))
+
+    def _save_and_pull(self):
+        self.pull_now = True
+        self.accept()
+
+    def values(self) -> dict:
+        return {"key": self.key.text().strip(), "auto": self.auto.isChecked()}
 
 
 class _PricedOrderDialog(PrismDialog):
@@ -172,7 +262,241 @@ class PipelineActions:
             "open_po": self._open_inquiry_folder,
             "invoice": self._add_invoice_for_row,
             "reopen": self._reopen,
+            "assign": self._assign_row,
         }
+
+    # ── WhatsApp enquiries (chat_intake.py, through the intent names.CHAT_ENQUIRIES) ──
+    def _chat_handler(self):
+        from addons import names, registry
+        owner, handler = registry.offering(names.CHAT_ENQUIRIES)
+        return registry.resolve(handler) if owner is not None else None
+
+    def _open_chat_intake(self):
+        from addons.inquiry.workers import ChatWorker
+        handler = self._chat_handler()
+        if handler is None:
+            self._explain(i18n.t("WhatsApp is not part of this Prism."))
+            return
+        self.status.setText(i18n.t("Reading your WhatsApp conversations…"))
+        self._chat_worker = ChatWorker(handler, self.cfg, "list")
+        self._chat_worker.done.connect(self._chats_listed)
+        self._chat_worker.failed.connect(self._chat_failed)
+        self._chat_worker.start()
+
+    def _ask_chats(self, chats: list) -> list:
+        """The window that asks which conversations to add (a seam: tests answer it)."""
+        dlg = _ChatPickerDialog(chats, self._register_rows, self)
+        with self._timer_held():
+            return dlg.chosen() if dlg.exec() == QDialog.Accepted else []
+
+    def _chats_listed(self, chats):
+        from addons.inquiry.workers import ChatWorker
+        self.status.setText("")
+        picked = self._ask_chats(list(chats))
+        if not picked:
+            return
+        self.status.setText(i18n.t("Reading the conversations…"))
+        self._chat_worker = ChatWorker(self._chat_handler(), self.cfg, "import", picked)
+        self._chat_worker.done.connect(self._chats_read)
+        self._chat_worker.failed.connect(self._chat_failed)
+        self._chat_worker.start()
+
+    def _chats_read(self, chats):
+        from addons.inquiry import chat_intake
+        register = CB.get_register()
+        try:
+            taken = CB.get_mailflow().numbers_in_use(self._paths())
+        except Exception:                               # noqa: BLE001
+            taken = ()
+        added = chat_intake.add_to_register(list(chats), self._register_rows, register=register, taken=taken,
+                                            root_folder=self._paths().inquiries, history=CB.get_history())
+        if added:
+            try:
+                self._save_register()
+            except Exception as e:                      # noqa: BLE001
+                self._explain(str(e))
+                return
+            self._refresh_register()
+            self.status.setText(i18n.t("{n} WhatsApp enquiries added.").replace("{n}", str(len(added))))
+        else:
+            self.status.setText(i18n.t("Nothing new to add."))
+
+    def _chat_failed(self, message: str):
+        self.status.setText("")
+        self._explain(message)
+
+    # ── IndiaMART leads (indiamart.py) ───────────────────────────────────
+    def _indiamart_settings(self) -> dict:
+        saved = (self.cfg.get("inquiry") or {}).get("indiamart")
+        return dict(saved) if isinstance(saved, dict) else {}
+
+    def _save_indiamart(self, **changes):
+        settings = {**self._indiamart_settings(), **changes}
+        inquiry = dict(self.cfg.get("inquiry") or {})
+        inquiry["indiamart"] = settings
+        self.cfg = {**self.cfg, "inquiry": inquiry}
+        try:
+            CB.config.save(self.cfg)
+        except Exception as e:                          # noqa: BLE001
+            self._explain(str(e))
+
+    def _open_indiamart(self):
+        dlg = _IndiaMartDialog(self._indiamart_settings(), self)
+        with self._timer_held():
+            if dlg.exec() != QDialog.Accepted:
+                return
+        self._save_indiamart(**dlg.values())
+        if dlg.pull_now:
+            self._pull_indiamart(manual=True)
+
+    def _pull_indiamart_after_check(self):
+        """After a mail check: pull IndiaMART too, when a key is saved, the switch is on and the 5-minute rule allows it."""
+        settings = self._indiamart_settings()
+        if settings.get("key") and settings.get("auto", True):
+            self._pull_indiamart(manual=False)
+
+    def _pull_indiamart(self, manual: bool = False):
+        from datetime import datetime, timedelta
+        from addons.inquiry import indiamart
+        from addons.inquiry.workers import IndiaMartPullWorker
+        settings = self._indiamart_settings()
+        key = settings.get("key", "")
+        worker = getattr(self, "_im_worker", None)
+        if not key or (worker is not None and worker.isRunning()):
+            return
+        now = datetime.now().replace(microsecond=0)
+        last_call = _when(settings.get("last_call"))
+        if not indiamart.due(now, last_call):
+            if manual:
+                self.status.setText(i18n.t("IndiaMART allows one pull every 5 minutes — try again shortly."))
+            return
+        last_pull = _when(settings.get("last_pull"))
+        start, end = indiamart.window(now, (last_pull - timedelta(hours=1)) if last_pull else None)
+        self._save_indiamart(last_call=now.isoformat())
+        self.status.setText(i18n.t("Pulling IndiaMART enquiries…"))
+        self._im_worker = IndiaMartPullWorker(key, start, end)
+        self._im_worker.done.connect(lambda pull, end=end: self._indiamart_pulled(pull, end, manual))
+        self._im_worker.failed.connect(lambda message: self._indiamart_failed(message, manual))
+        self._im_worker.start()
+
+    def _indiamart_pulled(self, pull, end, manual: bool = False):
+        from addons.inquiry import indiamart
+        register = CB.get_register()
+        try:
+            taken = CB.get_mailflow().numbers_in_use(self._paths())
+        except Exception:                               # noqa: BLE001
+            taken = ()
+        added = indiamart.add_to_register(pull.leads, self._register_rows, register=register, taken=taken,
+                                          root_folder=self._paths().inquiries, history=CB.get_history())
+        self._save_indiamart(last_pull=end.isoformat())
+        if added:
+            try:
+                self._save_register()
+            except Exception as e:                      # noqa: BLE001
+                self._explain(str(e))
+                return
+            self._refresh_register()
+            self.status.setText(i18n.t("{n} new IndiaMART enquiries added.").replace("{n}", str(len(added))))
+        else:
+            self.status.setText(i18n.t("No new IndiaMART enquiries.") if manual else "")
+
+    def _indiamart_failed(self, message: str, manual: bool = False):
+        self.status.setText("")
+        if manual:
+            self._explain(message)
+        else:
+            self.status.setText(message)
+
+    def _open_customer_prices(self):
+        """The customer's own prices live in customer_prices.csv beside the register (customer_prices.py): make it with examples on first use, then open it."""
+        from addons.inquiry import customer_prices
+        from addons.inquiry import dialog as UI
+        root = self._root()
+        if not root:
+            self._explain(i18n.t("Choose the inquiry folder in Setup first."))
+            return
+        try:
+            path = customer_prices.ensure_template(root)
+        except OSError as e:
+            self._explain(str(e))
+            return
+        UI.open_in_file_manager(path)
+
+    def _open_availability(self):
+        """Stock and lead times live in availability.csv beside the register (availability.py): made with examples on first use, then opened."""
+        from addons.inquiry import availability
+        from addons.inquiry import dialog as UI
+        root = self._root()
+        if not root:
+            self._explain(i18n.t("Choose the inquiry folder in Setup first."))
+            return
+        try:
+            path = availability.ensure_template(root)
+        except OSError as e:
+            self._explain(str(e))
+            return
+        UI.open_in_file_manager(path)
+
+    def _open_product_terms(self):
+        """Payment, delivery, validity and terms for each product line live in product_terms.csv beside the register (product_terms.py)."""
+        from addons.inquiry import product_terms
+        from addons.inquiry import dialog as UI
+        root = self._root()
+        if not root:
+            self._explain(i18n.t("Choose the inquiry folder in Setup first."))
+            return
+        try:
+            path = product_terms.ensure_template(root)
+        except OSError as e:
+            self._explain(str(e))
+            return
+        UI.open_in_file_manager(path)
+
+    def _open_reports(self):
+        """The Reports window (reports.py): win rates, who is lost to, who waits, who pays late — read from the register and the invoices."""
+        from addons.inquiry.reports_dialog import ReportsDialog
+        dlg = ReportsDialog(list(self._register_rows), self.cfg, self._root(), self)
+        with self._timer_held():
+            dlg.exec()
+
+    def _assign_row(self):
+        """Give the inquiry to a person (team.py), or take it back with an empty name. Saved in the register's "Assigned to" column."""
+        from addons.inquiry import team
+        row = self._row_now()
+        if not row:
+            return
+        name = (getattr(self, "_act_kw", {}) or {}).get("name", "")
+        if name and name.lower() not in [m.lower() for m in team.members(self.cfg)]:
+            return                                  # a name that is not on the team is ignored, never invented
+        if team.of(row).lower() == (name or "").lower():
+            return
+        team.assign(row, name)
+        self._save_and_log(row, i18n.t("Given to {who}").replace("{who}", name) if name
+                           else i18n.t("Taken back (no one has it)"))
+
+    def _refresh_who(self):
+        """The board's "who" filter follows the team in Pipeline & wording: hidden for a one-person business."""
+        from addons.inquiry import team
+        combo = getattr(self, "board_who", None)
+        if combo is None:
+            return
+        keep = combo.currentData() if combo.count() else team.EVERYONE
+        rows = getattr(self, "_register_rows", []) or []
+        count = team.counts(rows, self.cfg)
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(i18n.t("Everyone's enquiries"), team.EVERYONE)
+        if team.me(self.cfg):
+            combo.addItem(i18n.t("My enquiries") + f" ({count.get(team.MINE, 0)})", team.MINE)
+        combo.addItem(i18n.t("Not given to anyone") + f" ({count.get(team.UNASSIGNED, 0)})", team.UNASSIGNED)
+        for name in team.members(self.cfg):
+            combo.addItem(f"{name} ({count.get(name, 0)})", name)
+        i = combo.findData(keep)
+        combo.setCurrentIndex(i if i >= 0 else 0)
+        combo.blockSignals(False)
+        combo.setVisible(team.on(self.cfg))
+        if getattr(self, "board", None) is not None:
+            self.board.who = combo.currentData() or ""
 
     def _add_invoice_for_row(self):
         """"Add the invoice" on a Won card: the Payments view, with the
@@ -620,7 +944,7 @@ class PipelineActions:
             path = self._po_file(item) if getattr(item, "files", None) is not None \
                 else ""
             if path:
-                body = CB.get_po().text_from(path) or body
+                body = po_scan.read(path)[0] or body
         except Exception:                               # noqa: BLE001
             pass
         return body or row.get("Product asked", "")
@@ -920,6 +1244,10 @@ class PipelineScreen:
                 self.board_range.addItem(i18n.t(label), key)
         self.board_range.setAccessibleName(i18n.t("Show"))
         row.addWidget(self.board_range)
+        self.board_who = QComboBox()
+        self.board_who.setAccessibleName(i18n.t("Whose enquiries"))
+        self.board_who.setVisible(False)
+        row.addWidget(self.board_who)
         self.board_search = C.SearchField(i18n.t("Search inquiries…"))
         self.board_search.setMinimumWidth(
             self.board_search.fontMetrics().averageCharWidth() * 18)
@@ -943,6 +1271,9 @@ class PipelineScreen:
         self.board_range.currentIndexChanged.connect(
             lambda _i: self.board.set_range(self.board_range.currentData()))
         self.board_search.changed.connect(self.board.set_query)
+        self.board_who.currentIndexChanged.connect(
+            lambda _i: self.board.set_who(self.board_who.currentData()))
+        self._refresh_who()
         self.select_btn.toggled.connect(self.board.set_select_mode)
         self.board.card_opened.connect(self._open_card)
         self.board.show_client_file.connect(lambda: self.show_view("client"))
@@ -963,6 +1294,14 @@ class PipelineScreen:
         menu.addAction(i18n.t("Open the folder"),
                        lambda: UI.open_in_file_manager(self._root()))
         menu.addAction(i18n.t("Open the register file"), self._open_register)
+        menu.addAction(i18n.t("Reports…"), self._open_reports)
+        from addons import names as _names, registry as _registry
+        if _registry.offering(_names.CHAT_ENQUIRIES)[0] is not None:
+            menu.addAction(i18n.t("Add from WhatsApp…"), self._open_chat_intake)
+        menu.addAction(i18n.t("IndiaMART leads…"), self._open_indiamart)
+        menu.addAction(i18n.t("Customer prices…"), self._open_customer_prices)
+        menu.addAction(i18n.t("Stock and lead times…"), self._open_availability)
+        menu.addAction(i18n.t("Terms by product line…"), self._open_product_terms)
         menu.addSeparator()
         menu.addAction(i18n.t("Pipeline & wording…"), self._open_pipeline_setup)
         menu.addAction(i18n.t("Setup"), self.open_setup)
@@ -1047,6 +1386,7 @@ class PipelineScreen:
         board = getattr(self, "board", None)
         if board is None:
             return
+        self._refresh_who()
         board.refresh()
         drawer = getattr(self, "drawer", None)
         if drawer is not None and drawer.isVisible():
@@ -1065,12 +1405,13 @@ class PipelineScreen:
         with self._timer_held():
             if dlg.exec() != QDialog.Accepted:
                 return
-        self.cfg = apply(self.cfg, dlg.pipeline())
+        self.cfg = apply(self.cfg, dlg.pipeline(), dlg.guardrails(), dlg.team(), dlg.extras())
         try:
             CB.config.save(self.cfg)
         except Exception as e:                          # noqa: BLE001
             self._explain(str(e))
             return
+        self._refresh_who()
         self._render_board()
         try:
             from widgets import controls as C

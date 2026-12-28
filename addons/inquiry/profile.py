@@ -29,6 +29,30 @@ FIELDS = ("address", "gstin", "state", "phone", "email", "pan", "logo", "number_
 _GSTIN = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
 
+# A starting point for the Terms & Conditions, to be edited: what most Indian suppliers print. Not legal advice; the owner keeps only what is true for them.
+STANDARD_TERMS = (
+    "Prices are valid for the period stated above. GST extra as applicable, shown above.",
+    "Prices are ex-works unless stated otherwise; freight and transit insurance extra.",
+    "Payment as per the terms stated above. Interest @ 18% p.a. on payments delayed beyond the agreed terms.",
+    "Delivery time counts from receipt of a confirmed purchase order and the advance, if any.",
+    "Warranty: 12 months from the date of supply against manufacturing defects.",
+    "Goods once dispatched against a confirmed purchase order will not be taken back.",
+    "Prices may be revised if the order is placed after the validity date.",
+)
+
+
+def add_standard_terms(current: str) -> str:
+    """`current` (the owner's terms text) with the standard lines they do not have yet added at the end. Never removes or rewrites what is there."""
+    have = {" ".join(t.lower().split()) for t in terms_list({"terms_text": current})}
+    lines = [x for x in (current or "").splitlines()]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    for term in STANDARD_TERMS:
+        if " ".join(term.lower().split()) not in have:
+            lines.append(term)
+    return "\n".join(lines)
+
+
 def of(settings: dict) -> dict:
     """The saved profile ({} when none)."""
     p = (settings or {}).get("profile")
@@ -69,7 +93,10 @@ def printed_number(number: str, fmt: str) -> str:
     if not fmt or not m:
         return number or ""
     fy, n, rev = m.groups()
-    out = fmt.replace("{fy}", fy).replace("{n}", n)
+    # {fy} 26-27 · {yy} 26 · {yyyy} 2026 · {n} the number. Any other {word} is dropped rather than printed with its braces (an owner typed "{yy}" once,
+    # which came out on a customer's quotation as "SGS/QTN/{yy}-0001").
+    out = (fmt.replace("{fy}", fy).replace("{yyyy}", "20" + fy[:2]).replace("{yy}", fy[:2]).replace("{n}", n))
+    out = re.sub(r"\{[^{}]*\}", "", out)
     return out + (" Rev. %s" % rev if rev else "")
 
 

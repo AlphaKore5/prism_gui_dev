@@ -221,3 +221,6 @@ opencv-python-headless>=4.5,<4.12
 # lazily where PyInstaller cannot see.
 pyobjc-framework-Vision; sys_platform == "darwin"
 pyobjc-framework-Quartz; sys_platform == "darwin"
+
+# QR for the UPI advance on the quotation PDF (addons/inquiry/documents.py). Pure Python, BSD; without it the quotation prints with no QR, never fails.
+segno

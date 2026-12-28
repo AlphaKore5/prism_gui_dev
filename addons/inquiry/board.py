@@ -30,6 +30,7 @@ import core_bridge as CB
 import i18n
 import theme
 import inquiry_config
+from addons.inquiry import team
 from widgets import controls as C
 
 # Stage -> REGISTER_TONES key (header tint, stripe, KPI tile).
@@ -707,6 +708,7 @@ class BoardView(QWidget):
         self.setObjectName("inquiryBoard")
         self.query = ""
         self.range_key = "all"
+        self.who = ""               # team.EVERYONE; see addons/inquiry/team.py
         self.select_mode = False
         self.picked: set[str] = set()
         self.groups_open: dict[str, bool] = {}
@@ -794,6 +796,8 @@ class BoardView(QWidget):
                     register.parse_date(row.get("Date received", "")),
                     self.range_key, today):
                 continue
+            if self.who and not team.matches(row, self.who, self.host.cfg):
+                continue
             if self.query and not UI._matches(
                     self.query, row.get("Inquiry no", ""), row.get("Customer", ""),
                     row.get("Email", ""), row.get("Product asked", ""),
@@ -830,6 +834,10 @@ class BoardView(QWidget):
     def set_range(self, key: str):
         self.range_key = key or "all"
         self.limits.clear()
+        self.refresh()
+
+    def set_who(self, key: str):
+        self.who = key or ""
         self.refresh()
 
     def set_select_mode(self, on: bool):
@@ -936,6 +944,8 @@ class BoardView(QWidget):
         if not col.room():
             return None
         no = self.key_of(row)
+        if team.on(self.host.cfg) and team.of(row):
+            kw["meta"] = list(kw.get("meta") or []) + ["👤 " + team.of(row)]
         card = BoardCard(row, picked=(no in self.picked) if self.select_mode
                          else None, current=(no == self.current_no), **kw)
         card.key = no

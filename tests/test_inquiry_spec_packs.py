@@ -130,7 +130,7 @@ class TheQuotationDocument(unittest.TestCase):
         page = documents.quotation_html(quote, settings)
         for words in ("GSTIN/UIN: 24ABCDE1234F1Z5", "SSP/QTN/", "CGST @ 9%", "SGST @ 9%", "Kind Attn", "Mr. Mehta",
                       "Prices ex-works.", "Tolerances as per IS 7906.", "SUBJECT TO VADODARA JURISDICTION", "ssp@bank",
-                      "Bank of Baroda", "Rupees"):
+                      "Bank of Baroda", "INR "):
             self.assertIn(words, page)
         self.assertNotIn("IGST", page)
         other, settings = _quote("Maharashtra")
@@ -142,12 +142,19 @@ class TheQuotationDocument(unittest.TestCase):
         lines = P.tax_lines(Decimal("100.01"), Decimal(18), "Gujarat", "Gujarat", q.rupees)
         self.assertEqual(sum(a for _l, _r, a in lines), q.rupees(Decimal("100.01") * Decimal("0.18")))
 
-    def test_without_details_the_plain_quotation_is_unchanged(self):
+    def test_without_details_it_is_still_the_full_layout_with_the_missing_parts_left_out(self):
+        """Changed 23-Dec-2026 (was "the plain quotation is unchanged"): the owner wants ONE format, the full Indian one, for every business. What is not
+        set is left out, never a blank, a placeholder, or a guess between CGST/SGST and IGST."""
         quote, settings = _quote("Gujarat")
         settings = {**settings, "profile": {}}
         page = documents.quotation_html(quote, settings)
         self.assertNotIn("GSTIN", page)
-        self.assertNotIn("Kind Attn", page)
+        for words in ("QUOTATION", "Quotation No.", "Description of Goods", "HSN/SAC", "Amount Chargeable (in words)", "Authorised Signatory"):
+            self.assertIn(words, page)
+        self.assertNotIn("Your GSTIN", page)
+        self.assertNotIn("CGST", page)
+        self.assertNotIn("IGST", page)
+        self.assertIn("GST @ 18%", page)
 
     def test_the_printed_number(self):
         self.assertEqual(P.printed_number("QTN/26-27/0147", "AEW/QTN/{fy}/{n}"), "AEW/QTN/26-27/0147")

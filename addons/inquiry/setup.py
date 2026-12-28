@@ -1052,6 +1052,10 @@ class InquirySetupDialog(PrismDialog):
         self.auto_minutes.setSpecialValueText(i18n.t("only when I ask"))
         self.auto_minutes.setValue(int(saved.get("auto_minutes", 0) or 0))
         chase_form.addRow(i18n.t("Check the inbox every:"), self.auto_minutes)
+        self.watch_box = QCheckBox(i18n.t("Also look for new mail every minute and check as soon as it arrives"))
+        self.watch_box.setChecked(bool(saved.get("watch", False)))
+        self.watch_box.setToolTip(i18n.t("Asks each mailbox one small question a minute (is there new mail?). It never opens, reads or marks any mail."))
+        chase_form.addRow("", self.watch_box)
         layout.addWidget(chase)
 
         auto_note = C.label(i18n.t(
@@ -1311,6 +1315,7 @@ class InquirySetupDialog(PrismDialog):
             "followup_days": self.followup_days.value(),
             "max_reminders": self.max_reminders.value(),
             "auto_minutes": self.auto_minutes.value(),
+            "watch": self.watch_box.isChecked(),
             "auto_followup": self.auto_followup.isChecked(),
             "local_only": self.local_only.isChecked(),
             "knowledge": {"own_domains": self._lines(self.own),

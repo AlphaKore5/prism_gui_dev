@@ -15,13 +15,14 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSpinBox,
+    QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QSpinBox,
     QVBoxLayout, QWidget,
 )
 
 import i18n
 import inquiry_config
 import theme
+from addons.inquiry import guardrail, quote_blocks, team
 from dialogs.base import PrismDialog
 from widgets import controls as C
 
@@ -153,6 +154,77 @@ class PipelineSetupDialog(PrismDialog):
         money.addWidget(self.money, 1, 2)
         self.body.addLayout(money)
 
+        # Price checks (guardrail.py): asked before a quotation goes out, never a block.
+        self.body.addWidget(self._heading(i18n.t("Price checks")))
+        rules = guardrail.of(cfg)
+        checks = QGridLayout()
+        checks.addWidget(QLabel(i18n.t("Ask me when a rate is typed this far below the rate list (%)")), 0, 0)
+        checks.addWidget(QLabel(i18n.t("Ask me when a quotation total is above (₹)")), 0, 1)
+        self.max_discount = QSpinBox()
+        self.max_discount.setRange(0, guardrail.DISCOUNT_MAX)
+        self.max_discount.setSpecialValueText(i18n.t("Off"))
+        self.max_discount.setValue(rules["max_discount_percent"])
+        self.max_discount.setAccessibleName(i18n.t("Largest discount before Prism asks"))
+        self.approve_above = QSpinBox()
+        self.approve_above.setRange(0, 2_000_000_000)
+        self.approve_above.setSingleStep(10_000)
+        self.approve_above.setSpecialValueText(i18n.t("Off"))
+        self.approve_above.setValue(rules["approve_above"])
+        self.approve_above.setAccessibleName(i18n.t("Quotation total above which Prism asks"))
+        checks.addWidget(self.max_discount, 1, 0)
+        checks.addWidget(self.approve_above, 1, 1)
+        checks.setColumnStretch(0, 1)
+        checks.setColumnStretch(1, 1)
+        self.body.addLayout(checks)
+        self.body.addWidget(C.label(i18n.t(
+            "Prism never changes a price. It asks before sending, and a quotation over the total limit is not sent "
+            "automatically by code."), "meta", wrap=True))
+
+        # What the quotation carries besides its lines (quote_blocks.py).
+        self.body.addWidget(self._heading(i18n.t("On the quotation")))
+        extras = quote_blocks.of(cfg)
+        self.breaks_box = QCheckBox(i18n.t("Show quantity price breaks from the rate list"))
+        self.breaks_box.setChecked(extras["price_breaks"])
+        self.body.addWidget(self.breaks_box)
+        fx = QHBoxLayout()
+        fx.addWidget(QLabel(i18n.t("Also show the total in")))
+        self.fx_code = QComboBox()
+        self.fx_code.addItem(i18n.t("Rupees only"), "")
+        for code in quote_blocks.CURRENCIES:
+            self.fx_code.addItem(code, code)
+        self.fx_code.setCurrentIndex(max(0, self.fx_code.findData(extras["currency"])))
+        self.fx_code.setAccessibleName(i18n.t("Foreign currency to show beside the total"))
+        fx.addWidget(self.fx_code)
+        fx.addWidget(QLabel(i18n.t("at ₹")))
+        self.fx_rate = QDoubleSpinBox()
+        self.fx_rate.setRange(0, 100000)
+        self.fx_rate.setDecimals(2)
+        self.fx_rate.setValue(float(extras["rate"]))
+        self.fx_rate.setAccessibleName(i18n.t("Rupees per unit of that currency"))
+        fx.addWidget(self.fx_rate)
+        fx.addWidget(QLabel(i18n.t("each")))
+        fx.addStretch(1)
+        self.body.addLayout(fx)
+        self.body.addWidget(C.label(i18n.t("The rate is the one you type, never looked up. GST and the quotation's own totals stay in rupees."),
+                                    "meta", wrap=True))
+
+        # Your team (team.py): who an enquiry can be given to, and who "I" am on this computer.
+        self.body.addWidget(self._heading(i18n.t("Your team")))
+        saved_team = team.settings_of(cfg)
+        self.team_box = QPlainTextEdit("\n".join(saved_team["members"]))
+        self.team_box.setPlaceholderText(i18n.t("One name per line. Leave empty if you work alone."))
+        self.team_box.setAccessibleName(i18n.t("Names of the people who handle enquiries"))
+        self.team_box.setFixedHeight(fm.height() * 4 + 16)
+        self.body.addWidget(self.team_box)
+        me_row = QHBoxLayout()
+        me_row.addWidget(QLabel(i18n.t("On this computer I am")))
+        self.me_box = QComboBox()
+        self.me_box.setAccessibleName(i18n.t("Who you are on this computer"))
+        self._fill_me(saved_team["me"])
+        me_row.addWidget(self.me_box, 1)
+        self.body.addLayout(me_row)
+        self.team_box.textChanged.connect(lambda: self._fill_me(self.me_box.currentData() or ""))
+
         self.footer.add_secondary(self.button(i18n.t("Cancel"),
                                               on_click=self.reject))
         self.footer.set_primary(self.button(i18n.t("Save"), "primary",
@@ -184,6 +256,32 @@ class PipelineSetupDialog(PrismDialog):
             return data
         return _stored(text, default)
 
+    def extras(self) -> dict:
+        """What to save at cfg["inquiry"]["extras"]."""
+        code = self.fx_code.currentData() or ""
+        return {"price_breaks": self.breaks_box.isChecked(), "currency": code, "rate": self.fx_rate.value() if code else 0}
+
+    def _fill_me(self, keep: str):
+        names = team.clean_names(self.team_box.toPlainText())
+        self.me_box.blockSignals(True)
+        self.me_box.clear()
+        self.me_box.addItem(i18n.t("Nobody in particular"), "")
+        for name in names:
+            self.me_box.addItem(name, name)
+        i = self.me_box.findData(keep) if keep else 0
+        self.me_box.setCurrentIndex(max(0, i))
+        self.me_box.blockSignals(False)
+
+    def team(self) -> dict:
+        """What to save at cfg["inquiry"]["team"]."""
+        names = team.clean_names(self.team_box.toPlainText())
+        me = self.me_box.currentData() or ""
+        return {"members": names, "me": me if me in names else ""}
+
+    def guardrails(self) -> dict:
+        """What to save at cfg["inquiry"]["guardrails"]."""
+        return {"max_discount_percent": self.max_discount.value(), "approve_above": self.approve_above.value()}
+
     def pipeline(self) -> dict:
         """What to save at cfg["inquiry"]["pipeline"]."""
         d = inquiry_config.PIPELINE_DEFAULTS
@@ -202,11 +300,17 @@ class PipelineSetupDialog(PrismDialog):
         }
 
 
-def apply(cfg: dict, pipeline: dict) -> dict:
-    """cfg with the pipeline settings stored — a fresh inquiry dict, the
+def apply(cfg: dict, pipeline: dict, guardrails: dict | None = None, team: dict | None = None, extras: dict | None = None) -> dict:
+    """cfg with the pipeline settings (and, when given, the price checks) stored — a fresh inquiry dict, the
     rest of cfg untouched."""
     out = dict(cfg)
     inquiry = dict(out.get("inquiry") or {})
     inquiry["pipeline"] = pipeline
+    if guardrails is not None:
+        inquiry["guardrails"] = guardrails
+    if team is not None:
+        inquiry["team"] = team
+    if extras is not None:
+        inquiry["extras"] = extras
     out["inquiry"] = inquiry
     return out

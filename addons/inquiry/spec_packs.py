@@ -155,6 +155,53 @@ def read_specs(text: str, pack: Pack = SPRINGS) -> dict:
     return out
 
 
+_SEGMENT_START = re.compile(r"^\s*(?:\(?\d{1,2}[.)\]]\s|(?:spring|item|sr\.?|no\.?)\s*#?\d+\b|[-•*]\s)", re.I)
+SIZE_KEYS = ("wire", "od", "id", "free_length", "total_coils", "active_coils")
+
+
+def _segments(text: str) -> list:
+    """The enquiry cut into one piece per item: a blank line, a numbered line ("1.", "2)", "Spring 3"), or a bullet starts a new piece."""
+    pieces, current = [], []
+    for line in (text or "").splitlines():
+        if not line.strip():
+            if current:
+                pieces.append("\n".join(current))
+                current = []
+            continue
+        if _SEGMENT_START.match(line) and current:
+            pieces.append("\n".join(current))
+            current = []
+        current.append(line)
+    if current:
+        pieces.append("\n".join(current))
+    return pieces
+
+
+def read_many(text: str, pack: Pack = SPRINGS) -> list:
+    """One readings dict per spring when an enquiry describes several (Springs3d and Setell read a list; competitor gap G11, docs/INQUIRY_COMPETITOR_GAP.md).
+
+    A piece counts as a spring when it states at least two sizes (wire, OD, ID, free length, coils). What the enquiry says once for all ("all in SS 304,
+    ground ends") is shared with every piece that did not say it itself. Fewer than two such pieces: [the old whole-enquiry reading], so a single spring
+    behaves exactly as before. The same spring read twice counts once. Never guesses a size: a size one piece lacks stays empty for the owner."""
+    whole = read_specs(text, pack)
+    found, seen = [], set()
+    for piece in _segments(text):
+        got = read_specs(piece, pack)
+        if sum(1 for k in SIZE_KEYS if k in got) >= 2:
+            # The same spring read twice (the mail is quoted in the register's notes and in the history) is one spring.
+            key = tuple(sorted((k, str(v.value)) for k, v in got.items() if k in SIZE_KEYS or k == "quantity"))
+            if key not in seen:
+                seen.add(key)
+                found.append(got)
+    if len(found) < 2:
+        return [whole]
+    for got in found:
+        for f in pack.fields:
+            if f.kind == "choice" and f.key not in got and f.key in whole:
+                got[f.key] = whole[f.key]
+    return found
+
+
 # ── geometry ─────────────────────────────────────────────────────────────────
 
 def material_named(name: str, materials: Optional[list] = None) -> Optional[Material]:
@@ -215,6 +262,40 @@ def spring_figures(values: dict, materials: Optional[list] = None) -> SpringFigu
     out.weight_kg = (volume_m3 * material.density).quantize(Decimal("0.00001"))
     if active and active > 0 and out.mean > 0:
         out.rate_n_per_mm = (material.shear_modulus * wire ** 4 / (8 * out.mean ** 3 * active)).quantize(Decimal("0.01"))
+    return out
+
+
+def feasibility(values: dict, materials: Optional[list] = None) -> list:
+    """What does not add up in a compression spring's sizes (Springs3d checks the same: competitor gap G14, docs/INQUIRY_COMPETITOR_GAP.md). Plain sentences, in
+    the order a spring maker would check them, for the owner to read before quoting. WARN, NEVER BLOCK: the owner may know better; nothing here changes a size or a price.
+
+      · OD, ID and wire disagree (OD − ID should be 2 × wire);
+      · the wire is so thick the spring has no hole (ID would be zero or less);
+      · spring index D/d (mean diameter over wire) outside 4–12: below 4 is hard to coil, above 12 tangles and buckles;
+      · solid height (total coils × wire) not below the free length: the spring could not move.
+    """
+    v = {k: _dec(values.get(k)) for k in ("wire", "od", "id", "free_length", "total_coils")}
+    fig = spring_figures(values, materials)
+    wire, od, inner = fig.wire, fig.od, fig.id
+    out = []
+    if v["wire"] is not None and v["od"] is not None and v["id"] is not None:
+        if abs((v["od"] - v["id"]) - 2 * v["wire"]) > Decimal("0.05"):
+            out.append("OD %s, ID %s and wire %s do not agree: OD − ID should be 2 × wire (%s)." % (
+                _fmt(v["od"]), _fmt(v["id"]), _fmt(v["wire"]), _fmt(2 * v["wire"])))
+    if wire is not None and od is not None and od <= 2 * wire:
+        out.append("The wire (%s mm) is as thick as half the OD (%s mm): there is no hole through the spring." % (_fmt(wire), _fmt(od)))
+        return out
+    if fig.mean is not None and wire:
+        index = fig.mean / wire
+        if index < 4:
+            out.append("Spring index %s (mean diameter ÷ wire) is below 4: very hard to coil without cracking." % _fmt(index.quantize(Decimal("0.1"))))
+        elif index > 12:
+            out.append("Spring index %s (mean diameter ÷ wire) is above 12: thin for its size, it will tangle and buckle." % _fmt(index.quantize(Decimal("0.1"))))
+    if wire is not None and fig.total_coils is not None and v["free_length"] is not None:
+        solid = fig.total_coils * wire
+        if solid >= v["free_length"]:
+            out.append("Solid height %s mm (%s coils × %s mm) is not below the free length %s mm: this spring could not move." % (
+                _fmt(solid), _fmt(fig.total_coils), _fmt(wire), _fmt(v["free_length"])))
     return out
 
 

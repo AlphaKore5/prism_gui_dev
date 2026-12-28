@@ -101,3 +101,66 @@ class PaymentSyncWorker(_Worker):
             self.failed.emit(str(e), e.reason)
         except Exception as e:                           # noqa: BLE001
             self.failed.emit(str(e), "error")
+
+
+class IndiaMartPullWorker(_Worker):
+    """One call to IndiaMART's Pull API (indiamart.py), off the GUI thread: the answer can take half a minute on a slow line."""
+
+    done = Signal(object)          # indiamart.Pull
+    failed = Signal(str)
+
+    def __init__(self, key: str, start, end):
+        super().__init__()
+        self.key, self.start_at, self.end_at = key, start, end
+
+    def run(self):
+        from addons.inquiry import indiamart
+        try:
+            self.done.emit(indiamart.fetch(self.key, self.start_at, self.end_at))
+        except indiamart.IndiaMartError as e:
+            self.failed.emit(str(e))
+        except Exception as e:                           # noqa: BLE001
+            self.failed.emit(str(e))
+
+
+class MailWatchWorker(_Worker):
+    """One round of the new-mail watch (mail_watch.py) off the GUI thread: a login to each mailbox can take twenty seconds on a slow server."""
+
+    done = Signal(list)            # addresses with new mail since the last round
+
+    def __init__(self, watch, accounts: list, now: float):
+        super().__init__()
+        self.watch, self.accounts, self.now = watch, list(accounts), now
+
+    def run(self):
+        try:
+            self.done.emit(self.watch.poll(self.accounts, self.now))
+        except Exception:                                # noqa: BLE001 — a watch that fails is just a quiet minute
+            self.done.emit([])
+
+
+class ChatWorker(_Worker):
+    """Ask the add-on that offers names.CHAT_ENQUIRIES for something (chat_intake.py), off the GUI thread: it reads WhatsApp through the licence server.
+
+    `handler` is the already-resolved callable. action "list" → conversations; action "import" → for each ref, its messages (a chat_intake.Chat each)."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, handler, cfg: dict, action: str = "list", chats: list | None = None):
+        super().__init__()
+        self.handler, self.cfg, self.action, self.chats = handler, cfg, action, list(chats or [])
+
+    def run(self):
+        from addons.inquiry import chat_intake
+        try:
+            if self.action == "import":
+                out = []
+                for chat in self.chats:
+                    messages = self.handler(self.cfg, "thread", ref=chat["ref"])
+                    out.append(chat_intake.Chat(chat["ref"], chat.get("name", ""), chat.get("phone", ""), list(messages or [])))
+                self.done.emit(out)
+            else:
+                self.done.emit(list(self.handler(self.cfg, "list") or []))
+        except Exception as e:                           # noqa: BLE001
+            self.failed.emit(str(e) or type(e).__name__)
