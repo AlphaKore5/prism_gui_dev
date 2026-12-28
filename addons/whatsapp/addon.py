@@ -14,6 +14,7 @@ STDLIB ONLY, like the rest of the manifest layer.
 """
 from __future__ import annotations
 
+from addons import names
 from addons.manifest import HOME, OK, RAIL, Addon
 
 MANIFEST = Addon(
@@ -37,4 +38,6 @@ MANIFEST = Addon(
     dialog="addons.whatsapp.dialog:WhatsAppDialog",
     kind="whatsapp",
     run_prefixes=("WhatsApp — ", "/whatsapp "),
+    # "Add to pipeline" in a chat's profile: it asks whoever keeps the sales pipeline (Leads & Outreach), by intent, so WhatsApp has no pipeline of its own.
+    wants=(names.TRACK_DEAL, names.ADD_LEADS),
 )

@@ -86,6 +86,12 @@ def day_label(dt: datetime) -> str:
     return "%s, %d %s" % (dt.strftime("%a"), dt.day, dt.strftime("%b %Y" if gap > 300 else "%b"))
 
 
+def human_agent_left(messages: list) -> timedelta | None:
+    """How long a PERSON may still reply on Instagram or Messenger: 7 days from the customer's last message (Meta's Human Agent tag). None if they never wrote."""
+    standard = window_left(messages)
+    return None if standard is None else standard + timedelta(days=6)
+
+
 def window_left(messages: list) -> timedelta | None:
     """How long WhatsApp will still let a plain reply through.
 
@@ -108,6 +114,8 @@ def human_delta(delta: timedelta) -> str:
     secs = max(0, int(delta.total_seconds()))
     hours, rem = divmod(secs, 3600)
     minutes = rem // 60
+    if hours >= 24:                                       # a person's 7 days on Instagram and Messenger: "6d 23h", not "167h"
+        return "%dd %dh" % divmod(hours, 24)
     if hours:
         return "%dh %dm" % (hours, minutes)
     return "%dm" % max(1, minutes)
@@ -147,6 +155,16 @@ def _plate(p: QPainter, option, rect: QRectF) -> None:
         p.drawRoundedRect(rect, theme.R_CONTROL, theme.R_CONTROL)
 
 
+def channel_tag(row: dict):
+    """(words, colour) for a chat that is not on WhatsApp ("Instagram", "Messenger"), else None."""
+    ch = row.get("channel")
+    if ch == "instagram":
+        return i18n.t("Instagram"), "#C13584"
+    if ch == "messenger":
+        return i18n.t("Messenger"), "#0A7CFF"
+    return None
+
+
 def state_tag(row: dict):
     """(words, colour) for a chat that is not just with the bot, else None. Literal i18n.t calls, for the string extractor."""
     status = row.get("status")
@@ -177,7 +195,7 @@ class ConversationDelegate(QStyledItemDelegate):
         r = QRectF(option.rect).adjusted(6, 2, -6, -2)
         _plate(p, option, r)
 
-        who = row.get("contact_name") or row.get("contact_phone") or i18n.t("Unknown")
+        who = row.get("contact_name") or row.get("handle") or row.get("contact_phone") or i18n.t("Unknown")
         cy = r.center().y()
         _draw_avatar(p, r.left() + 10 + 22, cy, 44, who,
                      avatar_colour(who, bool(row.get("opt_out"))))
@@ -213,6 +231,15 @@ class ConversationDelegate(QStyledItemDelegate):
         prev_w = right - left - reserve
         line2 = r.top() + 37
         tag = state_tag(row)                       # "Needs a person" / "With Bala" / "Resolved" leads the line
+        chan = channel_tag(row)                    # "Instagram" / "Messenger" for a chat that is not on WhatsApp, before anything else
+        left_chan = left
+        if chan:
+            cfont = _font(12, 700)
+            p.setFont(cfont)
+            p.setPen(QColor(chan[1]))
+            chan_w = int(QFontMetrics(cfont).horizontalAdvance(chan[0])) + 10
+            p.drawText(QRectF(left, line2, chan_w, 18), Qt.AlignLeft | Qt.AlignVCenter, chan[0])
+            left, prev_w = left + chan_w, prev_w - chan_w
         if tag:
             tfont2 = _font(12, 700)
             p.setFont(tfont2)
