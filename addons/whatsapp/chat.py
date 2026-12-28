@@ -114,6 +114,8 @@ def human_delta(delta: timedelta) -> str:
     secs = max(0, int(delta.total_seconds()))
     hours, rem = divmod(secs, 3600)
     minutes = rem // 60
+    if hours >= 24:                                       # a person's 7 days on Instagram and Messenger: "6d 23h", not "167h"
+        return "%dd %dh" % divmod(hours, 24)
     if hours:
         return "%dh %dm" % (hours, minutes)
     return "%dm" % max(1, minutes)

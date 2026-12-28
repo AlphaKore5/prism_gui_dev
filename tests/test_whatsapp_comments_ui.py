@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import core_bridge  # noqa: F401,E402
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
@@ -141,3 +142,13 @@ def test_the_settings_page_lists_the_new_section(served):
     assert "Comment to DM" in [b.text() for b in page._buttons.values()]
     page.show_section("comments")
     assert "comments" in page._sections
+
+
+def test_the_rule_form_never_scrolls_sideways(served):
+    _connect()
+    dlg = _dialog()
+    dlg.show()
+    bar = dlg.scroll.horizontalScrollBar()
+    bar.setValue(50)
+    assert bar.value() == 0 and dlg.scroll.horizontalScrollBarPolicy() == Qt.ScrollBarAlwaysOff
+    assert dlg.scroll.widget().minimumSizeHint().width() <= dlg.scroll.viewport().width() + 2

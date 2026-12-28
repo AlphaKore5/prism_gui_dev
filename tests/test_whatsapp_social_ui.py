@@ -266,3 +266,14 @@ def test_the_demo_has_a_three_day_old_chat_a_person_can_still_answer(inbox):
     row = _open(page, "Jiya Parekh")
     assert row["channel"] == "instagram" and page.composer.edit.isEnabled() and "A person can reply" in page.head_window.text()
     page.deactivate()
+
+
+def test_a_fresh_social_chat_shows_the_whole_7_days_in_the_header_and_explains_the_24_hours(inbox):
+    _connect()
+    page = inbox()
+    _open(page, "Dhruv Vyas")
+    assert "Reply window" in page.head_window.text() and ("6d" in page.head_window.text())
+    assert "Automatic replies stop in" in page.head_window.toolTip()
+    _open(page, "Asha Patel")                                                  # WhatsApp: 24 hours, nothing more
+    assert "d " not in page.head_window.text() and page.head_window.toolTip() == ""
+    page.deactivate()

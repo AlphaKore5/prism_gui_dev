@@ -87,16 +87,15 @@ class RuleDialog(PrismDialog):
         self.public.setPlaceholderText(i18n.t("Sent you a message! Please check your inbox."))
         self.body.addWidget(ui.field(i18n.t("Public answers under the comment"), self.public,
                                      i18n.t("Optional. One per line, up to 5; one is chosen at random so the account does not post the same line every time.")))
-        row = QHBoxLayout()
-        self.once = QCheckBox(i18n.t("Only one private message per person per post"))
+        self.once = QCheckBox(i18n.t("One private message per person per post"))
         self.once.setChecked(self.rule.get("once_per_post", True) is not False)
-        row.addWidget(self.once, stretch=1)
+        self.body.addWidget(self.once)
         self.limit = QSpinBox()
         self.limit.setRange(1, 750)
+        self.limit.setMinimumHeight(38)
         self.limit.setValue(int(self.rule.get("max_per_hour") or 100))
-        self.limit.setSuffix(i18n.t(" an hour at most"))
-        row.addWidget(self.limit)
-        self.body.addLayout(row)
+        self.limit.setSuffix(i18n.t(" an hour"))
+        self.body.addWidget(ui.field(i18n.t("At most"), self.limit))
         self.try_edit = QLineEdit()
         self.try_edit.setMinimumHeight(38)
         self.try_edit.setPlaceholderText(i18n.t("Type a comment to try"))
@@ -109,7 +108,8 @@ class RuleDialog(PrismDialog):
         self.body.addStretch(1)
         self.footer.add_secondary(self.button(i18n.t("Cancel"), on_click=self.reject))
         self.footer.set_primary(self.button(i18n.t("Save"), "primary", on_click=self.save))
-        self.resize(560, 720)
+        ui.no_sideways(self.scroll)                      # the form only ever moves up and down
+        self.resize(600, 720)
         self._show()
 
     def say(self, message: str, error: bool = False):

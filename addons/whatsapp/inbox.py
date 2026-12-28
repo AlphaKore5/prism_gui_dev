@@ -659,7 +659,14 @@ class InboxPage(QWidget):
             self.head_window.setText(i18n.t("Template only"))
             self.head_window.set_tone("quiet")
         elif left.total_seconds() > 0:
-            self.head_window.setText(i18n.t("Reply window · {t} left").format(t=human_delta(left)))
+            person = human_agent_left(messages) if social and getattr(self, "_human_agent", True) else None
+            if person is not None:                       # Instagram / Messenger: anyone for 24 hours, then a person by hand until 7 days are over
+                self.head_window.setText(i18n.t("Reply window · {t} left").format(t=human_delta(person)))
+                self.head_window.setToolTip(i18n.t("Automatic replies stop in {a}. After that a person can still reply by hand until the {t} are over.").format(
+                    a=human_delta(left), t=human_delta(person)))
+            else:
+                self.head_window.setText(i18n.t("Reply window · {t} left").format(t=human_delta(left)))
+                self.head_window.setToolTip("")
             self.head_window.set_tone("ok")
         else:
             self.head_window.setText(i18n.t("Window closed"))
