@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 import i18n
 import theme
 from addons.leads import evidence
+from addons.leads import plan_gate
 from addons.leads.pool import RETRYABLE, UNQUALIFIED
 from widgets import controls as C
 from widgets import icons
@@ -212,8 +213,9 @@ def all_fields(view: PersonView, side: str = "people") -> list:
                            ("email", "E-mail"), ("phone", "Phone"),
                            ("industry", "Industry")):
             rows.append((i18n.t(label), _text(getattr(lead, key, ""))))
-        rows.append((i18n.t("Fit"), f"{getattr(lead, 'fit_score', 0) or 0:g} / 100"))
-        rows.append((i18n.t("Why that fit"), _text(getattr(lead, "fit_reason", ""))))
+        if plan_gate.allows("research"):
+            rows.append((i18n.t("Fit"), f"{getattr(lead, 'fit_score', 0) or 0:g} / 100"))
+            rows.append((i18n.t("Why that fit"), _text(getattr(lead, "fit_reason", ""))))
         contact = view.contact
         if contact is not None:
             rows.append((i18n.t("Stage"), contact.stage))
@@ -421,6 +423,7 @@ class PersonPanel(QWidget):
     taskRequested = Signal(object, str, str)       # lead, text, due (ISO date or "")
     taskDoneRequested = Signal(object, str, bool)  # lead, task id, done
     logRequested = Signal(object, str, str)        # lead, kind (contacts.LOGGED), text
+    callRequested = Signal(object)                 # lead: dial their number and note the call
     editRequested = Signal(object, dict)           # lead, {field: value}
     flagRequested = Signal(object)                 # lead
     deleteRequested = Signal(object)               # lead
@@ -678,6 +681,7 @@ class PersonPanel(QWidget):
         """Draw one person's profile, or nothing for None. The tab the owner
         was on stays."""
         self.view = view
+        self._seq_btn.setVisible(plan_gate.allows("sequences"))   # here: the plan can arrive after the panel
         for lay in list(self._pages.values()) + [self.left_lay]:
             _clear(lay)
         if view is None:
@@ -843,7 +847,7 @@ class PersonPanel(QWidget):
             # Asked, and the answer was not sure enough to call: said, not offered (and charged) again this month.
             col.addWidget(_label(i18n.t("Couldn't confirm where they work now · checked {when}").format(
                 when=checked), "pMuted"))
-        elif _moved.can_check(lead):
+        elif _moved.can_check(lead) and plan_gate.allows("list_check"):
             self.check_moved = _link(i18n.t("Check if they've moved…"),
                                      lambda: self.enrichRequested.emit(self.view.row, ["moved"]))
             col.addWidget(self.check_moved)
@@ -888,11 +892,12 @@ class PersonPanel(QWidget):
         grid.addWidget(_label(", ".join(lists) or i18n.t("None"),
                               "pVal" if lists else "pMuted"), r, 1)
         r += 1
-        fit = getattr(lead, "fit_score", 0) or 0
-        grid.addWidget(_label(i18n.t("Fit"), "pKey", wrap=False), r, 0, Qt.AlignTop)
-        grid.addWidget(_label(f"{fit:g} / 100" + (f" · {lead.fit_reason}" if lead.fit_reason
-                                                  else "")), r, 1)
-        r += 1
+        if plan_gate.allows("research"):
+            fit = getattr(lead, "fit_score", 0) or 0
+            grid.addWidget(_label(i18n.t("Fit"), "pKey", wrap=False), r, 0, Qt.AlignTop)
+            grid.addWidget(_label(f"{fit:g} / 100" + (f" · {lead.fit_reason}" if lead.fit_reason
+                                                      else "")), r, 1)
+            r += 1
         latest = next((a["at"] for a in activities(view) if a["at"]), "")
         grid.addWidget(_label(i18n.t("Last activity"), "pKey", wrap=False), r, 0)
         grid.addWidget(_label(evidence.when(latest) or i18n.t("None yet"),
@@ -1067,14 +1072,14 @@ class PersonPanel(QWidget):
             if why:
                 col.addWidget(_label(why, "pMuted"))
             lay.addWidget(box)
-        if view.status == UNQUALIFIED:
+        if view.status == UNQUALIFIED and plan_gate.allows("research"):
             box, col = _widget(i18n.t("Qualification"))
             col.addWidget(_label(i18n.t("Not qualified yet. Prism found this person but "
                                         "hasn't researched them or drafted an e-mail.")))
             col.addWidget(_link(i18n.t("Qualify contact…"),
                                 lambda: self.enrichRequested.emit(self.view.row, ["qualify"])))
             lay.addWidget(box)
-        elif view.status in RETRYABLE:
+        elif view.status in RETRYABLE and plan_gate.allows("research"):
             why = _text(getattr(view.row, "note", "")) or i18n.t("The qualify pass failed.")
             box, col = _widget(i18n.t("Qualification"))
             col.addWidget(_label(i18n.t("Couldn't be qualified: {why}").format(why=why)))
@@ -1204,6 +1209,10 @@ class PersonPanel(QWidget):
         lay, draft = self._pages["sequences"], view.draft
         opener = (getattr(draft, "body", "") if draft is not None else "") or \
             getattr(view.row, "opener", "") or ""
+        if not plan_gate.allows("sequences"):
+            lay.addWidget(_label(plan_gate.locked_message("sequences"), "pMuted"))
+            lay.addStretch(1)
+            return
         if not opener:
             lay.addWidget(_label(i18n.t("Not in a sequence. Qualify them to draft an "
                                         "e-mail, or add them to a sequence."), "pMuted"))
@@ -1258,6 +1267,8 @@ class PersonPanel(QWidget):
                                "one news search)"), view.status in RETRYABLE),
         )
         for key, text, can in choices:
+            if key == "qualify" and not plan_gate.allows("research"):
+                continue
             row, cb, words = _check_row(text)
             cb.setEnabled(bool(can))
             words.setObjectName("pVal" if can else "pMuted")
@@ -1341,10 +1352,8 @@ class PersonPanel(QWidget):
             QDesktopServices.openUrl(QUrl(f"mailto:{email}"))
 
     def _call(self) -> None:
-        phone = _text(self.view.lead.phone) if self.view is not None else ""
-        if phone:
-            QDesktopServices.openUrl(QUrl("tel:" + "".join(ch for ch in phone
-                                                           if ch.isdigit() or ch == "+")))
+        if self.view is not None and _text(self.view.lead.phone):
+            self.callRequested.emit(self.view.lead)
 
     def _save(self) -> None:
         if self.view is not None:

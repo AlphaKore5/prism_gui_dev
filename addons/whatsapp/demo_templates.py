@@ -15,7 +15,42 @@ from datetime import datetime, timezone
 from addons.whatsapp.license_client import PlatformError
 
 _ROUTES = ("templates/library", "templates/lint", "templates/create", "templates/upload_sample", "templates/generate",
-           "templates/rewrite", "templates/stats", "templates/list", "templates/copy")
+           "templates/rewrite", "templates/stats", "templates/list", "templates/copy", "templates/meta_library", "templates/create_from_library",
+           "templates/pack_status", "templates/pack_start")
+
+
+def _meta(name, topic, usecase, header, body, params, buttons=()):
+    """One of Meta's pre-approved library templates, as prism-wa's meta_library.browse returns it (28-Nov-2026)."""
+    comps = ([{"type": "HEADER", "format": "TEXT", "text": header}] if header else []) + [
+        {"type": "BODY", "text": body, "example": {"body_text": [list(params)]}}]
+    if buttons:
+        comps.append({"type": "BUTTONS", "buttons": [dict(b) for b in buttons]})
+    words = lambda v: v.replace("_", " ").capitalize()                                     # noqa: E731
+    return {"name": name, "title": words(usecase), "language": "en_US", "category": "UTILITY", "topic": topic, "topic_label": words(topic),
+            "usecase": usecase, "industries": ["E_COMMERCE"], "components": comps, "source": "meta",
+            "button_inputs": [{"index": i, "type": b["type"], "text": b["text"]} for i, b in enumerate(buttons) if b["type"] in ("URL", "PHONE_NUMBER")]}
+
+
+_URL = {"type": "URL", "text": "Track order", "url": "https://www.example.com/{{1}}"}
+META_LIBRARY = [
+    _meta("delivery_update_1", "ORDER_MANAGEMENT", "DELIVERY_UPDATE", "Your order is on its way",
+          "Good news, {{1}}! Your order {{2}} has shipped and should reach you by {{3}}.", ("Asha", "#A-1042", "Friday"), (_URL,)),
+    _meta("order_confirmation_1", "ORDER_MANAGEMENT", "ORDER_CONFIRMATION", "",
+          "Thank you, {{1}}. We have received your order {{2}} and will let you know when it ships.", ("Asha", "#A-1042")),
+    _meta("order_delay_1", "ORDER_MANAGEMENT", "ORDER_DELAY", "",
+          "Sorry, {{1}}. Your order {{2}} is delayed. The new delivery date is {{3}}.", ("Asha", "#A-1042", "Monday"),
+          ({"type": "PHONE_NUMBER", "text": "Call us"},)),
+    _meta("payment_due_reminder_1", "PAYMENTS", "PAYMENT_DUE_REMINDER", "Payment reminder",
+          "Hi {{1}}, a payment of {{2}} for invoice {{3}} is due on {{4}}.", ("Asha", "Rs 12,500", "INV-88", "5 Dec")),
+    _meta("payment_confirmation_1", "PAYMENTS", "PAYMENT_CONFIRMATION", "",
+          "Hi {{1}}, we have received your payment of {{2}} for invoice {{3}}. Thank you.", ("Asha", "Rs 12,500", "INV-88")),
+    _meta("account_creation_confirmation_1", "ACCOUNT_UPDATE", "ACCOUNT_CREATION_CONFIRMATION", "",
+          "Welcome, {{1}}! Your account with us is ready.", ("Asha",)),
+    _meta("feedback_survey_1", "CUSTOMER_FEEDBACK", "FEEDBACK_SURVEY", "",
+          "Thanks for choosing us, {{1}}. How was your experience with order {{2}}?", ("Asha", "#A-1042"),
+          ({"type": "QUICK_REPLY", "text": "Great"}, {"type": "QUICK_REPLY", "text": "Could be better"})),
+]
+META_TOPICS = [{"key": k, "label": k.replace("_", " ").capitalize()} for k in ("ACCOUNT_UPDATE", "CUSTOMER_FEEDBACK", "ORDER_MANAGEMENT", "PAYMENTS")]
 VARIABLE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 TTL_RANGES = {"MARKETING": (12 * 3600, 30 * 86400), "UTILITY": (30, 12 * 3600), "AUTHENTICATION": (30, 900)}
 PROMO = re.compile(r"\b(offers?|discounts?|sales?|\d+\s*%\s*off|coupons?|limited[- ]time|buy now|deals?|cashback|special price|hurry|book now|shop now)\b", re.I)
@@ -176,7 +211,7 @@ def lint(d: dict) -> list:
     variables = _vars(text)
     if variables and re.match(r"^\s*\{\{", text):
         err("variable_at_start", "The body cannot start with a variable.", "BODY")
-    if variables and re.search(r"\}\}\s*$", text):
+    if variables and re.search(r"\}\}[\s.!?,;:'\")\]]*$", text):    # "...{{3}}." too: Meta refused it live, 28-Nov-2026
         err("variable_at_end", "The body cannot end with a variable.", "BODY")
     samples = ((body or {}).get("example") or {}).get("body_text") or [[]]
     if variables and len(samples[0]) != len(variables):
@@ -235,6 +270,12 @@ def handle(route: str, d: dict, p: dict, s: dict):
                 "more": False, "page": 0}
     if route == "templates/library":
         return {"library": list(LIBRARY), "industries": list(INDUSTRIES)}
+    if route == "templates/meta_library":
+        return {"library": [dict(i) for i in META_LIBRARY], "after": None, "topics": list(META_TOPICS), "industries": []}
+    if route in ("templates/pack_status", "templates/pack_start"):       # demo: the pack is half way
+        return {"pack": {"state": "running", "submitted": 90, "failed": 0, "left": 117, "already_there": 0}, "started": route.endswith("start")}
+    if route == "templates/create_from_library":
+        return _create_from_library(d, p)
     if route == "templates/lint":
         issues = lint(d)
         return {"issues": issues, "valid": not any(i["severity"] == "error" for i in issues)}
@@ -302,3 +343,28 @@ def handle(route: str, d: dict, p: dict, s: dict):
     for r in out:
         r["read_rate"] = round(100.0 * r["read"] / r["sent"], 1) if r["sent"] else 0.0
     return {"stats": out}
+
+
+def _create_from_library(d: dict, p: dict) -> dict:
+    """Demo: the same checks prism-wa's meta_library.create_from_library makes; Meta approves at once."""
+    name, item = str(d.get("name") or ""), d.get("item") or {}
+    issues = []
+    if not re.match(r"^[a-z0-9_]{1,512}$", name):
+        issues.append({"severity": "error", "code": "bad_name", "message": "The name may only use lowercase letters, numbers and underscores.", "where": "name"})
+    given = {int(g.get("index", -1)): g for g in d.get("button_inputs") or []}
+    for need in item.get("button_inputs") or []:
+        g = given.get(need["index"]) or {}
+        if need["type"] == "URL" and not str(g.get("url") or "").startswith(("https://", "http://")):
+            issues.append({"severity": "error", "code": "button_url", "message": 'The "%s" button needs a web address starting with https://.' % need["text"], "where": "buttons"})
+        if need["type"] == "URL" and "{{" in str(g.get("url") or "") and not str(g.get("example") or "").startswith(("https://", "http://")):
+            issues.append({"severity": "error", "code": "button_url_example", "message": "The \"%s\" button's address changes per message, so give one full example address." % need["text"], "where": "buttons"})
+        if need["type"] == "PHONE_NUMBER" and not re.match(r"^\+[1-9]\d{6,14}$", re.sub(r"[\s()-]", "", str(g.get("phone_number") or ""))):
+            issues.append({"severity": "error", "code": "button_phone", "message": 'The "%s" button needs a phone number with the country code, such as +919876543210.' % need["text"], "where": "buttons"})
+    if any(t["name"] == name and t["status"] not in ("DRAFT", "REJECTED") for t in p["templates"]):
+        issues.append({"severity": "error", "code": "exists", "message": "A template with this name already exists. Choose another name.", "where": "name"})
+    if issues:
+        raise PlatformError(issues[0]["message"], "template_invalid", {"issues": issues})
+    p["seq"] = p.get("seq", 10) + 1
+    p["templates"].append({"id": "t%d" % p["seq"], "name": name, "language": item.get("language", "en_US"), "category": "UTILITY", "status": "APPROVED",
+                           "quality": None, "reject_reason": None, "components": item.get("components") or [], "ttl_seconds": None})
+    return {"id": "t%d" % p["seq"], "status": "APPROVED", "meta_id": "demo-%d" % p["seq"], "library_template_name": item.get("name")}

@@ -40,6 +40,7 @@ import i18n
 import paths
 import theme
 from addons.leads import evidence
+from addons.leads import plan_gate
 from addons.leads import result_rows as RR
 from widgets import controls as C
 from widgets import icons
@@ -1041,6 +1042,8 @@ class LeadsCockpit(QWidget):
     # 23-Sep-2026. removedRequested: the rail's "N removed", to restore.
     removeRequested = Signal(list)
     removedRequested = Signal()
+    dncRequested = Signal()                 # the rail's "Do not contact", to see and edit the list
+    callHistoryRequested = Signal()
     importRequested = Signal(str)           # "contacts" | "accounts" | "check" (Check a list)
     tabChanged = Signal(str)                # "total" | "net_new" | "saved"
     pageRequested = Signal(int)             # 0-based
@@ -1199,6 +1202,20 @@ class LeadsCockpit(QWidget):
         self._removed_link.clicked.connect(lambda _=False: self.removedRequested.emit())
         self._removed_link.hide()
         lay.addWidget(self._removed_link, 0, Qt.AlignRight)
+        # The people Prism will never e-mail (suppression.py). Always there: an empty list
+        # is still where an owner goes to add someone who said stop.
+        self._dnc_link = QPushButton(i18n.t("Do not contact"))
+        self._dnc_link.setObjectName("dncLink")
+        self._dnc_link.setCursor(Qt.PointingHandCursor)
+        self._dnc_link.setToolTip(i18n.t("People Prism will never e-mail. See the list, add someone "
+                                         "who asked to stop, or import one."))
+        self._dnc_link.setStyleSheet(
+            f"QPushButton#dncLink{{background:transparent;border:none;"
+            f"color:{theme.NEUTRAL[600]};padding:0px 2px;font-size:12px;"
+            f"font-weight:500;text-align:right;}}"
+            f"QPushButton#dncLink:hover{{color:{theme.TEXT};text-decoration:underline;}}")
+        self._dnc_link.clicked.connect(lambda _=False: self.dncRequested.emit())
+        lay.addWidget(self._dnc_link, 0, Qt.AlignRight)
 
         self._search_slot = QVBoxLayout()
         self._search_slot.setContentsMargins(0, 0, 0, 0)
@@ -1279,6 +1296,13 @@ class LeadsCockpit(QWidget):
         self._removed_link.setText(i18n.t("{n} removed · Restore").format(n=f"{n:,}"))
         self._removed_link.setVisible(n > 0)
 
+    def set_dnc_count(self, n: int) -> None:
+        """How many are on the do-not-contact list — the rail's link, which says so once
+        somebody is."""
+        n = max(0, int(n or 0))
+        self._dnc_link.setText(i18n.t("Do not contact · {n}").format(n=f"{n:,}") if n
+                               else i18n.t("Do not contact"))
+
     def set_counts(self, counts: dict) -> None:
         """The three tabs' counts, {"total", "net_new", "saved"}."""
         for key, _name in _PEOPLE_TABS:
@@ -1323,6 +1347,9 @@ class LeadsCockpit(QWidget):
         title.setStyleSheet(f"color:{theme.INK};font-size:20px;font-weight:400;")
         lay.addWidget(title, 0, Qt.AlignVCenter)
         lay.addStretch(1)
+        self._calls_btn = C.button(i18n.t("Call history"), "secondary", icon_name="phone",
+                                   on_click=lambda: self.callHistoryRequested.emit())
+        lay.addWidget(self._calls_btn, 0, Qt.AlignVCenter)
         self._import_btn = self._menu_button("Import", "importBtn")
         menu = self._import_btn.menu()
         a = menu.addAction(i18n.t("Contacts — people from a CSV or Excel file…"))
@@ -1494,6 +1521,13 @@ class LeadsCockpit(QWidget):
             act.setChecked(self._view == view)
             act.triggered.connect(lambda _=False, v=view: self._set_view(v))
             self._layout_acts[view] = act
+
+    def apply_plan(self) -> None:
+        """Take away what the plan leaves out: AI research with its fit score, sequences, the list check."""
+        research = plan_gate.allows("research")
+        self._research_btn.setVisible(research)
+        self._table.setColumnHidden(_C_FIT, not research)
+        self._fit_bulk()
 
     def set_find_prepare_ready(self, check) -> None:
         """How Research with AI ▸ "Find new people and qualify them" knows it
@@ -2085,7 +2119,11 @@ class LeadsCockpit(QWidget):
         """An action the run can still use. Qualify, Find e-mails and Find phones
         are about work not yet done, so they leave the bar once it is."""
         if button is self._b_qualify:
-            return self._qualify_wanted
+            return self._qualify_wanted and plan_gate.allows("research")
+        if button is self._b_seq:
+            return plan_gate.allows("sequences")
+        if button is self._b_moved:
+            return plan_gate.allows("list_check")
         if button is self._b_emails:
             return self._emails_wanted
         if button is self._b_phones:
@@ -3136,18 +3174,33 @@ class LeadsCockpit(QWidget):
 
     # ── gallery (the card view) ────────────────────────────────────────────────
     def _fill_gallery(self):
-        self._grid.clear()
-        self._card_cbs = {}
         # Cards follow the table's row order, so Sort means the same thing in
         # both views.
         order = [self._table.item(r, _C_TICK).data(Qt.UserRole)
                  for r in range(self._table.rowCount())
                  if self._table.item(r, _C_TICK) is not None]
-        self._grid.add_all([self._card_for(i, self._dossiers[i])
-                            for i in order if i not in self._hidden])
+        self._grid.fill([self._spec_for(i, self._dossiers[i]) for i in order if i not in self._hidden],
+                        self._new_row)
+        self._card_cbs = {}
+        for row in self._grid.rows():
+            self._card_cbs[row.key] = row.check
+            self._arm_row_mobile(row)
 
     def _card_for(self, idx: int, dos) -> QWidget:
-        """One result as a row (result_rows.ResultRow): who, why they are worth a look, their pills, and what to do with them."""
+        """One result as a new row."""
+        return self._new_row(self._spec_for(idx, dos))
+
+    def _new_row(self, spec) -> QWidget:
+        row = RR.ResultRow(spec)
+        row.mobile_button = next((b for b, a in zip(row.buttons, spec.actions) if a[0] == "Get mobile number"), None)
+        self._arm_row_mobile(row)
+        row.clicked.connect(self._card_clicked)
+        row.toggled.connect(lambda i, on: self._set_checked(i, on))
+        return row
+
+    def _spec_for(self, idx: int, dos):
+        """What one result's row says (result_rows.ResultRow): who, why they are worth a look, their pills, and what
+        to do with them. Actions are called with the row's key, so a row widget can be shown again for someone else."""
         lead = dos.lead
         draft = self._draft_by.get(id(dos))
         person = self._people[idx] if self._pooled and idx < len(self._people) else None
@@ -3161,7 +3214,7 @@ class LeadsCockpit(QWidget):
         pills = [] if status == "No email" or status in QUIET_STATUSES else [
             (status, {"Verified": "ok", "Invalid": "err", "Mailed": "quiet", "Not qualified": "quiet"}.get(status, "warn"))]
         fit = getattr(lead, "fit_score", 0) or 0
-        if fit:
+        if fit and plan_gate.allows("research"):
             pills.append(("Fit %g" % fit, "ok" if fit >= 75 else ("warn" if fit >= 50 else "quiet")))
         # No "Not qualified" pill on a row: every person Apollo or a sheet brings is unqualified until the owner
         # asks (Qualify & draft), so it sat on every row and read as a failure. The table's Status column says it.
@@ -3169,29 +3222,18 @@ class LeadsCockpit(QWidget):
             pills.append(("why-now", "info"))
         if person is not None and person.saved:
             pills.append((person.stage or "Saved", "ok"))
-        from prospector import apollo
-        if apollo.no_email_here(lead):
-            pills.append((i18n.t("No e-mail at Apollo"), "warn"))
-        actions = [("Open", True, lambda _=False, i=idx: self._card_clicked(i))]
+        actions = [("Open", True, self._card_clicked)]
         if person is not None and not person.saved:
-            actions.append(("Save", False, lambda _=False, d=dos: self.saveContactsRequested.emit([d])))
+            actions.append(("Save", False, lambda i: self.saveContactsRequested.emit([self._dossiers[i]])))
         if status == "No email":
-            actions.append((FIND_EMAIL, False, lambda _=False, d=dos: self.emailsRequested.emit([d])))
+            actions.append((FIND_EMAIL, False, lambda i: self.emailsRequested.emit([self._dossiers[i]])))
         from prospector import mobiles
-        wants_mobile = mobiles.needs_mobile(lead)
-        if wants_mobile:
-            actions.append(("Get mobile number", False,
-                            lambda _=False, d=dos: self.mobilesRequested.emit([d])))
-        row = RR.ResultRow(RR.RowSpec(
+        if mobiles.needs_mobile(lead):
+            actions.append(("Get mobile number", False, lambda i: self.mobilesRequested.emit([self._dossiers[i]])))
+        return RR.RowSpec(
             key=idx, name=lead.name or "(no name)", company=lead.company or "", subline=subline, pills=pills,
-            actions=actions, checked=idx in self._checked,
-            tooltip=" — ".join(p for p in (lead.name, lead.company) if p)))
-        row.mobile_button = row.buttons[-1] if wants_mobile else None
-        self._arm_row_mobile(row)
-        row.clicked.connect(self._card_clicked)
-        row.toggled.connect(lambda i, on: self._set_checked(i, on))
-        self._card_cbs[idx] = row.check
-        return row
+            actions=actions, checked=idx in self._checked, by_key=True,
+            tooltip=" — ".join(p for p in (lead.name, lead.company) if p))
 
     def _card_clicked(self, idx: int) -> None:
         if 0 <= idx < len(self._dossiers):
@@ -3829,7 +3871,8 @@ class _AnalyticsTab(QWidget):
             self._mix.addWidget(_muted(
                 "Verify statuses appear here once a list is prepared."))
 
-        # Fit & verdict.
+        # Fit & verdict — AI research's own card, so it goes with it.
+        self._verdict_card.setVisible(plan_gate.allows("research"))
         _clear(self._verdict)
         self._verdict.addWidget(_section_head("Fit & verdict"))
         if n:
@@ -4045,6 +4088,8 @@ _TABS = ("People", "Companies", "Find buyers", "Sessions", "Lists", "Saved searc
 # Eleven tabs in one row left a new user nowhere to start (21-Dec-2026, the team). These five stay live and in
 # _TABS — every index, test and walkthrough step is unchanged — but sit behind "More" on the strip.
 _MORE_TABS = ("Sessions", "Saved searches", "Analytics", "Deals", "Stats")
+# The tabs a Lead Generation plan may leave out (addons/leads/plan_gate.py): the tab stays, its page says why.
+_TAB_PARTS = {"Find buyers": "buyers", "Sequences": "sequences", "Deals": "sequences"}
 
 
 class LeadsWorkspace(QWidget):
@@ -4066,11 +4111,13 @@ class LeadsWorkspace(QWidget):
     stageRequested = Signal(list, str)
     removeRequested = Signal(list)
     removedRequested = Signal()
+    dncRequested = Signal()
     openSessionRequested = Signal(str)
     useSavedSearchRequested = Signal(str)
     deleteSavedSearchRequested = Signal(str)
     # Find People's own (LeadsCockpit), passed straight through.
     importRequested = Signal(str)
+    callHistoryRequested = Signal()
     tabChanged = Signal(str)
     pageRequested = Signal(int)
     sortChanged = Signal(str)
@@ -4096,7 +4143,7 @@ class LeadsWorkspace(QWidget):
                      "exportRequested", "saveListRequested", "sequenceRequested",
                      "qualifyRequested",
                      "saveContactsRequested", "stageRequested", "removeRequested",
-                     "removedRequested", "importRequested", "tabChanged",
+                     "removedRequested", "dncRequested", "importRequested", "callHistoryRequested", "tabChanged",
                      "pageRequested", "sortChanged", "queryChanged",
                      "settingsRequested", "saveSearchRequested",
                      "findPrepareRequested", "starterPicked"):
@@ -4153,6 +4200,11 @@ class LeadsWorkspace(QWidget):
                   self._sequences, self._analytics, self.deals, self.due, self.stats):
             self._stack.addWidget(w)
         root.addWidget(self._stack, 1)
+        self._locked_page = _muted("", 14)          # shown instead of the stack for a tab outside the plan
+        self._locked_page.setAlignment(Qt.AlignCenter)
+        self._locked_page.setWordWrap(True)
+        self._locked_page.hide()
+        root.addWidget(self._locked_page, 1)
         self._select(0)
 
     def _tabstrip(self) -> QWidget:
@@ -4223,8 +4275,19 @@ class LeadsWorkspace(QWidget):
                 f"QPushButton:hover{{color:{theme.TEXT};}}")
         b.update()
 
+    def apply_plan(self) -> None:
+        """Lock or unlock to the plan the server last named (plan_gate)."""
+        self.leads.apply_plan()
+        self._select(self._stack.currentIndex())
+
     def _select(self, i: int) -> None:
         self._stack.setCurrentIndex(i)
+        part = _TAB_PARTS.get(_TABS[i])
+        locked = bool(part) and not plan_gate.allows(part)
+        if locked:
+            self._locked_page.setText(plan_gate.locked_message(part))
+        self._stack.setVisible(not locked)
+        self._locked_page.setVisible(locked)
         for k, b in enumerate(self._tabs):
             self._style_tab(b, k == i)
         # A tab behind More is shown AS More: its name on the button, underlined, so the strip still says where you are.

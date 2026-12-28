@@ -225,6 +225,9 @@ class TemplatesPage(QWidget):
         self.note = C.label("", level="SUPPORT", colour=theme.NEUTRAL[600], wrap=True)
         self.note.hide()
         root.addWidget(self.note)
+        self.pack_line = C.label("", level="SUPPORT", colour=theme.NEUTRAL[600], wrap=True)     # the ready-made pack, while it is sent
+        self.pack_line.hide()
+        root.addWidget(self.pack_line)
 
         self.stack = QStackedWidget()
         scroll = QScrollArea()
@@ -270,6 +273,16 @@ class TemplatesPage(QWidget):
         sw.failed.connect(lambda _m, _d: None)               # numbers are a bonus: the list stands without them
         self._w_stats = sw
         sw.start()
+        pw = PlatformWorker("templates/pack_status")
+        pw.done.connect(self._on_pack)
+        pw.failed.connect(lambda _m, _d: None)               # an older server has no pack: say nothing
+        self._w_pack = pw
+        pw.start()
+
+    def _on_pack(self, reply: dict):
+        text = pack_words((reply or {}).get("pack"))
+        self.pack_line.setText(text)
+        self.pack_line.setVisible(bool(text))
 
     def _on_stats(self, reply: dict):
         self._stats = {(r.get("name"), r.get("language")): r for r in reply.get("stats") or []}
@@ -387,6 +400,11 @@ class TemplatesPage(QWidget):
         dlg = TemplateLibraryDialog(parent=self)
         if dlg.exec() and dlg.chosen:
             self._open_editor(dlg.chosen, "new")
+        elif dlg.submitted:
+            live = str(dlg.submitted.get("status") or "").upper() == "APPROVED"
+            self._say(i18n.t("Submitted. Meta approved it, so you can send it now.") if live
+                      else i18n.t("Submitted. Meta is reading it — this page updates by itself when it decides."))
+            self._load()
 
     def _copy_from_old(self):
         from addons.whatsapp.copy_dialog import CopyTemplatesDialog
@@ -446,3 +464,18 @@ class TemplatesPage(QWidget):
     def _sync_failed(self, message: str, _detail: dict):
         self._sync_done()
         self._say(message, error=True)
+
+
+def pack_words(pack) -> str:
+    """The ready-made templates Prism sends to a newly connected account by itself (29-Nov-2026), in words."""
+    if not pack:
+        return ""
+    sent, failed, left = int(pack.get("submitted") or 0), int(pack.get("failed") or 0), int(pack.get("left") or 0)
+    if pack.get("state") == "running":
+        return i18n.t("Adding ready-made templates to your account: {sent} sent to Meta, {left} to go. Meta allows 100 an hour, "
+                      "so this finishes by itself.").format(sent=sent, left=left)
+    if pack.get("state") == "full":
+        return i18n.t("Ready-made templates added: {sent}. Your account is near Meta's template limit, so the rest were left out.").format(sent=sent)
+    if failed:
+        return i18n.t("Ready-made templates added: {sent}, of which {failed} Meta refused.").format(sent=sent, failed=failed)
+    return ""

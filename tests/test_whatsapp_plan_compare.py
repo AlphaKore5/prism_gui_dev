@@ -1,7 +1,7 @@
 """WhatsApp plans, as AiSensy shows them (the owner, 27-Nov-2026: "build all of it like aisensy").
 
 Held here:
-  - prices read like a pricing page: "₹1,500 / month", a discount for quarterly and yearly, "Free", "Talk to us";
+  - prices read like a pricing page: "₹1,500 / month", the price sheet's totals for 6 and 12 months, "Free", "Talk to us";
   - Compare plans shows every tier with its limits and features, marks the current plan, and asks for another
     through plan/request (a message to Alphakore, never a purchase);
   - a refusal for the plan, from any screen, offers the plan or add-on that has it — once, not twice;
@@ -31,10 +31,12 @@ def plan_reply(plan="basic", addons=()):
 
 class Words(unittest.TestCase):
     def test_prices_read_like_a_pricing_page(self):
-        disc = {"monthly": 0, "quarterly": 5, "yearly": 10}
-        self.assertEqual(PC.price_text(1500, "monthly", disc), "Rs 1,500 / month")
-        self.assertEqual(PC.price_text(3200, "yearly", disc), "Rs 2,880 / month, billed yearly")
-        self.assertEqual(PC.price_text(0, "yearly", disc), "Free")
+        totals = {"half_yearly": 14500, "yearly": 26500}
+        self.assertEqual(PC.price_text(2500, "monthly", totals), "Rs 2,500 / month")
+        self.assertEqual(PC.price_text(2500, "half_yearly", totals), "Rs 14,500 for 6 months")
+        self.assertEqual(PC.price_text(2500, "yearly", totals), "Rs 26,500 for 12 months")
+        self.assertEqual(PC.price_text(45000, "yearly", {}), "Rs 45,000 / month")   # no total: the monthly price
+        self.assertEqual(PC.price_text(0, "yearly", totals), "Free")
         self.assertEqual(PC.price_text(None), "Talk to us")
 
     def test_limits_read_as_numbers_none_or_no_limit(self):
@@ -72,15 +74,17 @@ class TheCompareScreen(unittest.TestCase):
         t = self.texts(d)
         for name in ("Free", "Basic", "Pro", "Premium", "Unlimited", "Enterprise"):
             self.assertIn(name, t)
-        self.assertIn("Rs 3,200 / month", t)
+        self.assertIn("Rs 2,500 / month", t)
         self.assertIn("Your plan", t)
         self.assertNotIn("pro", d.ask_buttons)                  # no "Ask for Pro" on Pro itself
         self.assertIn("premium", d.ask_buttons)
 
-    def test_yearly_shows_the_discounted_monthly_price(self):
+    def test_a_longer_term_shows_what_it_costs_in_all(self):
         d = self.dialog()
         d._set_cycle("yearly")
-        self.assertIn("Rs 1,350 / month, billed yearly", self.texts(d))      # Basic, 10% off
+        self.assertIn("Rs 13,000 for 12 months", self.texts(d))              # Basic, as on the price sheet
+        d._set_cycle("half_yearly")
+        self.assertIn("Rs 33,000 for 6 months", self.texts(d))
 
     def test_features_and_add_ons_are_listed(self):
         t = self.texts(self.dialog())

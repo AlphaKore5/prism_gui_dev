@@ -93,6 +93,7 @@ class CompaniesController(QObject):
         p.taskRequested.connect(self._task)
         p.taskDoneRequested.connect(self._task_done)
         p.logRequested.connect(self._log)
+        p.callRequested.connect(self._call)
         p.editRequested.connect(self._edit)
         p.flagRequested.connect(self._flag)
         p.deleteRequested.connect(lambda c: self._delete([c], asked=True))
@@ -401,6 +402,21 @@ class CompaniesController(QObject):
 
     def _log(self, company, kind: str, text: str) -> None:
         self._act(company, lambda v: AC.log(self._dir(), v, kind, text))
+
+    def _call(self, company) -> None:
+        from dialogs.call_dialog import start_call
+        start_call(self.host, number=company.phone, name=company.name, source="leads", ref=company.name,
+                   on_saved=lambda entry: self._call_noted(company, entry))
+
+    def _call_noted(self, company, entry: dict) -> None:
+        """The call goes in the company's Activities too; a call-back date becomes a task."""
+        from dialogs.call_dialog import summary
+
+        def keep(view):
+            AC.log(self._dir(), view, "call", summary(entry))
+            if entry.get("follow_up"):
+                AC.add_task(self._dir(), view, i18n.t("Call back"), entry["follow_up"])
+        self._act(company, keep)
 
     def _edit(self, company, changes: dict) -> None:
         self._act(company, lambda v: AC.edit(self._dir(), v, changes))

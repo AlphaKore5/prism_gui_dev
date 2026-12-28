@@ -48,6 +48,7 @@ from widgets import controls as C
 from prospector import gateway
 from prospector.filters import MAX_FACET_VALUES, SearchSpec
 from addons.leads import pool as P
+from addons.leads import plan_gate
 from addons.leads.month_usage import usage_line
 from addons.leads import saved_searches
 from addons.leads.filter_panel import (
@@ -369,6 +370,7 @@ class _Line(QLabel):
             self._on_change()
 
 
+
 class _SearchSettings(PrismDialog):
     """Apollo's "Search settings", Prism's way: what every search on the
     People page runs with — which database, how far a search goes, how many
@@ -551,6 +553,8 @@ class LeadsWorkbench(QWidget):
         if self._pooled() and not getattr(self, "_source_picked", False):
             self._set_source(self._default_source())
         self._sync_credits()
+        self._cockpit.apply_plan()          # the server names the plan along with the balance
+        self._filters.apply_plan()
         self._refresh_prepare()             # the cost under Find new people uses the price list
 
     def _on_credits_failed(self, why: str) -> None:
@@ -1336,6 +1340,7 @@ class LeadsWorkbench(QWidget):
         self._cockpit.deleteSavedSearchRequested.connect(self._delete_saved_search)
         self._cockpit.verifyRequested.connect(self._verify_selected)
         self._cockpit.emailsRequested.connect(self._find_emails)
+        self._cockpit.callHistoryRequested.connect(self._call_history)
         self._cockpit.phonesRequested.connect(self._find_phones)
         self._cockpit.mobilesRequested.connect(self._find_mobiles)
         self._cockpit.movedRequested.connect(self._check_moved)
@@ -1347,6 +1352,7 @@ class LeadsWorkbench(QWidget):
         self._cockpit.stageRequested.connect(self._set_stage_selected)
         self._cockpit.removeRequested.connect(self._remove_selected)
         self._cockpit.removedRequested.connect(self._open_removed)
+        self._cockpit.dncRequested.connect(self._open_dnc)
         self._cockpit.importRequested.connect(self._import)
         self._cockpit.tabChanged.connect(self._on_tab)
         self._cockpit.pageRequested.connect(self._on_page)
@@ -1374,6 +1380,7 @@ class LeadsWorkbench(QWidget):
         pp.taskRequested.connect(self._panel_task)
         pp.taskDoneRequested.connect(self._panel_task_done)
         pp.logRequested.connect(self._panel_log)
+        pp.callRequested.connect(self._panel_call)
         pp.editRequested.connect(self._panel_edit)
         pp.flagRequested.connect(self._panel_flag)
         pp.deleteRequested.connect(self._panel_delete)
@@ -1721,6 +1728,8 @@ class LeadsWorkbench(QWidget):
         for contact in self._contacts:
             if not wanted.isdisjoint(keys_of(contact.lead)):
                 contact.stage = stage
+        if stage == "Do Not Contact":
+            self._opt_out(leads, "marked Do Not Contact")
         self._rebuild_pool_keep_page()
         self._status.setText(
             i18n.t("Moved {n} to {stage}.").format(n=moved, stage=stage) if moved
@@ -1749,6 +1758,7 @@ class LeadsWorkbench(QWidget):
         self._removed = list(records or ())
         self._removed_keys = RM.keys(self._removed)
         self._cockpit.leads.set_removed_count(len(self._removed))
+        self._sync_dnc_count()
 
     def _reload_removed(self) -> None:
         from addons.leads import removed as RM
@@ -1824,6 +1834,30 @@ class LeadsWorkbench(QWidget):
         from addons.leads.removed_dialog import RemovedDialog
         dlg = RemovedDialog(records, parent=self)
         return dlg.chosen_ids() if dlg.exec() == QDialog.Accepted else []
+
+    # ── Do not contact (suppression.py) ──────────────────────────────────────
+    def _dnc_dialog(self) -> None:
+        """The do-not-contact window. Tests patch this."""
+        from addons.leads.dnc_dialog import DncDialog
+        DncDialog(parent=self).exec()
+
+    def _open_dnc(self) -> None:
+        """The rail's "Do not contact": see, add, import, remove."""
+        self._dnc_dialog()
+        self._sync_dnc_count()
+        self._refresh_send()                # a person added there is no longer sendable
+
+    def _sync_dnc_count(self) -> None:
+        import suppression
+        self._cockpit.leads.set_dnc_count(len(suppression.load()))
+
+    def _opt_out(self, leads, why: str) -> int:
+        """Put these people's addresses on the do-not-contact list; how many were new."""
+        import suppression
+        emails = [str(getattr(l, "email", "") or "").strip() for l in leads or ()]
+        added = suppression.add([e for e in emails if e], why, "Leads")
+        self._sync_dnc_count()
+        return added
 
     def _open_removed(self) -> None:
         """The rail's "N removed · Restore"."""
@@ -1931,6 +1965,8 @@ class LeadsWorkbench(QWidget):
         saved = CT.find(self._contacts, lead)
         if saved is not None:
             saved.stage = stage
+        if stage == "Do Not Contact":
+            self._opt_out([lead], "marked Do Not Contact")
         self._panel_done(i18n.t("Moved {name} to {stage}.").format(
             name=lead.name or i18n.t("them"), stage=stage), rebuild=True)
 
@@ -2043,6 +2079,46 @@ class LeadsWorkbench(QWidget):
             return
         self._panel_done(i18n.t("Logged."))
 
+    # ── calls (call_log.py; the windows are dialogs/call_dialog.py) ──────────
+    def _panel_call(self, lead) -> None:
+        from dialogs.call_dialog import start_call
+        start_call(self, number=lead.phone, name=lead.name, company=lead.company, source="leads", ref=lead.email or "",
+                   on_saved=lambda entry: self._call_noted(lead, entry))
+
+    def _call_noted(self, lead, entry: dict) -> None:
+        """The call goes in the person's Activities too. A call-back date becomes a task, so Due today shows it; reaching them, or
+        setting a new date, ticks the earlier call-back off."""
+        from addons.leads import contacts as CT
+        from dialogs.call_dialog import summary
+        if not self._ensure_contact(lead):
+            return
+        back = i18n.t("Call back")
+        try:
+            CT.log(self._contacts_dir(), lead, "call", summary(entry))
+            if entry.get("outcome") == "spoke" or entry.get("follow_up"):
+                saved = CT.find(CT.list_contacts(self._contacts_dir()), lead)
+                for task in saved.tasks if saved is not None else ():
+                    if task["text"] == back and not task["done"]:
+                        CT.set_task_done(self._contacts_dir(), lead, task["id"], True)
+            if entry.get("follow_up"):
+                CT.add_task(self._contacts_dir(), lead, back, entry["follow_up"])
+        except CT.StoreError as e:
+            self._status.setText(str(e))
+            return
+        self._panel_done(i18n.t("Logged."))
+
+    def _call_history(self) -> None:
+        from dialogs.call_dialog import CallHistoryDialog
+        CallHistoryDialog(self, on_saved=self._call_again_noted).exec()
+
+    def _call_again_noted(self, entry: dict) -> None:
+        """A call placed from the history window: put it on the saved person with that number, when there is one."""
+        import call_log
+        for contact in self._contacts:
+            if entry.get("source") == "leads" and call_log.same_number(contact.lead.phone or "", entry["number"]):
+                self._call_noted(contact.lead, entry)
+                return
+
     def _panel_edit(self, lead, changes: dict) -> None:
         """Edit contact info — the saved record and the person on the page."""
         from addons.leads import contacts as CT
@@ -2073,8 +2149,16 @@ class LeadsWorkbench(QWidget):
         saved = CT.find(self._contacts, lead)
         if saved is not None:
             saved.stage = "Bad Data"
-        self._panel_done(i18n.t("Flagged {name} as inaccurate — their stage is Bad Data.")
-                         .format(name=lead.name or i18n.t("them")), rebuild=True)
+        said = i18n.t("Flagged {name} as inaccurate — their stage is Bad Data.").format(
+            name=lead.name or i18n.t("them"))
+        ref = str((getattr(lead, "extra", None) or {}).get("charge_ref") or "")
+        if ref and (getattr(lead, "email", "") or "").strip():
+            from prospector import gateway
+            given = gateway.report_bad_data(ref, lead.email, "email")
+            if given:                                   # the address Prism paid for is wrong: its credit comes back
+                said += " " + i18n.t("The credit for their e-mail was given back.")
+                self._refresh_credits()
+        self._panel_done(said, rebuild=True)
 
     def _panel_delete(self, lead) -> None:
         """Delete contact: out of the contacts store — someone a search found
@@ -2193,7 +2277,8 @@ class LeadsWorkbench(QWidget):
                 "Wait for the current job to finish, then import."))
             return
         if kind == "check":
-            self._check_list()
+            if not self._outside_plan("list_check"):
+                self._check_list()
             return
         from PySide6.QtWidgets import QDialog
         from addons.leads.import_wizard import ImportWizard
@@ -2503,6 +2588,8 @@ class LeadsWorkbench(QWidget):
         search actually starts. A sheet is never read here any more: that is
         Import ▾, and what it brought in is a filter."""
         if self._jobs:
+            return
+        if not leads_only and self._outside_plan("research"):
             return
         from prospector import reach
         self._save_keys()
@@ -3138,9 +3225,9 @@ class LeadsWorkbench(QWidget):
 
     def _confirm_reveal(self, n: int, without: int = 0) -> bool:
         """The question before a reveal, in this route's money: Prism's credits, the owner's Monid wallet (rupees),
-        or their own Apollo account. `without` of the n have no e-mail at Apollo, and that is said before anything
-        is spent."""
-        warning = (i18n.t("{n} of them have no e-mail at Apollo: for those you get the name only.").format(n=without)
+        or their own Apollo account. `without` of the n have no address ready, and that is said before anything is
+        spent (no source is named: the owner, 28-Dec-2026)."""
+        warning = (i18n.t("For {n} of them no address is ready: you get the name only.").format(n=without)
                    if without else "")
         if self._pooled():
             price = gateway.rate("apollo_reveal", 2)
@@ -3327,8 +3414,15 @@ class LeadsWorkbench(QWidget):
             return i18n.t("Checking who has moved needs Prism's credits or your own Exa key.")
         return ""
 
+    def _outside_plan(self, part: str) -> bool:
+        """True, with the reason in the status line, when the customer's plan leaves `part` out."""
+        if plan_gate.allows(part):
+            return False
+        self._status.setText(plan_gate.locked_message(part))
+        return True
+
     def _check_moved(self, dossiers):
-        if not dossiers or self._jobs:
+        if not dossiers or self._jobs or self._outside_plan("list_check"):
             return
         from prospector import moved
         picked = [d.lead for d in dossiers if moved.can_check(d.lead)]
@@ -3507,7 +3601,7 @@ class LeadsWorkbench(QWidget):
     def _remind_moved(self) -> None:
         """Once a session, when saved contacts have not been checked for 30 days: say how many, with
         a link that asks (and prices) before anything is checked. Never spends on its own."""
-        if self._moved_reminded or self._jobs:
+        if self._moved_reminded or self._jobs or not plan_gate.allows("list_check"):
             return
         from prospector import moved
         due = moved.due([c.lead for c in self._contacts])
@@ -3541,7 +3635,7 @@ class LeadsWorkbench(QWidget):
         """Qualify & draft the checked people the run sourced but never
         qualified — a leads-sheet-only run's whole list, or everyone past a full
         run's Qualify count — right here, instead of re-importing a sheet."""
-        if not dossiers or self._jobs:
+        if not dossiers or self._jobs or self._outside_plan("research"):
             return
         from addons.leads.cockpit import RETRYABLE
         # Never qualified, or a pass that failed (no key, a Groq error) — a lead
@@ -3732,7 +3826,7 @@ class LeadsWorkbench(QWidget):
                 w.writerow([safe_cell(v) for v in (
                     lead.name, lead.company, lead.title, lead.email, number, kind,
                     (lead.extra or {}).get("location", ""),
-                    f"{getattr(lead, 'fit_score', 0) or 0:g}",
+                    f"{getattr(lead, 'fit_score', 0) or 0:g}" if plan_gate.allows("research") else "",
                     "" if status == "No email" or status in QUIET_STATUSES else status, d.verdict)])
         return len(dossiers)
 
@@ -3741,7 +3835,7 @@ class LeadsWorkbench(QWidget):
         draft) now. The later touches are drafted in the Sequences tab and
         listed in Due today when they fall due, for the owner to send; nothing
         sends them by itself. Only leads that were drafted can be enrolled."""
-        if not dossiers or self._jobs:
+        if not dossiers or self._jobs or self._outside_plan("sequences"):
             return
         drafts = [dr for dr in (self._draft_for(d) for d in dossiers) if dr is not None]
         if not drafts:
@@ -3902,7 +3996,7 @@ class LeadsWorkbench(QWidget):
         except that it is a FOLLOW-UP: someone this address already wrote to is not refused for that, while an
         opt-out or a bounce still stops it (prospector.reach.send). Whatever is no longer due, has no address or
         has been taken off the list is left out."""
-        if self._jobs:
+        if self._jobs or self._outside_plan("sequences"):
             return
         from addons.leads import sequences as SQ
         from prospector import reach
@@ -3973,8 +4067,13 @@ class LeadsWorkbench(QWidget):
         if moved or getattr(self, "_res", None) is not None:
             self._rebuild_pool_keep_page()      # …and a new stage under Stage
         self._save_session()
+        back = sum(1 for dr in getattr(worker, "drafts", None) or ()
+                   if "given back" in (getattr(dr, "note", "") or ""))
+        extra = (" " + i18n.t("{n} bounced for good, and its credit was given back.").format(n=back)
+                 if back == 1 else
+                 " " + i18n.t("{n} bounced for good, and their credits were given back.").format(n=back)) if back else ""
         self._status.setText(i18n.t("Sent {s}, failed {f}.").format(
-            s=len(sent), f=len(failed)))
+            s=len(sent), f=len(failed)) + extra)
 
     # ── shared ───────────────────────────────────────────────────────────────
     def _autosave_dir(self) -> str:
@@ -4204,12 +4303,16 @@ class LeadsWorkbench(QWidget):
         for. A guessed one is set aside when a lead is read back (24-Sep-2026),
         and reach.send skips a draft with no address — so the count says the
         same."""
+        import suppression
+        blocked = suppression.load()          # the do-not-contact list: Send all would skip them anyway
         out = []
         for d in self._pending(drafts):
             lead = getattr(getattr(d, "dossier", None), "lead", None)
             if lead is None or self._is_removed(lead):
                 continue
             if not (getattr(lead, "email", "") or "").strip():
+                continue
+            if suppression.matches(lead.email, blocked):
                 continue
             out.append(d)
         return out

@@ -132,36 +132,105 @@ class _Chooser(PrismDialog):
 
 
 class TemplateLibraryDialog(_Chooser):
+    """Two libraries (28-Nov-2026, the owner: "the way AiSensy or other businesses does"):
+      Prism's own ready-made templates, by industry and category — they open in the editor to change and submit;
+      Meta's pre-approved utility templates — fixed words, submitted as they are, usually live at once.
+    `.chosen` is set for a Prism template (the editor opens it); `.submitted` is Meta's answer for a Meta one."""
+
     def __init__(self, parent=None):
         super().__init__(i18n.t("Template library"), i18n.t("Ready to submit. Pick one, change the words if you like, and send it to Meta."),
                          "book", i18n.t("Use this template"), parent)
         self._all: list = []
+        self._meta: list = []
+        self._meta_topics: list = []
+        self._meta_asked = False
+        self.submitted = None
+        self.source = C.FilterChips([("prism", i18n.t("Ready-made")), ("meta", i18n.t("Pre-approved by Meta"))], "prism")
+        self.source.changed.connect(lambda _k: self._source_changed())
+        self.left.addWidget(self.source)
         self.search = C.SearchField(i18n.t("Search the library"))
         self.search.changed.connect(lambda _t: self._filter())
+        # Dropdowns, not chips: thirteen industries as chips wrapped to four rows and left room for two templates (27-Dec-2026).
+        self.topics = QComboBox()
+        self.topics.setMinimumHeight(36)
+        self.topics.setAccessibleName(i18n.t("Industry or topic"))
+        self.topics.addItem(i18n.t("All industries"), "")
+        self.topics.currentIndexChanged.connect(lambda _i: self._filter())
+        self.kinds = QComboBox()
+        self.kinds.setMinimumHeight(36)
+        self.kinds.setAccessibleName(i18n.t("Kind of template"))
+        for key, label in (("", i18n.t("Any kind")), ("MARKETING", i18n.t("Marketing")), ("UTILITY", i18n.t("Utility")),
+                           ("AUTHENTICATION", i18n.t("Authentication"))):
+            self.kinds.addItem(label, key)
+        self.kinds.currentIndexChanged.connect(lambda _i: self._filter())
         self.left.addWidget(self.search)
-        self.chips = C.FilterChips([("", i18n.t("All"))], "")
-        self.chips.changed.connect(lambda _k: self._filter())
-        self.left.addWidget(self.chips)
+        row = QHBoxLayout()
+        row.setSpacing(theme.SPACE_2)
+        row.addWidget(self.topics, stretch=1)
+        row.addWidget(self.kinds, stretch=1)
+        self.left.addLayout(row)
         self.left.addWidget(self.list, stretch=1)
         self.count = C.label("", level="META", colour=theme.NEUTRAL[500])
         self.left.addWidget(self.count)
         ui.call(self, "templates/library", {}, done=self._loaded, failed=lambda m, _d: self.say(m, True))
 
+    def _meta_on(self) -> bool:
+        return self.source.current() == "meta"
+
+    def _set_topics(self, options: list):
+        """The first dropdown: industries for Prism's own, topics for Meta's. Back to "all" whenever its choices change."""
+        self.topics.blockSignals(True)
+        self.topics.clear()
+        self.topics.addItem(i18n.t("All topics") if self._meta_on() else i18n.t("All industries"), "")
+        for key, label in options:
+            self.topics.addItem(label, key)
+        self.topics.blockSignals(False)
+
     def _loaded(self, reply: dict):
         self._all = list(reply.get("library") or [])
-        industries = list(reply.get("industries") or sorted({i.get("industry") for i in self._all if i.get("industry")}))
-        old = self.chips
-        self.chips = C.FilterChips([("", i18n.t("All"))] + [(x, x) for x in industries], "")
-        self.chips.changed.connect(lambda _k: self._filter())
-        self.left.replaceWidget(old, self.chips)
-        ui.discard(old)
+        if not self._meta_on():
+            industries = list(reply.get("industries") or sorted({i.get("industry") for i in self._all if i.get("industry")}))
+            self._set_topics([(x, x) for x in industries])
         self._filter()
 
+    def _source_changed(self):
+        meta = self._meta_on()
+        self.kinds.setVisible(not meta)                    # Meta's library is utility only
+        self.use.setText(i18n.t("Submit to Meta") if meta else i18n.t("Use this template"))
+        if meta and not self._meta_asked:
+            self._meta_asked = True
+            self._set_topics([])
+            self.set_items([])
+            self.count.setText(i18n.t("Reading Meta's library…"))
+            ui.call(self, "templates/meta_library", {"language": "en_US"}, done=self._meta_loaded, failed=self._meta_failed)
+            return
+        if meta:
+            self._set_topics(self._meta_topics)
+        else:
+            self._loaded({"library": self._all})
+            return
+        self._filter()
+
+    def _meta_loaded(self, reply: dict):
+        self._meta = list(reply.get("library") or [])
+        self._meta_topics = [(t["key"], t["label"]) for t in reply.get("topics") or []]
+        if self._meta_on():
+            self._set_topics(self._meta_topics)
+            self._filter()
+
+    def _meta_failed(self, message: str, _detail: dict):
+        self._meta_asked = False                           # try again next time the source is picked
+        self.count.setText("")
+        self.say(message, True)
+
     def _filter(self):
-        industry, term = self.chips.current(), self.search.text().strip().lower()
+        meta = self._meta_on()
+        group, kind, term = self.topics.currentData() or "", ("" if meta else self.kinds.currentData()), self.search.text().strip().lower()
         rows = []
-        for it in self._all:
-            if industry and it.get("industry") != industry:
+        for it in (self._meta if meta else self._all):
+            if group and (it.get("topic") if meta else it.get("industry")) != group:
+                continue
+            if kind and it.get("category") != kind:
                 continue
             text = (it.get("title", "") + " " + " ".join(str(c.get("text") or "") for c in it.get("components") or [])).lower()
             if term and term not in text:
@@ -169,6 +238,102 @@ class TemplateLibraryDialog(_Chooser):
             rows.append(it)
         self.set_items(rows)
         self.count.setText(i18n.t("{n} templates").format(n=len(rows)) if len(rows) != 1 else i18n.t("1 template"))
+
+    def describe(self, item: dict) -> str:
+        if item.get("source") != "meta":
+            return needs_text(item)
+        lines = [i18n.t("Written and approved by Meta, so its check is usually quick (minutes, not days). The words are fixed; only the values in {{ }} change per message.")]
+        if item.get("button_inputs"):
+            lines.append(i18n.t("Before submitting you will add your website or phone number for its buttons."))
+        return "\n".join(lines)
+
+    def _use(self):
+        cur = self.list.currentItem()
+        item = cur.data(Qt.UserRole) if cur is not None else None
+        if item is None:
+            return
+        if item.get("source") != "meta":
+            self.chosen = item
+            self.accept()
+            return
+        dlg = MetaLibrarySubmitDialog(item, parent=self)
+        if dlg.exec() and dlg.result_reply:
+            self.submitted = dlg.result_reply
+            self.accept()
+
+
+def library_name(item: dict) -> str:
+    """A name for the business's copy: Meta's own name without the trailing number, e.g. delivery_update_1 -> delivery_update."""
+    import re
+    base = re.sub(r"_\d+$", "", str(item.get("name") or "").lower())
+    return re.sub(r"[^a-z0-9_]", "_", base)[:500] or "library_template"
+
+
+class MetaLibrarySubmitDialog(PrismDialog):
+    """The name for the business's copy, and a website or phone number for each button that needs one."""
+
+    def __init__(self, item: dict, parent=None):
+        super().__init__(i18n.t("Submit to Meta"), i18n.t("Meta already approved these words. Give your copy a name and fill in its buttons."),
+                         icon="book", parent=parent)
+        from PySide6.QtWidgets import QLineEdit
+        self.item = item
+        self.result_reply = None
+        self.name = QLineEdit(library_name(item))
+        self.name.setMinimumHeight(36)
+        self.name.setAccessibleName(i18n.t("Template name"))
+        self.body.addWidget(ui.field(i18n.t("Template name (lowercase, numbers and _ only)"), self.name))
+        self.inputs: list = []
+        for need in item.get("button_inputs") or []:
+            label = need.get("text") or need.get("type")
+            if need.get("type") == "URL":
+                url = QLineEdit()
+                url.setMinimumHeight(36)
+                url.setPlaceholderText(i18n.t("https://yourshop.in/track/{{1}}"))
+                url.setAccessibleName(label)
+                example = QLineEdit()
+                example.setMinimumHeight(36)
+                example.setPlaceholderText(i18n.t("https://yourshop.in/track/A-1"))
+                example.setAccessibleName(i18n.t("Example address"))
+                self.body.addWidget(ui.field(i18n.t('Website for the "{b}" button').format(b=label), url))
+                self.body.addWidget(ui.field(i18n.t("Example address (only if the website has {{1}})"), example))
+                self.inputs.append((need["index"], "URL", url, example))
+            else:
+                phone = QLineEdit()
+                phone.setMinimumHeight(36)
+                phone.setPlaceholderText("+919876543210")
+                phone.setAccessibleName(label)
+                self.body.addWidget(ui.field(i18n.t('Phone number for the "{b}" button, with country code').format(b=label), phone))
+                self.inputs.append((need["index"], "PHONE_NUMBER", phone, None))
+        self.note = ui.note()
+        self.body.addWidget(self.note)
+        self.body.addStretch(1)
+        self.send_btn = self.button(i18n.t("Submit to Meta"), "primary", on_click=self._submit)
+        self.footer.add_secondary(self.button(i18n.t("Cancel"), on_click=self.reject))
+        self.footer.set_primary(self.send_btn)
+        self.setMinimumWidth(520)
+
+    def payload(self) -> dict:
+        given = []
+        for index, kind, a, b in self.inputs:
+            if kind == "URL":
+                given.append({"index": index, "url": a.text().strip(), "example": b.text().strip()})
+            else:
+                given.append({"index": index, "phone_number": a.text().strip()})
+        return {"name": self.name.text().strip(), "item": self.item, "button_inputs": given}
+
+    def _submit(self):
+        self.send_btn.setEnabled(False)
+        self.note.ok(i18n.t("Sending to Meta…"))
+        ui.call(self, "templates/create_from_library", self.payload(), done=self._done, failed=self._failed)
+
+    def _done(self, reply: dict):
+        self.result_reply = reply
+        self.accept()
+
+    def _failed(self, message: str, detail: dict):
+        self.send_btn.setEnabled(True)
+        issues = [i.get("message") for i in (detail or {}).get("issues") or [] if i.get("message")]
+        self.note.error("\n".join(issues) or message)
 
 
 class TemplateAIDialog(_Chooser):

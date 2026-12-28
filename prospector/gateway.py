@@ -43,7 +43,7 @@ RETRIES = 1
 
 _lock = threading.Lock()
 _state = {"used": 0, "balance": None, "exhausted": "", "rates": {}, "ready": {},
-          "outdated": False, "month": None, "limited": "",
+          "outdated": False, "month": None, "plan": None, "limited": "",
           "limited_reason": ""}
 _send: Optional[Callable] = None            # tests: fn(path, body) -> dict
 
@@ -230,7 +230,7 @@ def forget() -> None:
     global _send
     with _lock:
         _state.update({"used": 0, "balance": None, "exhausted": "", "rates": {}, "ready": {},
-                       "outdated": False, "month": None, "limited": "", "limited_reason": ""})
+                       "outdated": False, "month": None, "plan": None, "limited": "", "limited_reason": ""})
     _send = None
 
 # ── a run's accounting ───────────────────────────────────────────────────────
@@ -273,9 +273,27 @@ def status() -> dict:
         _state["rates"] = dict(out.get("rates") or {})
         _state["ready"] = dict(out.get("ready") or {})
         _state["month"] = dict(out["month"]) if isinstance(out.get("month"), dict) else None
+        _state["plan"] = dict(out["plan"]) if isinstance(out.get("plan"), dict) else None
         if _state["balance"] > 0:
             _state["exhausted"] = ""
     return out
+
+
+# ── the Lead Generation plan: which parts this licence has ──────────────────
+
+def plan_allows(part: str) -> bool:
+    """False only when the server has said this licence's plan leaves `part` out ("research", "sequences",
+    "buyers" or "list_check"). No plan, nothing heard yet, or the developer's own keys: everything."""
+    with _lock:
+        plan = _state["plan"]
+    if direct() or not plan:
+        return True
+    return bool((plan.get("limits") or {}).get(part, 1))
+
+
+def plan_name() -> str:
+    with _lock:
+        return str((_state["plan"] or {}).get("name") or "")
 
 
 # ── this month's promise: how many e-mails and mobile numbers are left ───────
@@ -543,7 +561,32 @@ def apollo_reveal(details: list) -> list:
     them. Charged per person found. Raises GatewayError (OutOfCredits when the pool is spent)."""
     out = _call("apollo-reveal", people=[d for d in (details or []) if isinstance(d, dict)][:10])
     matches = (out.get("result") or {}).get("matches")
-    return [m if isinstance(m, dict) else {} for m in matches] if isinstance(matches, list) else []
+    if not isinstance(matches, list):
+        return []
+    ref = out.get("ref") if isinstance(out.get("ref"), str) else ""
+    # Remember which charge paid for each person, so an address that later bounces can be taken back
+    # (report_bad_data). A server that does not send a ref (an older one) simply gives no credit-back.
+    return [dict(m, _charge_ref=ref) if (isinstance(m, dict) and m and ref) else (m if isinstance(m, dict) else {})
+            for m in matches]
+
+
+def report_bad_data(ref: str, item: str, kind: str = "email") -> int:
+    """Tell the server an address (or number) it delivered is no good, so one person's share of the
+    charge that paid for it is given back. Returns the credits given back: 0 when it was already
+    given back, is too old, is over the month's limit, the server does not have this yet, or the
+    call failed. It never raises: a bounce must not be turned into an error."""
+    if not ref or not str(item or "").strip():
+        return 0
+    try:
+        out = _raw_call("/v1/leads/bad-data", _auth_body(ref=str(ref)[:120], item=str(item).strip()[:200],
+                                                         kind="phone" if kind == "phone" else "email"))
+    except GatewayError:
+        return 0
+    _note(out)
+    try:
+        return max(0, int(out.get("refunded") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _follow(follow_on: bool) -> dict:

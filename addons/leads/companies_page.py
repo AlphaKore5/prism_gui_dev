@@ -790,11 +790,16 @@ class CompaniesPage(QWidget):
             self._view_stack.setCurrentIndex(2 if view == "list" else 0)
 
     def _fill_rows(self) -> None:
-        self._row_list.clear()
-        self._row_checks = {}
-        self._row_list.add_all([self._row_for(i, c) for i, c in enumerate(self._rows)])
+        self._row_list.fill([self._spec_for(i, c) for i, c in enumerate(self._rows)], self._new_row)
+        self._row_checks = {row.key: row.check for row in self._row_list.rows()}
 
-    def _row_for(self, idx: int, c) -> QWidget:
+    def _new_row(self, spec) -> QWidget:
+        row = RR.ResultRow(spec)
+        row.clicked.connect(self._open_row)
+        row.toggled.connect(lambda i, on: self._mark([self._rows[i]], on) if 0 <= i < len(self._rows) else None)
+        return row
+
+    def _spec_for(self, idx: int, c):
         """One company as a row: its name and web address, what it does and where, its stage and people, and what to do with it."""
         second = c.domain or (c.website.split("://", 1)[-1].rstrip("/") if c.website else "")
         subline = " · ".join(p for p in (c.industry, c.location,
@@ -802,16 +807,12 @@ class CompaniesPage(QWidget):
         pills = [(c.stage or i18n.t("Saved"), "ok") if c.saved else (i18n.t(_NET_NEW), "quiet")]
         if c.people_count:
             pills.append((_plural(c.people_count, "1 person", "{n} people"), "info"))
-        actions = [(i18n.t("Open"), True, lambda _=False, i=idx: self._open_row(i))]
+        actions = [(i18n.t("Open"), True, self._open_row)]
         if not c.saved:
-            actions.append((i18n.t("Save"), False, lambda _=False, co=c: self.saveRequested.emit([co])))
-        row = RR.ResultRow(RR.RowSpec(
+            actions.append((i18n.t("Save"), False, lambda i: self.saveRequested.emit([self._rows[i]])))
+        return RR.RowSpec(
             key=idx, name=c.name or i18n.t("(no name)"), company=second, subline=subline, pills=pills, actions=actions,
-            checked=self._is_sel(c), tooltip=" — ".join(p for p in (c.name, second) if p)))
-        row.clicked.connect(self._open_row)
-        row.toggled.connect(lambda i, on: self._mark([self._rows[i]], on) if 0 <= i < len(self._rows) else None)
-        self._row_checks[idx] = row.check
-        return row
+            checked=self._is_sel(c), by_key=True, tooltip=" — ".join(p for p in (c.name, second) if p))
 
     def _open_row(self, idx: int) -> None:
         if 0 <= idx < len(self._rows):

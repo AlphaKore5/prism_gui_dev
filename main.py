@@ -299,8 +299,10 @@ def _selftest(app) -> int:
     except Exception as e:
         tls_ok, tls_err = False, str(e)
 
+    import fast_certs
     checks = [
         (f"HTTPS trust store{'' if tls_ok else f' — {tls_err}'}", tls_ok),
+        ("certificates read once", fast_certs.install()),
         ("stylesheet", os.path.exists(paths.resource("style.qss"))),
         ("fonts", os.path.isdir(paths.resource("assets", "fonts"))
                   and theme.FONT_BODY in QFontDatabase.families()),
@@ -536,6 +538,9 @@ def main():
     # core_bridge import below.
     _force_utf8_streams()
     _ensure_tls_trust()
+    # Web calls read the certificate list once, not on every call (fast_certs.py).
+    import fast_certs
+    fast_certs.install()
     # Before Qt starts: what every child of this process inherits — the
     # video player Play opens, xdg-open, Chrome — and what Qt's own platform
     # theme reads. See paths.scrub_environment for the two ways it was

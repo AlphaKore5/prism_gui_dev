@@ -75,6 +75,31 @@ def mapping_for(headers: list, roles: dict) -> dict:
             out[h] = role
     return out
 
+def file_rows(text: str, mapping: dict) -> list:
+    """Every row of the file as a campaign can send it: the number, the name, and each detail column by its key.
+    `mapping` is what mapping_for() gives. Rows with no number are left out."""
+    reader = csv.reader(io.StringIO(text.lstrip("\ufeff")))
+    roles = [mapping.get(h.strip(), "ignore") for h in next(reader, [])]
+    out = []
+    for row in reader:
+        cells = [row[i].strip() if i < len(row) else "" for i in range(len(roles))]
+        phone = next((c for r, c in zip(roles, cells) if r == "mobile"), "")
+        if not phone:
+            continue
+        out.append({"phone": phone, "name": next((c for r, c in zip(roles, cells) if r == "name"), ""),
+                    "values": {r[5:]: c for r, c in zip(roles, cells) if r.startswith("attr:")}})
+    return out
+
+
+def people_in(rows: list) -> int:
+    """How many different numbers the rows hold, written however the sheet wrote them."""
+    keys = set()
+    for r in rows:
+        digits = re.sub(r"\D", "", r.get("phone") or "")
+        keys.add(digits[-10:] if len(digits) >= 10 else digits)
+    return len(keys)
+
+
 SAMPLE_CSV = ("Name,Mobile,Email,Tags,City\n"
               "Asha Patel,9812345678,asha@example.com,vip|builder,Vadodara\n"
               "Ravi Shah,9898989898,,architect,Surat\n")
@@ -341,6 +366,9 @@ class ImportContactsDialog(PrismDialog):
         self.error.show()
 
     # ── importing ────────────────────────────────────────────────────────────
+    def file_rows(self) -> list:
+        return file_rows(self._text, mapping_for(list(self._combos), self.roles()))
+
     def payload(self) -> dict:
         data = {"csv": self._text, "source": "IMPORT", "attest_consent": self.attest.isChecked(), "file_name": Path(self._path).name if self._path else "",
                 "mapping": mapping_for(list(self._combos), self.roles()),

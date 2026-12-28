@@ -81,7 +81,7 @@ def lint(d: dict) -> list:
     variables = re.findall(r"\{\{\s*(\d+)\s*\}\}", text)
     if variables and re.match(r"^\s*\{\{", text):
         issue("error", "variable_at_start", "The body cannot start with a variable.", "BODY")
-    if variables and re.search(r"\}\}\s*$", text):
+    if variables and re.search(r"\}\}[\s.!?,;:'\")\]]*$", text):    # "...{{3}}." too: Meta refused it live, 28-Nov-2026
         issue("error", "variable_at_end", "The body cannot end with a variable.", "BODY")
     samples = ((body or {}).get("example") or {}).get("body_text") or [[]]
     if variables and len(samples[0]) != len(variables):
@@ -268,7 +268,9 @@ def _campaign(route, data, p, s, _iso, PlatformError) -> dict:
 def _preflight(c: dict, p: dict, s: dict) -> dict:
     tmpl = next((t for t in p["templates"] if t["name"] == c["template_name"]), None)
     audience = c.get("audience") or {}
-    if audience.get("segment_id"):
+    if audience.get("rows"):
+        n = len(audience["rows"])
+    elif audience.get("segment_id"):
         n = _count({"field": "segment", "op": "in", "value": audience["segment_id"]}, s)
     elif audience.get("filter"):
         n = _count(audience["filter"], s)
