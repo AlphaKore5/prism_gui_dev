@@ -1741,6 +1741,7 @@
    "addons/whatsapp/inbox.py",
    "addons/whatsapp/media_lib.py",
    "addons/whatsapp/templates_page.py",
+   "dialogs/call_dialog.py",
    "widgets/history_panel.py"
   ],
   "ALL": [
@@ -3072,6 +3073,9 @@
    "addons/whatsapp/settings_audit.py",
    "addons/whatsapp/settings_profile.py"
   ],
+  "Busy": [
+   "dialogs/call_dialog.py"
+  ],
   "Button": [
    "addons/whatsapp/ads_page.py",
    "addons/whatsapp/form_editor.py"
@@ -3129,10 +3133,28 @@
    "addons/whatsapp/agent_actions.py"
   ],
   "Call": [
+   "addons/inquiry/drawer.py",
+   "addons/inquiry/payments_page.py",
    "addons/whatsapp/inbox.py"
+  ],
+  "Call again": [
+   "dialogs/call_dialog.py"
   ],
   "Call another system": [
    "addons/whatsapp/flow_model.py"
+  ],
+  "Call back": [
+   "addons/leads/companies_controller.py",
+   "addons/leads/workbench.py",
+   "dialogs/call_dialog.py"
+  ],
+  "call back {day}": [
+   "dialogs/call_dialog.py"
+  ],
+  "Call history": [
+   "addons/inquiry/payments_page.py",
+   "addons/leads/cockpit.py",
+   "dialogs/call_dialog.py"
   ],
   "Call phone": [
    "addons/whatsapp/template_editor.py"
@@ -3155,6 +3177,9 @@
   ],
   "Call us": [
    "widgets/settings_panel.py"
+  ],
+  "Call {name}": [
+   "dialogs/call_dialog.py"
   ],
   "Callers hear the answer a second or two after they stop speaking, and can talk over the agent to stop it.": [
    "addons/whatsapp/settings_voice.py"
@@ -4074,6 +4099,7 @@
    "addons/whatsapp/thread.py",
    "dialogs/answer_dialog.py",
    "dialogs/base.py",
+   "dialogs/call_dialog.py",
    "dialogs/completion_dialog.py",
    "dialogs/component_install.py",
    "dialogs/file_viewer.py",
@@ -6498,6 +6524,9 @@
   "Every BOQ you've made, newest first. Pick one to open it here and carry on with a follow-up — the earlier prompts and the document it produced come with it.": [
    "addons/boq/history.py"
   ],
+  "Every call you noted, from Leads and from Inquiry.": [
+   "dialogs/call_dialog.py"
+  ],
   "every comment": [
    "addons/whatsapp/settings_comments.py"
   ],
@@ -8367,6 +8396,9 @@
   "How it was received, and who got what.": [
    "addons/whatsapp/campaign_detail.py"
   ],
+  "How it went": [
+   "dialogs/call_dialog.py"
+  ],
   "How it will look": [
    "addons/whatsapp/send_template_dialog.py",
    "addons/whatsapp/template_editor.py"
@@ -8482,6 +8514,9 @@
   ],
   "I couldn't find an exact local answer for that in the guide. You can run an AI diagnosis across your recent logs, or contact our support team.": [
    "widgets/support_panel.py"
+  ],
+  "I didn't call": [
+   "dialogs/call_dialog.py"
   ],
   "I didn't get an answer back that time. Try asking again, or use Contact the team.": [
    "widgets/support_panel.py"
@@ -8668,6 +8703,12 @@
   "In": [
    "addons/whatsapp/settings_calls.py"
   ],
+  "In 3 days": [
+   "dialogs/call_dialog.py"
+  ],
+  "In a week": [
+   "dialogs/call_dialog.py"
+  ],
   "In appeal": [
    "addons/whatsapp/templates_page.py"
   ],
@@ -8770,6 +8811,9 @@
   ],
   "Inquiries received": [
    "addons/inquiry/panel.py"
+  ],
+  "Inquiry": [
+   "dialogs/call_dialog.py"
   ],
   "Inquiry ID mm": [
    "addons/step/dialog.py"
@@ -9348,6 +9392,9 @@
    "addons/leads/company_panel.py",
    "addons/leads/person.py"
   ],
+  "Last call {day}: {outcome}": [
+   "addons/inquiry/drawer.py"
+  ],
   "Last check {when}.": [
    "addons/email/panel.py"
   ],
@@ -9422,6 +9469,7 @@
   ],
   "Leads": [
    "addons/whatsapp/ad_results.py",
+   "dialogs/call_dialog.py",
    "widgets/panel_base.py"
   ],
   "Leads & Outreach": [
@@ -10130,6 +10178,9 @@
   ],
   "Mark as already quoted": [
    "addons/inquiry/dialog.py"
+  ],
+  "Mark as called back": [
+   "dialogs/call_dialog.py"
   ],
   "Mark as lost": [
    "addons/inquiry/dialog.py",
@@ -11089,6 +11140,7 @@
   "No": [
    "(built-in)",
    "addons/inquiry/quotation.py",
+   "dialogs/call_dialog.py",
    "widgets/home_panel.py"
   ],
   "no": [
@@ -11123,7 +11175,8 @@
    "addons/boq/dialog.py"
   ],
   "No answer": [
-   "addons/whatsapp/flow_model.py"
+   "addons/whatsapp/flow_model.py",
+   "dialogs/call_dialog.py"
   ],
   "No answers to read": [
    "addons/inquiry/dialog.py"
@@ -11148,6 +11201,9 @@
   ],
   "No call has been answered by the AI yet.": [
    "addons/whatsapp/settings_voice.py"
+  ],
+  "No calls noted yet. Press Call on a person, a company or an invoice.": [
+   "dialogs/call_dialog.py"
   ],
   "No calls yet.": [
    "addons/whatsapp/settings_calls.py"
@@ -11653,6 +11709,9 @@
   ],
   "Nobody is in this sequence yet. “Add to sequence” on People sends touch 1 and enrols them.": [
    "addons/leads/sequences_page.py"
+  ],
+  "Nobody is waiting for a call back.": [
+   "dialogs/call_dialog.py"
   ],
   "Nobody to remind.": [
    "addons/whatsapp/shop_payments.py"
@@ -12310,7 +12369,8 @@
    "addons/whatsapp/settings_webhooks.py"
   ],
   "On a date": [
-   "addons/whatsapp/autos_page.py"
+   "addons/whatsapp/autos_page.py",
+   "dialogs/call_dialog.py"
   ],
   "on average": [
    "addons/whatsapp/flow_results.py"
@@ -16313,6 +16373,7 @@
    "addons/whatsapp/settings_voice.py",
    "addons/whatsapp/shop_products.py",
    "addons/whatsapp/shop_settings.py",
+   "dialogs/call_dialog.py",
    "widgets/settings_panel.py"
   ],
   "Save a copy": [
@@ -18201,6 +18262,9 @@
   ],
   "Spent so far": [
    "addons/whatsapp/ads_page.py"
+  ],
+  "Spoke": [
+   "dialogs/call_dialog.py"
   ],
   "Spreadsheet": [
    "widgets/files_panel.py"
@@ -20657,6 +20721,9 @@
    "addons/whatsapp/settings_calls.py",
    "addons/whatsapp/settings_team.py"
   ],
+  "To call back": [
+   "dialogs/call_dialog.py"
+  ],
   "To read a DWG drawing Prism needs a free converter.": [
    "addons/boq/converter_dialog.py"
   ],
@@ -20691,6 +20758,7 @@
    "widgets/panel_base.py"
   ],
   "today": [
+   "dialogs/call_dialog.py",
    "widgets/home_panel.py"
   ],
   "Today's limit for this address is used up. Raise it in Pace and limits, or send tomorrow.": [
@@ -20703,7 +20771,11 @@
    "prospector/phones.py"
   ],
   "tomorrow": [
+   "dialogs/call_dialog.py",
    "widgets/home_panel.py"
+  ],
+  "Tomorrow": [
+   "dialogs/call_dialog.py"
   ],
   "Tone": [
    "addons/whatsapp/agent_profile.py",
@@ -22016,6 +22088,9 @@
   "What to show": [
    "addons/whatsapp/flow_steps_more.py"
   ],
+  "What was said (optional)": [
+   "dialogs/call_dialog.py"
+  ],
   "What was {deal} worth, in rupees?": [
    "addons/leads/deals_page.py"
   ],
@@ -22813,6 +22888,9 @@
   "Wrong answer": [
    "addons/whatsapp/flow_model.py"
   ],
+  "Wrong number": [
+   "dialogs/call_dialog.py"
+  ],
   "Wrote the leads sheet and the hot list (xlsx), plus outreach.csv, to that folder.": [
    "addons/leads/workbench.py"
   ],
@@ -22857,6 +22935,9 @@
    "addons/inquiry/dialog.py",
    "addons/whatsapp/chat.py",
    "widgets/panel_base.py"
+  ],
+  "yesterday": [
+   "dialogs/call_dialog.py"
   ],
   "Yet to quote": [
    "addons/inquiry/documents.py"
@@ -23098,6 +23179,9 @@
   ],
   "Your company's sign-in page is opening in your browser. Sign in there, then come back — this window notices by itself.": [
    "addons/whatsapp/settings_sso.py"
+  ],
+  "Your computer's calling app has the number. When you hang up, note how it went.": [
+   "dialogs/call_dialog.py"
   ],
   "Your computer's time. Prism's service publishes it, so this computer does not need to be on.": [
    "addons/whatsapp/posts_ui.py"

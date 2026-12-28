@@ -323,6 +323,14 @@ def _config_is_never_the_real_one(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _call_history_is_never_the_real_one(tmp_path_factory, monkeypatch):
+    """The calls noted after pressing Call live in ~/Documents/Prism Calls (call_log.py). A test keeps them in a throwaway folder."""
+    import call_log
+    monkeypatch.setattr(call_log, "DEFAULT_DIR", str(tmp_path_factory.mktemp("calls")))
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _leads_run_direct_by_default(request, monkeypatch):
     """Leads & Outreach runs on the credit pool: every paid lookup goes to
     Prism's licence server, which holds the provider keys (prospector/gateway.py).

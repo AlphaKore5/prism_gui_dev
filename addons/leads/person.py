@@ -421,6 +421,7 @@ class PersonPanel(QWidget):
     taskRequested = Signal(object, str, str)       # lead, text, due (ISO date or "")
     taskDoneRequested = Signal(object, str, bool)  # lead, task id, done
     logRequested = Signal(object, str, str)        # lead, kind (contacts.LOGGED), text
+    callRequested = Signal(object)                 # lead: dial their number and note the call
     editRequested = Signal(object, dict)           # lead, {field: value}
     flagRequested = Signal(object)                 # lead
     deleteRequested = Signal(object)               # lead
@@ -1341,10 +1342,8 @@ class PersonPanel(QWidget):
             QDesktopServices.openUrl(QUrl(f"mailto:{email}"))
 
     def _call(self) -> None:
-        phone = _text(self.view.lead.phone) if self.view is not None else ""
-        if phone:
-            QDesktopServices.openUrl(QUrl("tel:" + "".join(ch for ch in phone
-                                                           if ch.isdigit() or ch == "+")))
+        if self.view is not None and _text(self.view.lead.phone):
+            self.callRequested.emit(self.view.lead)
 
     def _save(self) -> None:
         if self.view is not None:
