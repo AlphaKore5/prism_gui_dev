@@ -37,7 +37,8 @@ SAVE_MS = 1200
 def trigger_types() -> list:
     return [("keyword", i18n.t("A keyword is sent")), ("first_message", i18n.t("A new customer's first message")),
             ("default", i18n.t("Any message nothing else answers")), ("regex", i18n.t("A message that matches a pattern")),
-            ("ad", i18n.t("A click on a click-to-WhatsApp ad")), ("button", i18n.t("A template button is pressed"))]
+            ("ad", i18n.t("A click on a click-to-WhatsApp ad")), ("button", i18n.t("A template button is pressed")),
+            ("resolved", i18n.t("A chat is resolved (a satisfaction survey)"))]
 
 
 class TriggerDialog(PrismDialog):
@@ -81,6 +82,13 @@ class TriggerDialog(PrismDialog):
         self.payload.setMinimumHeight(38)
         self.payload_box = ui.field(i18n.t("Button payload"), self.payload, i18n.t("The payload you gave the template's button."))
         self.body.addWidget(self.payload_box)
+        self.resolved_by = QComboBox()
+        self.resolved_by.setMinimumHeight(38)
+        self.resolved_by.addItem(i18n.t("a person resolves it"), "person")
+        self.resolved_by.addItem(i18n.t("a person resolves it, or the system closes a quiet chat"), "any")
+        self.resolved_by.setCurrentIndex(max(self.resolved_by.findData(trigger.get("by") or "person"), 0))
+        self.resolved_box = ui.field(i18n.t("After"), self.resolved_by, i18n.t("Only while the customer's 24-hour window is open, and never for someone who opted out."))
+        self.body.addWidget(self.resolved_box)
         self.kind.activated.connect(lambda _i: self._show())
         self.keywords.textChanged.connect(lambda _t: self._show())
         self.link_btn = C.button(i18n.t("Get a link and QR code for this word"), "tertiary", "link", on_click=self._link)
@@ -108,6 +116,7 @@ class TriggerDialog(PrismDialog):
         self.pattern_box.setVisible(k == "regex")
         self.ads_box.setVisible(k == "ad")
         self.payload_box.setVisible(k == "button")
+        self.resolved_box.setVisible(k == "resolved")
         self.link_box.setVisible(k == "keyword" and bool(self._words()))
 
     def value(self) -> dict:
@@ -121,6 +130,8 @@ class TriggerDialog(PrismDialog):
             return {"type": k, "ad_ids": split(self.ads.text())}
         if k == "button":
             return {"type": k, "payload": self.payload.text().strip()}
+        if k == "resolved":
+            return {"type": k, "by": self.resolved_by.currentData()}
         return {"type": k}
 
 
