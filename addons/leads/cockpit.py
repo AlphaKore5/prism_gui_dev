@@ -1042,6 +1042,7 @@ class LeadsCockpit(QWidget):
     # 23-Sep-2026. removedRequested: the rail's "N removed", to restore.
     removeRequested = Signal(list)
     removedRequested = Signal()
+    dncRequested = Signal()                 # the rail's "Do not contact", to see and edit the list
     callHistoryRequested = Signal()
     importRequested = Signal(str)           # "contacts" | "accounts" | "check" (Check a list)
     tabChanged = Signal(str)                # "total" | "net_new" | "saved"
@@ -1201,6 +1202,20 @@ class LeadsCockpit(QWidget):
         self._removed_link.clicked.connect(lambda _=False: self.removedRequested.emit())
         self._removed_link.hide()
         lay.addWidget(self._removed_link, 0, Qt.AlignRight)
+        # The people Prism will never e-mail (suppression.py). Always there: an empty list
+        # is still where an owner goes to add someone who said stop.
+        self._dnc_link = QPushButton(i18n.t("Do not contact"))
+        self._dnc_link.setObjectName("dncLink")
+        self._dnc_link.setCursor(Qt.PointingHandCursor)
+        self._dnc_link.setToolTip(i18n.t("People Prism will never e-mail. See the list, add someone "
+                                         "who asked to stop, or import one."))
+        self._dnc_link.setStyleSheet(
+            f"QPushButton#dncLink{{background:transparent;border:none;"
+            f"color:{theme.NEUTRAL[600]};padding:0px 2px;font-size:12px;"
+            f"font-weight:500;text-align:right;}}"
+            f"QPushButton#dncLink:hover{{color:{theme.TEXT};text-decoration:underline;}}")
+        self._dnc_link.clicked.connect(lambda _=False: self.dncRequested.emit())
+        lay.addWidget(self._dnc_link, 0, Qt.AlignRight)
 
         self._search_slot = QVBoxLayout()
         self._search_slot.setContentsMargins(0, 0, 0, 0)
@@ -1280,6 +1295,13 @@ class LeadsCockpit(QWidget):
         n = max(0, int(n or 0))
         self._removed_link.setText(i18n.t("{n} removed · Restore").format(n=f"{n:,}"))
         self._removed_link.setVisible(n > 0)
+
+    def set_dnc_count(self, n: int) -> None:
+        """How many are on the do-not-contact list — the rail's link, which says so once
+        somebody is."""
+        n = max(0, int(n or 0))
+        self._dnc_link.setText(i18n.t("Do not contact · {n}").format(n=f"{n:,}") if n
+                               else i18n.t("Do not contact"))
 
     def set_counts(self, counts: dict) -> None:
         """The three tabs' counts, {"total", "net_new", "saved"}."""
@@ -3152,18 +3174,33 @@ class LeadsCockpit(QWidget):
 
     # ── gallery (the card view) ────────────────────────────────────────────────
     def _fill_gallery(self):
-        self._grid.clear()
-        self._card_cbs = {}
         # Cards follow the table's row order, so Sort means the same thing in
         # both views.
         order = [self._table.item(r, _C_TICK).data(Qt.UserRole)
                  for r in range(self._table.rowCount())
                  if self._table.item(r, _C_TICK) is not None]
-        self._grid.add_all([self._card_for(i, self._dossiers[i])
-                            for i in order if i not in self._hidden])
+        self._grid.fill([self._spec_for(i, self._dossiers[i]) for i in order if i not in self._hidden],
+                        self._new_row)
+        self._card_cbs = {}
+        for row in self._grid.rows():
+            self._card_cbs[row.key] = row.check
+            self._arm_row_mobile(row)
 
     def _card_for(self, idx: int, dos) -> QWidget:
-        """One result as a row (result_rows.ResultRow): who, why they are worth a look, their pills, and what to do with them."""
+        """One result as a new row."""
+        return self._new_row(self._spec_for(idx, dos))
+
+    def _new_row(self, spec) -> QWidget:
+        row = RR.ResultRow(spec)
+        row.mobile_button = next((b for b, a in zip(row.buttons, spec.actions) if a[0] == "Get mobile number"), None)
+        self._arm_row_mobile(row)
+        row.clicked.connect(self._card_clicked)
+        row.toggled.connect(lambda i, on: self._set_checked(i, on))
+        return row
+
+    def _spec_for(self, idx: int, dos):
+        """What one result's row says (result_rows.ResultRow): who, why they are worth a look, their pills, and what
+        to do with them. Actions are called with the row's key, so a row widget can be shown again for someone else."""
         lead = dos.lead
         draft = self._draft_by.get(id(dos))
         person = self._people[idx] if self._pooled and idx < len(self._people) else None
@@ -3185,29 +3222,18 @@ class LeadsCockpit(QWidget):
             pills.append(("why-now", "info"))
         if person is not None and person.saved:
             pills.append((person.stage or "Saved", "ok"))
-        from prospector import apollo
-        if apollo.no_email_here(lead):
-            pills.append((i18n.t("No e-mail at Apollo"), "warn"))
-        actions = [("Open", True, lambda _=False, i=idx: self._card_clicked(i))]
+        actions = [("Open", True, self._card_clicked)]
         if person is not None and not person.saved:
-            actions.append(("Save", False, lambda _=False, d=dos: self.saveContactsRequested.emit([d])))
+            actions.append(("Save", False, lambda i: self.saveContactsRequested.emit([self._dossiers[i]])))
         if status == "No email":
-            actions.append((FIND_EMAIL, False, lambda _=False, d=dos: self.emailsRequested.emit([d])))
+            actions.append((FIND_EMAIL, False, lambda i: self.emailsRequested.emit([self._dossiers[i]])))
         from prospector import mobiles
-        wants_mobile = mobiles.needs_mobile(lead)
-        if wants_mobile:
-            actions.append(("Get mobile number", False,
-                            lambda _=False, d=dos: self.mobilesRequested.emit([d])))
-        row = RR.ResultRow(RR.RowSpec(
+        if mobiles.needs_mobile(lead):
+            actions.append(("Get mobile number", False, lambda i: self.mobilesRequested.emit([self._dossiers[i]])))
+        return RR.RowSpec(
             key=idx, name=lead.name or "(no name)", company=lead.company or "", subline=subline, pills=pills,
-            actions=actions, checked=idx in self._checked,
-            tooltip=" — ".join(p for p in (lead.name, lead.company) if p)))
-        row.mobile_button = row.buttons[-1] if wants_mobile else None
-        self._arm_row_mobile(row)
-        row.clicked.connect(self._card_clicked)
-        row.toggled.connect(lambda i, on: self._set_checked(i, on))
-        self._card_cbs[idx] = row.check
-        return row
+            actions=actions, checked=idx in self._checked, by_key=True,
+            tooltip=" — ".join(p for p in (lead.name, lead.company) if p))
 
     def _card_clicked(self, idx: int) -> None:
         if 0 <= idx < len(self._dossiers):
@@ -4085,6 +4111,7 @@ class LeadsWorkspace(QWidget):
     stageRequested = Signal(list, str)
     removeRequested = Signal(list)
     removedRequested = Signal()
+    dncRequested = Signal()
     openSessionRequested = Signal(str)
     useSavedSearchRequested = Signal(str)
     deleteSavedSearchRequested = Signal(str)
@@ -4116,7 +4143,7 @@ class LeadsWorkspace(QWidget):
                      "exportRequested", "saveListRequested", "sequenceRequested",
                      "qualifyRequested",
                      "saveContactsRequested", "stageRequested", "removeRequested",
-                     "removedRequested", "importRequested", "callHistoryRequested", "tabChanged",
+                     "removedRequested", "dncRequested", "importRequested", "callHistoryRequested", "tabChanged",
                      "pageRequested", "sortChanged", "queryChanged",
                      "settingsRequested", "saveSearchRequested",
                      "findPrepareRequested", "starterPicked"):
