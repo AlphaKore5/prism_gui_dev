@@ -146,8 +146,25 @@ class WhatsAppWorkbench(QWidget):
         from addons.whatsapp import sso_state
         sso_state.NOTIFY.required.connect(self._on_sign_in_required)  # the workspace asks everyone to sign in with the company account
         self._select(_INBOX)
+        from addons.whatsapp.calls_ui import CallsWatcher
+        self._ring_watch = CallsWatcher(self)                  # a customer ringing on WhatsApp, noticed while this screen is open
+        self._ring_watch.ringing.connect(self._on_ring)
+        self._ring_dialog = None
         from addons.whatsapp import ui
         ui.call(self, "usage/plan", {}, done=self._apply_plan, failed=lambda _m, _d: None)
+
+    def _on_ring(self, call: dict) -> None:
+        from PySide6.QtWidgets import QApplication
+        from addons.whatsapp.calls_ui import IncomingCallDialog
+        if self._ring_dialog is not None:
+            self._ring_dialog.close()
+        dlg = IncomingCallDialog(call, self)
+        dlg.setModal(False)
+        dlg.finished.connect(lambda _r: setattr(self, "_ring_dialog", None))
+        self._ring_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        QApplication.beep()
 
     def _apply_plan(self, reply: dict) -> None:
         """Lock the tabs this plan does not include: a lock icon, and a tooltip naming the plan that has it."""
@@ -156,6 +173,10 @@ class WhatsAppWorkbench(QWidget):
         have = set((reply or {}).get("features") or [])
         cat = (reply or {}).get("catalogue") or {}
         self._plan_reply = dict(reply or {})
+        if have:
+            self._ring_watch.available = "calling" in have               # a plan without calling does not ask the service about rings
+            if not self._ring_watch.available:
+                self._ring_watch.stop()
         self.planChanged.emit(self._plan_reply)
         was_locked = self._current in self._locked_tabs
         self._locked_tabs = []
@@ -376,8 +397,10 @@ class WhatsAppWorkbench(QWidget):
         page = self._pages.get(self._current)
         if page is not None:
             page.activate()
+        self._ring_watch.start()
 
     def deactivate(self):
+        self._ring_watch.stop()
         page = self._pages.get(self._current)
         if page is not None and hasattr(page, "deactivate"):
             page.deactivate()

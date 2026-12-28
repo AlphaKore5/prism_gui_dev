@@ -58,6 +58,15 @@ def count_text(n) -> str:
     return "{:,}".format(n)
 
 
+def csat_words(csat) -> str:
+    """One line on the satisfaction scores customers gave in the range (the survey flow in Automations > Library writes them)."""
+    c = csat or {}
+    if not c.get("count"):
+        return i18n.t("No one has rated a chat in this range. The ready-made survey flow (Automations, Library) asks after each resolved chat.")
+    return i18n.t("Customers rated {avg} out of 5 across {n} chats; {pct}% gave a 4 or a 5.").format(
+        avg=("%.1f" % c.get("average", 0)), n=count_text(c.get("count")), pct=round(c.get("happy_pct") or 0))
+
+
 def duration_text(seconds) -> str:
     if seconds is None:
         return "—"
@@ -252,6 +261,8 @@ class AnalyticsPage(QWidget):
             oc.addWidget(w)
         self.handoffs = C.label("", level="SUPPORT", colour=theme.NEUTRAL[600], wrap=True)
         oc.addWidget(self.handoffs)
+        self.csat = C.label("", level="SUPPORT", colour=theme.NEUTRAL[600], wrap=True)
+        oc.addWidget(self.csat)
         oc.addStretch(1)
         row.addWidget(card, stretch=2)
         col.addLayout(row)
@@ -323,6 +334,7 @@ class AnalyticsPage(QWidget):
         self.opt_now.setText(i18n.t("Right now {a} of your {b} contacts can be messaged and {c} have opted out.").format(
             a=count_text(now.get("opted_in")), b=count_text(now.get("contacts")), c=count_text(now.get("opted_out"))))
         self.handoffs.setText(i18n.t("{n} chats are open right now.").format(n=count_text(reply.get("open_chats"))))
+        self.csat.setText(csat_words(reply.get("csat")))
         self.team_table.set_rows([[a["name"], count_text(a["replies"]), count_text(a["chats"]), count_text(a["resolved"]), count_text(a["open_now"]),
                                    duration_text(a.get("avg_reply_seconds"))] for a in reply.get("agents") or []], i18n.t("No one has replied in this range."))
         self.campaign_table.set_rows([[c["name"], count_text(c["sent"]), "%s%%" % round((c.get("rates") or {}).get("delivered", 0)), "%s%%" % round((c.get("rates") or {}).get("read", 0)),

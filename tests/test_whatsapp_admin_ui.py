@@ -97,7 +97,7 @@ def button(widget, text):
 def test_the_settings_page_has_its_sections_and_builds_each_only_when_opened(served):
     from addons.whatsapp import settings as S
     page = S.SettingsPage({})
-    assert [b.text() for b in page._buttons.values()] == ["Connection", "Test message", "Team and inbox", "Quick replies", "Media library", "Tags and attributes", "Opt-in and opt-out", "Notifications", "Business profile", "Plan and usage", "Links and QR", "Blue tick", "Stores", "Developers", "Audit log", "Single sign-on", "Branding and resellers"]
+    assert [b.text() for b in page._buttons.values()] == ["Connection", "Instagram and Messenger", "Comment to DM", "Calling", "AI voice agent", "Test message", "Team and inbox", "Quick replies", "Media library", "Tags and attributes", "Opt-in and opt-out", "Notifications", "Business profile", "Plan and usage", "Links and QR", "Blue tick", "Stores", "Developers", "Audit log", "Single sign-on", "Branding and resellers"]
     assert list(page._sections) == ["connection"]
     page.show_section("stores")
     assert set(page._sections) == {"connection", "stores"}
