@@ -4363,7 +4363,7 @@
   "Search failed: {error}": "खोज विफल: {error}",
   "Search fields": "खोज फ़ील्ड",
   "Search filters": "खोज फ़िल्टर",
-  "Search for NEW people who match these filters — this spends searches (Exa) or credits (Apollo). No e-mail lookups and no Groq: tick rows afterwards and press Find e-mails when you want addresses.": "इन फ़िल्टर से मेल खाने वाले NEW लोगों को खोजें — इसमें खोजें (Exa) या क्रेडिट (Apollo) खर्च होंगे। कोई ई-मेल लुकअप नहीं और कोई Groq नहीं: बाद में पंक्तियों पर टिक करें और पते चाहिए तो ईमेल खोजें दबाएं।",
+  "Search for NEW people who match these filters. Tick rows afterwards and press Find e-mails when you want addresses.": "इन फ़िल्टर से मेल खाने वाले नए लोग खोजें। पते चाहिए हों तो बाद में पंक्तियाँ चुनें और ईमेल खोजें दबाएँ।",
   "Search inquiries…": "पूछताछ खोजें…",
   "Search name or number": "नाम या नंबर खोजें",
   "Search name, number, company or email": "नाम, नंबर, कंपनी या ईमेल खोजें",
@@ -6476,7 +6476,14 @@
   "Found {f} of {a} people — {e} with an e-mail.": "{a} में से {f} लोग मिले — {e} के साथ ई-मेल।",
   "For {n} of them no address is ready: you get the name only.": "इनमें से {n} का ई-मेल पता तैयार नहीं है: उनके लिए सिर्फ़ नाम मिलेगा।",
   "Nothing on your rate list matches what they wrote. Pick the item yourself.": "उन्होंने जो लिखा है, वह आपकी रेट लिस्ट की किसी चीज़ से नहीं मिलता। आइटम खुद चुनें।",
-  "Pick the item…": "आइटम चुनें…"
+  "Pick the item…": "आइटम चुनें…",
+  "First the full name of {h} of them is opened — {p} each, up to {c}. That is charged even if no number turns up.": "पहले उनमें से {h} का पूरा नाम खोला जाता है — हर एक {p}, कुल {c} तक। नंबर न मिले तब भी इसका शुल्क लगता है।",
+  "First the full name of {h} of them is opened, about one Apollo credit each, even if no number turns up.": "पहले उनमें से {h} का पूरा नाम खोला जाता है, हर एक लगभग एक Apollo क्रेडिट, नंबर न मिले तब भी।",
+  "First the full name of {h} of them is opened, about ₹{p} each, even if no number turns up.": "पहले उनमें से {h} का पूरा नाम खोला जाता है, हर एक लगभग ₹{p}, नंबर न मिले तब भी।",
+  "No mobile number could be looked up for them.": "उनके लिए मोबाइल नंबर नहीं खोजा जा सका।",
+  "Opening {n} names first…": "पहले {n} नाम खोले जा रहे हैं…",
+  "Opens their full name first, then looks up the number.": "पहले उनका पूरा नाम खुलता है, फिर नंबर खोजा जाता है।",
+  "Not a listed industry. It is searched as plain words.": "यह सूची का उद्योग नहीं है। इसे सादे शब्दों की तरह खोजा जाएगा।"
  },
- "count": 6481
+ "count": 6488
 }

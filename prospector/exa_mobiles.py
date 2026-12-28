@@ -65,7 +65,7 @@ def in_india(country: str) -> bool:
 def ready(lead) -> bool:
     """A person Exa can be asked about: a name and a company, no mobile yet, not a half-named preview."""
     from .mobiles import checked_on, has_mobile
-    return (lead is not None and not apollo.is_preview(lead) and not has_mobile(lead) and not checked_on(lead)
+    return (lead is not None and not apollo.is_half_named(lead) and not has_mobile(lead) and not checked_on(lead)
             and len(name_tokens(getattr(lead, "name", ""))) >= 1
             and bool(str(getattr(lead, "company", "") or "").strip()))
 

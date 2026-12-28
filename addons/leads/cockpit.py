@@ -119,10 +119,9 @@ def needs_reveal(dos) -> bool:
 def needs_phone(dos) -> bool:
     """True while "Find phones" still has something to do for this lead: they have
     no phone of any kind and work somewhere a company's number can be looked up.
-    A lead that came with a number, or has one already, is left as it is."""
+    A lead that came with a number, or has one already, is left as it is. An Apollo preview row counts too:
+    the lookup asks by company alone, so it needs neither the full name nor the e-mail (the owner, 28-Dec-2026)."""
     from prospector import phones
-    if needs_reveal(dos):
-        return False
     return phones.needs_phone(getattr(dos, "lead", None))
 
 
@@ -2991,7 +2990,8 @@ class LeadsCockpit(QWidget):
         """Get mobile numbers: armed when someone ticked can be looked up and the month has numbers
         left. Disabled, the tooltip says WHY — never a silent grey button."""
         from prospector import mobiles
-        can = [d for d in picked if mobiles.can_ask(getattr(d, "lead", None))]
+        can = [d for d in picked if mobiles.can_ask(getattr(d, "lead", None))
+               or mobiles.needs_name_first(getattr(d, "lead", None))]
         if not picked:
             why = i18n.t("Tick the people you want a mobile number for.")
         elif not can:
@@ -3228,7 +3228,8 @@ class LeadsCockpit(QWidget):
         if status == "No email":
             actions.append((FIND_EMAIL, False, lambda i: self.emailsRequested.emit([self._dossiers[i]])))
         from prospector import mobiles
-        if mobiles.needs_mobile(lead):
+        # can_ask, not needs_mobile: a full name with no company website can still be looked up (28-Dec-2026).
+        if mobiles.can_ask(lead) or mobiles.needs_name_first(lead):
             actions.append(("Get mobile number", False, lambda i: self.mobilesRequested.emit([self._dossiers[i]])))
         return RR.RowSpec(
             key=idx, name=lead.name or "(no name)", company=lead.company or "", subline=subline, pills=pills,

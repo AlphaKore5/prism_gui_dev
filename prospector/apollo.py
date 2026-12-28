@@ -391,6 +391,11 @@ def _flag(value):
     return str(value).strip().lower() not in ("false", "no", "0")
 
 
+def is_half_named(lead) -> bool:
+    """A preview whose surname is still cut (the free search has not named it either)."""
+    return is_preview(lead) and not (getattr(lead, "extra", None) or {}).get("free_name")
+
+
 def no_email_here(lead) -> bool:
     """True for a free-search card Apollo itself says it holds no e-mail for: opening it buys the name only."""
     return is_preview(lead) and (getattr(lead, "extra", None) or {}).get("apollo_has_email") is False
@@ -565,7 +570,8 @@ def _details(card: dict) -> dict:
 
 
 def search_people(spec, api_key, *, target=25, skip=None, stats=None, on_progress=None,
-                  max_pages=20, per_page=100, budget=None, transport=None, reveal=True) -> list:
+                  max_pages=20, per_page=100, budget=None, transport=None, reveal=True,
+                  on_rows=None) -> list:
     """Up to `target` people from Apollo who pass the whole spec, for at most
     `budget` credits (the target itself unless a caller says otherwise).
 
@@ -613,10 +619,13 @@ def search_people(spec, api_key, *, target=25, skip=None, stats=None, on_progres
 
     industries = [i for i in spec.industries.include if _text(i)] or [""]
     places = split_places(spec, len(industries)) or [""]
+    # Every word an industry goes by is its own search, the first word of each industry before any second one.
+    words = [filters.industry_words(i) or [""] for i in industries]
+    variants = [(ind, w[n]) for n in range(max(map(len, words))) for ind, w in zip(industries, words) if n < len(w)]
     searches = []
-    for ind in industries:
+    for ind, word in variants:
         for place in places:
-            body = params_for(spec, ind)
+            body = params_for(spec, word)
             if place:
                 body["person_locations"] = [place]       # this search is for this place alone
             searches.append({"industry": ind, "place": place, "body": body, "page": 0, "done": False})
@@ -705,7 +714,10 @@ def search_people(spec, api_key, *, target=25, skip=None, stats=None, on_progres
         # The Apollo way (the owner, 25-Nov-2026): search only. Up to `target` free cards come back as preview
         # rows; nobody is revealed and nothing is charged — the owner ticks who is worth a full name (reveal_leads).
         while len(queue) < target and page():
-            pass
+            if on_rows:
+                on_rows([_preview_of(c) for c in queue[:target]])        # shown as each page lands
+        if on_rows:
+            on_rows([_preview_of(c) for c in queue[:target]])
         counts["short_by"] = max(0, target - len(queue))
         return [_preview_of(c) for c in queue[:target]]
 

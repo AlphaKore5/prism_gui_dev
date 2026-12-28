@@ -88,8 +88,19 @@ def checked_on(lead) -> str:
 def needs_mobile(lead) -> bool:
     # An Apollo preview row (half a name) waits for Reveal: a mobile is bought by name.
     from . import apollo
-    return (lead is not None and not apollo.is_preview(lead) and not has_mobile(lead)
+    return (lead is not None and not apollo.is_half_named(lead) and not has_mobile(lead)
             and not checked_on(lead) and _who(lead) is not None)
+
+
+def needs_name_first(lead) -> bool:
+    """A free search card (half a name) that can be opened and then looked up: the reveal brings the full name
+    the mobile lookup needs, so "Get mobile number" does both, asking once (the owner, 28-Dec-2026)."""
+    from . import apollo
+    if lead is not None and (lead.extra or {}).get("free_name") and can_ask(lead):
+        return False                    # the name is already known: the number is asked for straight away
+    return (lead is not None and apollo.is_preview(lead) and bool((lead.extra or {}).get("apollo_id") or (lead.extra or {}).get("hunter_handle"))
+            and bool(str(getattr(lead, "company", "") or "").strip())
+            and not has_mobile(lead) and not checked_on(lead))
 
 
 def exa_on(cfg: dict | None = None) -> bool:

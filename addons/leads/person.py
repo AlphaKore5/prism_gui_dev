@@ -808,7 +808,7 @@ class PersonPanel(QWidget):
             self.mobile_checked = _label(i18n.t("No mobile found · checked {when}").format(
                 when=evidence.when(mobiles.checked_on(lead)) or i18n.t("recently")), "pMuted")
             col.addWidget(self.mobile_checked)
-        elif mobiles.needs_mobile(lead):
+        elif mobiles.can_ask(lead) or mobiles.needs_name_first(lead):
             self.find_mobile = _link(i18n.t("Get mobile number…"),
                                      lambda: self.enrichRequested.emit(self.view.row, ["mobile"]))
             col.addWidget(self.find_mobile)
@@ -817,6 +817,10 @@ class PersonPanel(QWidget):
                 self.find_mobile.setEnabled(False)
                 self.find_mobile.setToolTip(why_not)
                 note = _label(why_not, "pMuted")
+                note.setWordWrap(True)
+                col.addWidget(note)
+            elif mobiles.needs_name_first(lead):
+                note = _label(i18n.t("Opens their full name first, then looks up the number."), "pMuted")
                 note.setWordWrap(True)
                 col.addWidget(note)
         # Where they work now, once "Check who's moved" asked (prospector/moved.py, 3-Dec-2026).
@@ -1260,7 +1264,7 @@ class PersonPanel(QWidget):
             ("mobile", _mobile_why_not() or i18n.t(
                 "Mobile — their own mobile number (Exa first, then other sources; "
                 "a credit only for a number found)"),
-             mobiles.needs_mobile(lead) and not _mobile_why_not()),
+             (mobiles.can_ask(lead) or mobiles.needs_name_first(lead)) and not _mobile_why_not()),
             ("company", i18n.t("Company — website, size, revenue and HQ (one Exa search)"),
              bool(_text(lead.company) or _extra(lead, "website"))),
             ("qualify", i18n.t("Qualify — research, score and draft an opener (Groq and "

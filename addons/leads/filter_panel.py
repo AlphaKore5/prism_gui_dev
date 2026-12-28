@@ -35,6 +35,7 @@ import theme
 from widgets import controls as C
 from widgets import icons
 from addons.leads import plan_gate
+from prospector import industries
 from prospector.filters import (
     BAND_FACETS, CLOSED_FACETS, EMAIL_STATUS, FACET_LABELS, GUIDES_ONLY,
     HEADCOUNT, IMPORT_FACETS, INDUSTRY_SUGGESTIONS, LOCAL_FACETS,
@@ -204,7 +205,12 @@ def static_suggest(facet: str, text: str) -> list:
         return list(pool)
     first = [s for s in pool if s.casefold().startswith(fold)]
     then = [s for s in pool if fold in s.casefold() and not s.casefold().startswith(fold)]
-    return first + then
+    if facet != "industries":
+        return first + then
+    # Also the trade's other words ("garments" is Apparel & Fashion), then what a misspelling meant.
+    said = [s for s in industries.starting(fold) if s not in first]
+    found = first + said + [s for s in then if s not in said]
+    return found or industries.close(fold)
 
 
 def reveal_in_scroll(widget) -> None:
@@ -2005,6 +2011,8 @@ class FilterPanel(QWidget):
         offered = [s for s in offered if s]
         if name in _PLACE_FACETS:
             return self._place_rows(typed, offered, chosen)
+        if name == "industries":
+            return self._industry_rows(typed, offered, chosen)
         rows, seen = [], set(chosen)
         if fold not in seen:
             # The typed text leads — in the list's spelling when it names a
@@ -2020,6 +2028,24 @@ class FilterPanel(QWidget):
             if len(rows) >= _MAX_ROWS:
                 break
         return rows, ""
+
+    def _industry_rows(self, typed: str, offered: list, chosen: set):
+        """(rows, hint) for Industry. Enter takes the first row, so a tag leads whenever the text is one, begins
+        one or misspells one: a half-typed or misspelt word searched as it stands finds nobody. What was typed
+        stays on offer below, and the hint says when it is not a tag."""
+        fold = typed.casefold()
+        exact = next((s for s in offered if s.casefold() == fold), "")
+        known = set(industries.starting(fold)) | set(industries.close(fold))
+        meant = bool(exact) or any(s in known for s in offered)        # only a listed tag may jump the queue
+        tags = [s for s in offered if s.casefold() not in chosen]
+        if exact:
+            tags.sort(key=lambda s: s != exact)
+            return [(v, v) for v in tags[:_MAX_ROWS]], ""
+        own = [] if fold in chosen else [typed]
+        rows = tags[:_MAX_ROWS - len(own)]
+        rows = rows + own if meant else own + rows
+        hint = "" if tags else i18n.t("Not a listed industry. It is searched as plain words.")
+        return [(v, v) for v in rows], hint
 
     def _place_suggestions(self, typed: str) -> list:
         """What makes a typo a typo, not a new place: the map's suggestions for the half-typed text, or

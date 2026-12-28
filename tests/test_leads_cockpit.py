@@ -965,6 +965,7 @@ class _FakeSourceWorker:
         self.blocked = _FakeSignal()        # Apollo's plan/scope refusal
         self.companiesAsked = _FakeSignal()  # a group of an import's companies asked
         self.nothingNew = _FakeSignal()     # the search ran and found nobody new (5-Dec-2026)
+        self.partial = _FakeSignal()        # the people found so far, while it runs (28-Dec-2026)
         _FakeSourceWorker.made.append(self)
 
     def start(self):
