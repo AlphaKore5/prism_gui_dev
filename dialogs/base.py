@@ -40,6 +40,7 @@ profile.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
     QVBoxLayout, QWidget,
@@ -291,6 +292,29 @@ class PrismDialog(QDialog):
         root.addWidget(self.footer)
 
     # -- buttons ----------------------------------------------------------
+    def showEvent(self, event):                         # noqa: N802
+        super().showEvent(event)
+        self._fit_on_screen()
+
+    def _fit_on_screen(self, area=None):
+        """A window taller or wider than the screen loses its buttons behind the taskbar (a quotation on a laptop at 125%):
+        shrink it to fit and keep it on the screen. A window that already fits is left alone."""
+        if area is None:
+            screen = self.screen() or QGuiApplication.primaryScreen()
+            if screen is None:
+                return
+            area = screen.availableGeometry()
+        frame = self.frameGeometry()
+        edge_w = max(frame.width() - self.width(), 2)
+        edge_h = max(frame.height() - self.height(), 40)          # the title bar; not always known yet when first shown
+        width, height = min(self.width(), area.width() - edge_w), min(self.height(), area.height() - edge_h)
+        if (width, height) == (self.width(), self.height()):
+            return
+        self.setMinimumSize(min(self.minimumWidth(), width), min(self.minimumHeight(), height))
+        self.resize(width, height)
+        self.move(max(area.left(), min(frame.x(), area.left() + area.width() - width - edge_w)),
+                  max(area.top(), min(frame.y(), area.top() + area.height() - height - edge_h)))
+
     def button(self, text: str, variant: str = "secondary",
                icon_name: str = "", on_click=None, tooltip: str = "",
                small: bool = False):

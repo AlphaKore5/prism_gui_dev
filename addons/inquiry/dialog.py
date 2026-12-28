@@ -58,12 +58,14 @@ from widgets import send_to_ai
 from widgets.loader import Loader
 import theme
 from dialogs.base import PrismDialog
-from addons.inquiry import autoquote, documents
+from addons.inquiry import autoquote, customer_prices, documents, guardrail, buyer_details, mail_watch, po_scan, product_terms, quote_blocks
 from addons.inquiry.setup import (
     InquirySetupDialog, accounts_of, active_accounts_of, is_ready, settings_of,
 )
 from widgets import controls as C
 from workers import DraftWorker, InboxCheckWorker, POReadWorker, SendWorker
+from addons.inquiry.workers import MailWatchWorker
+import inquiry_config
 from addons.inquiry.pipeline_actions import PipelineActions, PipelineScreen
 
 # What each sorted category is called on screen. The engine's keys are English
@@ -1314,6 +1316,11 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         self._auth_failures: dict[str, int] = {}
         self._auto = QTimer(self)
         self._auto.timeout.connect(self._auto_check)
+        # The new-mail watch (mail_watch.py): one cheap question a minute per mailbox; new mail runs the same check the timer runs.
+        self._watch = mail_watch.Watch()
+        self._watch_worker = None
+        self._watcher = QTimer(self)
+        self._watcher.timeout.connect(self._watch_tick)
         self._apply_auto_interval()
 
         self.enter()
@@ -1433,6 +1440,7 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         """
         self._closed = True
         self._auto.stop()
+        self._watcher.stop()
         # Stop the mailbox walk as well as the workers: a queue with accounts
         # left in it would otherwise start a fresh worker from the done-signal
         # of the one being waited on.
@@ -1526,6 +1534,27 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
             self._auto.start(minutes * 60_000)
         else:
             self._auto.stop()
+        if self._settings().get("watch") and is_ready(self.cfg):
+            self._watcher.start(mail_watch.INTERVAL * 1000)
+        else:
+            self._watcher.stop()
+
+    def _watch_tick(self):
+        """A minute passed: ask the mailboxes whether anything new arrived (off the GUI thread); if so, check as the timer would. Quiet about everything else."""
+        if self._watch_worker is not None and self._watch_worker.isRunning():
+            return
+        if self._worker is not None and self._worker.isRunning():
+            return
+        if not is_ready(self.cfg):
+            return
+        import time
+        self._watch_worker = MailWatchWorker(self._watch, inquiry_config.accounts_of(self.cfg), time.monotonic())
+        self._watch_worker.done.connect(self._watch_done)
+        self._watch_worker.start()
+
+    def _watch_done(self, addresses: list):
+        if addresses:
+            self._auto_check()
 
     def _auto_toggled(self, on: bool):
         settings = self._settings()
@@ -2197,8 +2226,10 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         path = self._po_file(item)
         if path:
             try:
-                text = po.text_from(path)
+                text, scanned = po_scan.read(path)
                 source = os.path.basename(path)
+                if scanned:
+                    source += " (" + i18n.t(po_scan.SCAN_LABEL) + ")"
             except Exception as e:          # noqa: BLE001 — POError carries advice
                 advice = str(e)
         elif getattr(item.message, "body", "").strip():
@@ -2789,6 +2820,7 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         # has not been filed yet.
         self._chase_automatically()
         self._auto_quote(result)
+        self._pull_indiamart_after_check()
 
     # ── quoting by code, without a person ────────────────────────────────
     def _auto_quote(self, result):
@@ -2808,12 +2840,13 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
             self._explain(str(e))
             return
         register = CB.get_register()
+        rules = customer_prices.load(self._root())
         queue = []
         for item in result.new_inquiries:
             row = register.find(self._register_rows, item.inquiry_no)
             if row is None or (row.get("Quotation no") or "").strip():
                 continue
-            plan = autoquote.plan(row, items, getattr(item, "message", None))
+            plan = autoquote.plan(row, items, getattr(item, "message", None), rules)
             if plan.ok and row.get("Email"):
                 queue.append((row, plan))
             else:
@@ -2856,6 +2889,18 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         settings = self._settings()
         quote = autoquote.build_quotation(self.cfg, row, self._register_rows, plan.lines,
                                           autoquote.numbers_in_use(self._root()))
+        if guardrail.big_order(guardrail.of(self.cfg), quote.total):
+            # Over the amount the owner asked to look at twice: it waits in "To quote" with the reason on the row.
+            row["Notes"] = ((row.get("Notes") or "") + " " + autoquote.held_note(
+                i18n.t("the total is above the amount you asked to check before sending"))).strip()
+            self._auto_next()
+            return
+        buyer_details.apply(quote, row, buyer_details.recall(self._root(), row))
+        entries = product_terms.load(self._root())
+        product_terms.apply(quote, product_terms.for_items(entries, [r.item for r in plan.requests]))
+        product_terms.fill_hsn(quote.lines, [r.item for r in plan.requests], entries)
+        quote.blocks = quote_blocks.blocks(quote_blocks.of(self.cfg), [r.item for r in plan.requests], quote.total,
+                                           lambda v: quoting.indian_currency(v).removesuffix(".00"))
         folder = row.get("Folder", "") or self._paths().root
         try:
             os.makedirs(folder, exist_ok=True)

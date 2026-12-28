@@ -90,7 +90,7 @@ class TheQuotationPDF(unittest.TestCase):
         text = self._text(pdf_path)
         for expected in ("Acme Springs", "QTN/26-27/0001", "INQ/26-27/0008",
                          "SS Locker 8 Comp", "7,80,000.00", "9,20,400.00",
-                         "3 weeks", "50% advance", "Ravi Patel", "13-10-2026"):
+                         "3 weeks", "50% advance", "Ravi Patel", "13-Oct-2026"):
             self.assertIn(expected, text, expected)
 
     def test_customer_text_is_escaped_not_rendered(self):
@@ -102,7 +102,8 @@ class TheQuotationPDF(unittest.TestCase):
         page = documents.quotation_html(
             a_quote(discount_percent=Decimal(5), freight=Decimal(1500)),
             self.settings)
-        self.assertIn("Discount 5%", page)
+        self.assertIn("Discount", page)               # Tally's way (23-Dec-2026): the label, the rate in the Rate column, the amount
+        self.assertIn("5 %", page)
         self.assertIn("Freight", page)
 
     def test_the_customer_is_sent_the_pdf(self):

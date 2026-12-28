@@ -121,6 +121,7 @@ rtree==1.4.1
 runtype==0.5.3
 scipy==1.18.1
 SecretStorage==3.5.0
+segno==1.6.6
 selenium==4.53.0
 setuptools==84.2.1
 shapely==2.2.0

@@ -25,7 +25,7 @@ from datetime import date
 
 import core_bridge as CB
 import i18n
-from addons.inquiry import documents
+from addons.inquiry import customer_prices, documents
 from addons.inquiry.setup import settings_of
 
 
@@ -137,7 +137,7 @@ def picture_text(row: dict) -> str:
         return ""
 
 
-def plan(row: dict, items: list, message=None) -> Plan:
+def plan(row: dict, items: list, message=None, rules: list | None = None) -> Plan:
     """What would be quoted, and whether it may go without a person."""
     quoting = CB.get_quoting()
     text = inquiry_text(row, message)
@@ -157,9 +157,12 @@ def plan(row: dict, items: list, message=None) -> Plan:
         if not r.confident:
             out.reason = i18n.t("no quantity written next to {code}").format(code=r.item.code)
         qty = r.quantity if r.confident else quoting.to_decimal(1)
+        rate, basis = r.item.rate_for(qty), "rate list"
+        found = customer_prices.offer(rules or [], row.get("Email", ""), row.get("Customer", ""), r.item.code, rate)
+        if found:
+            rate, basis = found.rate, "customer price"
         out.lines.append(quoting.QuoteLine(
-            r.item.description or r.item.code, qty, r.item.unit,
-            r.item.rate_for(qty), r.item.hsn, basis="rate list"))
+            r.item.description or r.item.code, qty, r.item.unit, rate, r.item.hsn, basis=basis))
     return out
 
 
@@ -224,7 +227,8 @@ def packing_line(lines: list, settings: dict, quoting):
 
 
 def default_body(quote, settings: dict) -> str:
-    return i18n.t(
+    intro = (getattr(quote, "intro", "") or "").strip()
+    body = i18n.t(
         "Dear Sir,\n\nThank you for your enquiry. Our quotation "
         "{number} is attached, valid for {days} days.\n\n"
         "Delivery: {delivery}\nPayment: {payment}\n\n"
@@ -236,6 +240,12 @@ def default_body(quote, settings: dict) -> str:
         "{payment}", quote.terms.payment).replace(
         "{signature}", settings.get("signature", "") or
         settings.get("company", ""))
+    if intro:
+        # The product line's own sentence (product_terms.py) goes after the thank-you paragraph, in any language of the template.
+        parts = body.split("\n\n")
+        parts.insert(min(2, len(parts)), intro)
+        body = "\n\n".join(parts)
+    return body
 
 
 def covering_mail(quote, settings: dict) -> tuple[str, str]:

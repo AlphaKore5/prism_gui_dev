@@ -15,7 +15,7 @@ STDLIB ONLY, like the rest of the manifest layer.
 from __future__ import annotations
 
 from addons import names
-from addons.manifest import HOME, OK, RAIL, Addon
+from addons.manifest import HOME, OK, RAIL, Addon, Offer
 
 MANIFEST = Addon(
     key="whatsapp",
@@ -40,4 +40,7 @@ MANIFEST = Addon(
     run_prefixes=("WhatsApp — ", "/whatsapp "),
     # "Add to pipeline" in a chat's profile: it asks whoever keeps the sales pipeline (Leads & Outreach), by intent, so WhatsApp has no pipeline of its own.
     wants=(names.TRACK_DEAL, names.ADD_LEADS),
+    # Lets Email inquiry automation bring a customer's WhatsApp enquiry into its register: it hands over an intent name, this add-on
+    # answers with plain data (who wrote, when, what), and neither knows the other's modules.
+    offers=(Offer(names.CHAT_ENQUIRIES, "addons.whatsapp.contract:chat_enquiries", "Add from WhatsApp"),),
 )

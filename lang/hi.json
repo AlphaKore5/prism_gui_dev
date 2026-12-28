@@ -6478,7 +6478,9 @@
   "Source: Web": "स्रोत: Web",
   "Starting…": "शुरू हो रहा है…",
   "Found {f} of {a} people — {e} with an e-mail.": "{a} में से {f} लोग मिले — {e} के साथ ई-मेल।",
-  "For {n} of them no address is ready: you get the name only.": "इनमें से {n} का ई-मेल पता तैयार नहीं है: उनके लिए सिर्फ़ नाम मिलेगा।"
+  "For {n} of them no address is ready: you get the name only.": "इनमें से {n} का ई-मेल पता तैयार नहीं है: उनके लिए सिर्फ़ नाम मिलेगा।",
+  "Nothing on your rate list matches what they wrote. Pick the item yourself.": "उन्होंने जो लिखा है, वह आपकी रेट लिस्ट की किसी चीज़ से नहीं मिलता। आइटम खुद चुनें।",
+  "Pick the item…": "आइटम चुनें…"
  },
  "count": 6481
 }

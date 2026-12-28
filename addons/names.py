@@ -61,6 +61,11 @@ TRACK_DEAL = "track.deal"
 # Offered by: leads.  Wanted by: whatsapp (its Ads screen reads the forms people filled in).
 ADD_LEADS = "add.leads"
 
+# Recent WhatsApp conversations, as plain data, and one conversation's messages: the way a
+# customer's WhatsApp enquiry becomes a row in the inquiry register.
+# Offered by: whatsapp.  Wanted by: inquiry.
+CHAT_ENQUIRIES = "chat.enquiries"
+
 # Every intent this build knows about. The contract test checks that each
 # one is offered by at most one add-on, and that nothing `wants` a name that
 # does not appear here -- a typo'd intent is otherwise indistinguishable
@@ -73,4 +78,5 @@ ALL = (
     SEND_MAIL,
     TRACK_DEAL,
     ADD_LEADS,
+    CHAT_ENQUIRIES,
 )

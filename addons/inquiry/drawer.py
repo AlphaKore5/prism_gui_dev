@@ -39,6 +39,7 @@ import inquiry_config
 from widgets import controls as C
 from widgets import icons
 from addons.inquiry import board as B
+from addons.inquiry import team
 
 _SHADOW = 18          # px of painted shadow to the drawer's left
 _MS = 160
@@ -690,6 +691,8 @@ class InquiryDrawer(QWidget):
             call_btn.setObjectName("smallBtn")
             who.addWidget(call_btn, 0, Qt.AlignTop)
         lay.addLayout(who)
+        if team.on(self.host.cfg):
+            lay.addLayout(self._handled_by(row))
         return box
 
     # ── calling (call_log.py; the windows are dialogs/call_dialog.py) ──
@@ -708,6 +711,28 @@ class InquiryDrawer(QWidget):
                 return i18n.t("Last call {day}: {outcome}").format(day=day_word(entry.get("at", ""), date.today()),
                                                                   outcome=outcome_word(entry.get("outcome", "")))
         return ""
+
+    def _handled_by(self, row: dict) -> QHBoxLayout:
+        """"Handled by": the person this enquiry is given to (team.py). Picked by the owner, never by Prism."""
+        line = QHBoxLayout()
+        line.setSpacing(theme.SPACE_2)
+        line.addWidget(C.label(i18n.t("Handled by"), "meta"))
+        pick = QComboBox()
+        pick.setAccessibleName(i18n.t("Who handles this enquiry"))
+        pick.addItem(i18n.t("Nobody yet"), "")
+        for name in team.members(self.host.cfg):
+            pick.addItem(name, name)
+        current = team.of(row)
+        i = pick.findData(current)
+        if current and i < 0:                         # given to someone since removed from the team: shown, kept
+            pick.addItem(current, current)
+            i = pick.count() - 1
+        pick.setCurrentIndex(max(0, i))
+        # activated, not currentIndexChanged: only the owner picking counts, never the drawer being drawn.
+        pick.activated.connect(lambda _i, box=pick: self._act("assign", name=box.currentData() or ""))
+        self.handled_by = pick
+        line.addWidget(pick, 1)
+        return line
 
     def _details_section(self, row: dict, p: dict) -> QWidget:
         register = CB.get_register()

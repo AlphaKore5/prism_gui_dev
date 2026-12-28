@@ -29,5 +29,5 @@ MANIFEST = Addon(
     # import -- see addons/boq/contract.py for the other half. Inquiry no
     # longer knows that BOQ exists, only that something might measure a
     # drawing; if nothing does, the button is simply not drawn.
-    wants=(names.MEASURE_DRAWING,),
+    wants=(names.MEASURE_DRAWING, names.CHAT_ENQUIRIES),
 )

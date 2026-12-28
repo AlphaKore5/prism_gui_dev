@@ -134,6 +134,9 @@ class ProfileForm(QWidget):
         self.terms_text.setPlaceholderText(EXAMPLE_TERMS)
         self.terms_text.setFixedHeight(110)
         form.addRow(i18n.t("One per line:"), self.terms_text)
+        self.standard_terms_btn = C.button(i18n.t("Add standard terms"), "secondary", small=True, on_click=self._add_standard_terms)
+        self.standard_terms_btn.setToolTip(i18n.t("Adds the usual supplier terms you do not have yet. Edit or delete any line: they are a starting point, not legal advice."))
+        form.addRow("", self.standard_terms_btn)
         self.jurisdiction = QLineEdit(p.get("jurisdiction", ""))
         self.jurisdiction.setPlaceholderText(i18n.t("Vadodara"))
         form.addRow(i18n.t("Jurisdiction (city):"), self.jurisdiction)
@@ -280,6 +283,10 @@ class ProfileForm(QWidget):
 
     def problem(self) -> str:
         return P.gstin_problem(self.gstin.text())
+
+    def _add_standard_terms(self):
+        """Append the usual supplier terms the owner does not have yet (profile.STANDARD_TERMS); nothing they wrote is changed."""
+        self.terms_text.setPlainText(P.add_standard_terms(self.terms_text.toPlainText()))
 
     def value(self) -> dict:
         return {"address": self.address.toPlainText().strip(), "gstin": self.gstin.text().strip().upper(),
