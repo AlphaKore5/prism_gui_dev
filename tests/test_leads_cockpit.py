@@ -1012,7 +1012,7 @@ class LeadFiltersInTheWorkbench(_Workbench):
         self.assertNotIn("Nigeria", got)            # no mid-word matches beside places
         with mock.patch("prospector.places.suggest", side_effect=RuntimeError("gone")):
             self.assertIn("Germany", self._WB._suggest("company_hq", "ger"))
-        self.assertEqual(self._WB._suggest("job_titles", "plant"), ["Plant Head"])
+        self.assertEqual(self._WB._suggest("job_titles", "plant"), ["Plant Head", "Plant Manager"])
 
     def test_prepare_needs_someone_to_look_for(self):
         from prospector.filters import SearchSpec
