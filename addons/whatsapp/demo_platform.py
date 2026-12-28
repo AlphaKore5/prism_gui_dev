@@ -268,7 +268,9 @@ def _campaign(route, data, p, s, _iso, PlatformError) -> dict:
 def _preflight(c: dict, p: dict, s: dict) -> dict:
     tmpl = next((t for t in p["templates"] if t["name"] == c["template_name"]), None)
     audience = c.get("audience") or {}
-    if audience.get("segment_id"):
+    if audience.get("rows"):
+        n = len(audience["rows"])
+    elif audience.get("segment_id"):
         n = _count({"field": "segment", "op": "in", "value": audience["segment_id"]}, s)
     elif audience.get("filter"):
         n = _count(audience["filter"], s)

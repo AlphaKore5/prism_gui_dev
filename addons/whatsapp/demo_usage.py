@@ -55,7 +55,9 @@ _FEATURE_LABELS = (
     ("sso", "Company sign-in (SSO)"), ("audit_log", "Audit log"), ("sla_support", "SLA-backed support"))
 _LIMIT_LABELS = (("agents", "Agent seats (with the owner)"), ("mps", "Messages a second"), ("tags", "Tags"), ("attributes", "Custom attributes"),
                  ("segments", "Audience segments"), ("webhooks", "Webhooks"), ("storage_mb", "Media storage (MB)"))
-_PRICES = {"free": 0, "basic": 1500, "pro": 3200, "premium": 9100, "unlimited": 45000, "enterprise": None}
+_PRICES = {"free": 0, "basic": 1250, "pro": 2500, "premium": 6000, "unlimited": 45000, "enterprise": None}
+_TOTALS = {"basic": {"half_yearly": 7000, "yearly": 13000}, "pro": {"half_yearly": 14500, "yearly": 26500},
+           "premium": {"half_yearly": 33000, "yearly": 58000}}
 _TAGLINES = {"free": "WhatsApp API free for life", "basic": "Get started fast", "pro": "Growth marketer", "premium": "Expert marketer",
              "unlimited": "Everything, no limits", "enterprise": "Built for your scale"}
 
@@ -64,14 +66,14 @@ def catalogue() -> dict:
     tiers = []
     for p in ORDER + ("enterprise",):
         lim = LIMITS.get(p) or {k: None for k, _ in _LIMIT_LABELS}
-        tiers.append({"plan": p, "label": LABELS.get(p, "Enterprise"), "tagline": _TAGLINES[p], "price": _PRICES[p],
+        tiers.append({"plan": p, "label": LABELS.get(p, "Enterprise"), "tagline": _TAGLINES[p], "price": _PRICES[p], "totals": dict(_TOTALS.get(p, {})),
                       "limits": {k: lim.get(k) for k, _ in _LIMIT_LABELS}, "features": [f for f, _ in _FEATURE_LABELS if f in _TIER_FEATURES[p]]})
     return {"tiers": tiers, "features": [{"key": k, "label": v} for k, v in _FEATURE_LABELS],
             "limits": [{"key": k, "label": v} for k, v in _LIMIT_LABELS],
-            "addons": [{"addon": "chatbot", "label": "Chatbot flows", "price": 2500, "features": ["flows"], "limits": {"flows": 5}},
-                       {"addon": "ai_agent", "label": "AI agent", "price": 1350, "features": ["ai_agent"], "limits": {"ai_messages": 1000}},
-                       {"addon": "seat", "label": "Extra agent seat", "price": 750, "features": [], "limits": {"agents": 1}}],
-            "billing_discount": {"monthly": 0, "quarterly": 5, "yearly": 10}, "currency": "INR"}
+            "addons": [{"addon": "chatbot", "label": "Chatbot flows", "price": 1500, "features": ["flows"], "limits": {"flows": 5}},
+                       {"addon": "ai_agent", "label": "AI agent", "price": 1000, "features": ["ai_agent"], "limits": {"ai_messages": 1000}},
+                       {"addon": "seat", "label": "Extra agent seat", "price": 500, "features": [], "limits": {"agents": 1}}],
+            "billing_discount": {}, "currency": "INR"}
 VERTICALS = ("UNDEFINED", "OTHER", "AUTO", "BEAUTY", "APPAREL", "EDU", "ENTERTAIN", "EVENT_PLAN", "FINANCE", "GROCERY", "GOVT", "HOTEL", "HEALTH",
              "NONPROFIT", "PROF_SERVICES", "RETAIL", "TRAVEL", "RESTAURANT", "NOT_A_BIZ")
 _ROUTES = ("usage/", "plan/", "reports/", "numbers/limits", "numbers/refresh", "profile/", "webhooks/", "inbox/changes")
