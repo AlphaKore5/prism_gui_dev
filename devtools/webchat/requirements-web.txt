@@ -1,0 +1,16 @@
+# What the web version needs, without the desktop's CAD, voice and browser packages.
+PySide6>=6.5.0
+requests
+certifi
+cryptography
+setuptools
+packaging
+openpyxl
+dnspython
+pypdf
+pypdfium2>=4
+pdfplumber>=0.11
+python-docx
+pillow
+numpy
+imageio-ffmpeg

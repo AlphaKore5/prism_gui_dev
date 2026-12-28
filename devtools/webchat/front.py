@@ -4,22 +4,26 @@
 
 Each key has its own folder and its own running copy (server.py), so one
 customer can never see another's mail. Copies keep checking mail after the
-page is closed. This computer only (127.0.0.1) until it has HTTPS.
+page is closed. This computer only (127.0.0.1), unless PRISM_WEB_HOST (or
+Render) names a public address: then it needs PRISM_TEAM_PASSWORD, asked with
+every key, and the HTTPS in front of it is the host's. See RENDER.md.
 
-shortcut: the key alone is the login, sessions are forgotten on restart and
-there is one render queue; add a second factor before putting this online.
+shortcut: one password for the whole team, sessions are forgotten on restart and
+there is one render queue; give each person a login of their own before customers use it.
 """
 from __future__ import annotations
 
 import atexit
 import base64
 import hashlib
+import hmac
 import http.client
 import importlib.util
 import json
 import os
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -36,6 +40,8 @@ class ThreadingHTTPServer(_StdServer):
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 MAX_BODY = 10 * 1024 * 1024
+PUBLIC = (os.environ.get("PRISM_WEB_HOST") or os.environ.get("RENDER_EXTERNAL_HOSTNAME") or "").strip().lower()     # online at this address
+TEAM = os.environ.get("PRISM_TEAM_PASSWORD", "")
 # set by whatsapp.py, outreach.py and leadgen.py: one dashboard alone -> (plan feature, name, page)
 ONLY = {"whatsapp": ("marketing", "WhatsApp", "/wa"), "outreach": ("email", "Email Outreach", "/mail"),
         "leads": ("leads", "Leads", "/leads")}.get(os.environ.get("PRISM_WEB_ONLY", ""))
@@ -50,12 +56,12 @@ LOGIN = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="view
 form{background:#fff;border:1px solid #E6E5E1;border-radius:18px;padding:28px;width:340px;max-width:calc(100vw - 32px);box-sizing:border-box}h2{margin:0 0 14px}
 input,button{box-sizing:border-box;width:100%;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid #D8D7D2;margin-top:10px}
 button{background:#111110;color:#fff;cursor:pointer}p{color:#6B6A65;min-height:20px}#d button{background:#fff;color:#111110;text-align:left}</style>
-<form><h2>Prism</h2><label for="k">Enter your Prism key</label><input id="k" type="password" autocomplete="off" required>
+<form><h2>Prism</h2><label for="k">Enter your Prism key</label><input id="k" type="password" autocomplete="off" required>__TEAM__
 <button>Open Prism</button><p id="m" role="status"></p><div id="d"></div></form><script>
 document.querySelector("form").onsubmit = e => { e.preventDefault(); login(); };
 async function login(release) {
   const m = document.querySelector("#m"), d = document.querySelector("#d"); m.textContent = "Checking your key…"; d.replaceChildren();
-  const r = await fetch("/login", { method: "POST", headers: { "X-Login": "1" }, body: JSON.stringify({ key: document.querySelector("#k").value, release }) });
+  const r = await fetch("/login", { method: "POST", headers: { "X-Login": "1" }, body: JSON.stringify({ key: document.querySelector("#k").value, team: (document.querySelector("#t") || {}).value, release }) });
   const out = await r.json();
   if (out.ok) return location.reload();
   m.textContent = out.text;
@@ -66,7 +72,15 @@ async function login(release) {
     b.textContent = (x.label || x.platform || "Unnamed computer") + (x.last_seen ? " · last used " + new Date(x.last_seen * 1000).toLocaleDateString() : "");
     b.onclick = () => login(x.id); d.append(b);
   }
-}</script></html>"""
+}</script></html>""".replace("__TEAM__", '<label for="t" style="display:block;margin-top:14px">Team password</label><input id="t" type="password" autocomplete="off" required>' if TEAM else "")
+
+
+def same_computer(path: str = "/etc/machine-id") -> None:
+    """A host like Render starts us on a "new" computer at every restart, and each would take another seat of the key:
+    the public address stands for the computer instead."""
+    if PUBLIC and sys.platform.startswith("linux"):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(hashlib.sha256(("prism-web:" + PUBLIC).encode()).hexdigest()[:32])
 
 
 class Front:
@@ -98,7 +112,7 @@ class Front:
             return running[1]
         home = os.path.join(self.spaces, space)
         os.makedirs(home, exist_ok=True)
-        env = dict(os.environ, PRISM_CHAT_HOME=home, PRISM_CHAT_PORT="0", PRISM_CHAT_GATE=self.gate,
+        env = dict({k: v for k, v in os.environ.items() if k != "PRISM_TEAM_PASSWORD"}, PRISM_CHAT_HOME=home, PRISM_CHAT_PORT="0", PRISM_CHAT_GATE=self.gate,
                    PRISM_CHAT_SECRET=self.secret, PRISM_CHAT_SHARED=self.base, PYTHONUNBUFFERED="1")
         with open(os.path.join(home, "worker.log"), "a") as log:
             proc = subprocess.Popen(self.worker + ["--no-browser"], env=env, stdout=subprocess.PIPE, stderr=log, text=True)
@@ -141,8 +155,16 @@ class Front:
         finally:
             conn.close()
 
-    def login(self, typed: str, release=None) -> tuple[str, dict]:
+    def login(self, typed: str, release=None, team: str = "") -> tuple[str, dict]:
         """(cookie, {}) when the key is good, ("", {"text": why, "devices": seats to free}) when it is not."""
+        if TEAM:
+            with self.lock:
+                self.wrong = [t for t in self.wrong if time.time() - t < 600]
+                if len(self.wrong) >= 10:
+                    return "", {"text": "Too many wrong tries. Try again in ten minutes."}
+                if not hmac.compare_digest(team.encode(), TEAM.encode()):
+                    self.wrong.append(time.time())
+                    return "", {"text": "The team password is wrong."}
         key = keyformat.normalise(typed)
         if not keyformat.is_well_formed(key):
             return "", {"text": "That does not look like a Prism key. Please check it."}
@@ -172,7 +194,7 @@ class Front:
 
 
 def handler(front: Front, port: int):
-    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"} | ({PUBLIC} if PUBLIC else set())
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 15
@@ -189,7 +211,7 @@ def handler(front: Front, port: int):
             self.send_header("Cache-Control", "no-store")
             if cookie is not None:
                 age = "" if cookie else "; Max-Age=0"
-                self.send_header("Set-Cookie", f"prism={cookie}; HttpOnly; SameSite=Strict; Path=/{age}")
+                self.send_header("Set-Cookie", f"prism={cookie}; HttpOnly; SameSite=Strict; Path=/{"; Secure" if PUBLIC else ""}{age}")
             self.end_headers()
             self.wfile.write(body)
 
@@ -235,7 +257,7 @@ def handler(front: Front, port: int):
                 return self._send(200, b"{}", cookie="")
             try:
                 asked = json.loads(body or b"{}")
-                cookie, why = front.login(str(asked.get("key", ""))[:100], asked.get("release"))
+                cookie, why = front.login(str(asked.get("key", ""))[:100], asked.get("release"), str(asked.get("team") or "")[:200])
             except Exception as e:                          # noqa: BLE001
                 cookie, why = "", {"text": str(e)}
             self._send(200, json.dumps({"ok": bool(cookie), **why}).encode(), cookie=cookie or None)
@@ -245,14 +267,19 @@ def handler(front: Front, port: int):
 
 def main() -> int:
     base = os.environ.get("PRISM_CHAT_HOME") or os.path.join(os.path.expanduser("~"), "PrismChat")
+    if PUBLIC and len(TEAM) < 12:
+        print("Not starting: online, PRISM_TEAM_PASSWORD must be set, 12 letters or more.", flush=True)
+        return 1
+    same_computer()
     front = Front(base)
-    port = int(os.environ.get("PRISM_CHAT_PORT", "8765"))
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler(front, port))
+    port = int(os.environ.get("PORT") or 10000) if PUBLIC else int(os.environ.get("PRISM_CHAT_PORT", "8765"))
+    server = ThreadingHTTPServer(("0.0.0.0" if PUBLIC else "127.0.0.1", port), handler(front, port))
     front.resume()
     url = f"http://127.0.0.1:{port}/"
     print(f"Prism is at {url}   (data in {base})", flush=True)
-    if "--no-browser" not in sys.argv:
+    if not PUBLIC and "--no-browser" not in sys.argv:
         webbrowser.open(url)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))      # a new version: stop the copies cleanly
     try:
         server.serve_forever()
     finally:
