@@ -874,6 +874,16 @@ class Suggestions(unittest.TestCase):
         self.assertEqual(FP.static_suggest("company_hq", "ger")[:2], ["Germany", "Nigeria"])
         self.assertEqual(FP.static_suggest("companies", "acme"), [])
 
+    def test_enter_takes_the_industry_tag_a_half_or_misspelt_word_meant(self):
+        for typed, meant in (("plas", "Plastics & Polymers"), ("pharmacutical", "Pharmaceuticals"),
+                             ("garments", "Apparel & Fashion"), ("glass", "Glass"),
+                             ("hydraulics", "hydraulics")):
+            p = FP.FilterPanel()
+            editor = p._sections["industries"].editor
+            editor.input.setText(typed)
+            editor.input.returnPressed.emit()
+            self.assertEqual(p._spec.industries.include, [meant], typed)
+
     def test_save_search_asks_and_is_not_an_edit(self):
         p = FP.FilterPanel()
         saves, changes = _Count(p.saveRequested), _Count(p.changed)

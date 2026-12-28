@@ -965,6 +965,7 @@ class _FakeSourceWorker:
         self.blocked = _FakeSignal()        # Apollo's plan/scope refusal
         self.companiesAsked = _FakeSignal()  # a group of an import's companies asked
         self.nothingNew = _FakeSignal()     # the search ran and found nobody new (5-Dec-2026)
+        self.partial = _FakeSignal()        # the people found so far, while it runs (28-Dec-2026)
         _FakeSourceWorker.made.append(self)
 
     def start(self):
@@ -1011,7 +1012,7 @@ class LeadFiltersInTheWorkbench(_Workbench):
         self.assertNotIn("Nigeria", got)            # no mid-word matches beside places
         with mock.patch("prospector.places.suggest", side_effect=RuntimeError("gone")):
             self.assertIn("Germany", self._WB._suggest("company_hq", "ger"))
-        self.assertEqual(self._WB._suggest("job_titles", "plant"), ["Plant Head"])
+        self.assertEqual(self._WB._suggest("job_titles", "plant"), ["Plant Head", "Plant Manager"])
 
     def test_prepare_needs_someone_to_look_for(self):
         from prospector.filters import SearchSpec

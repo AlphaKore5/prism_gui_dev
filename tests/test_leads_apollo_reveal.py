@@ -6,7 +6,10 @@ go on 60 people he never picked.
 Held here:
   - the search asks Apollo's free search only, never bulk_match, and its rows are previews;
   - a preview's half name is not an identity (two "Rahul S." at Acme are two people);
-  - Find e-mails, Find phones and Find mobiles leave previews alone (half a name buys the wrong person);
+  - Find e-mails leaves previews to Reveal; Find phones asks for the COMPANY's number by company alone, so a preview
+    gets it without opening their name (the owner, 28-Dec-2026); and no mobile is ever looked up by half a name: Get mobile
+    number on a preview asks once for both costs, opens the name, and only then looks the number up (the owner,
+    28-Dec-2026: before this a half-named person was offered no mobile at all);
   - Reveal fills the ticked rows in place, charges only for people Apollo finds, and keeps what it bought when a
     refusal comes part-way;
   - the Reveal button is on the bar only while there is someone to reveal, and asks before it spends.
@@ -95,7 +98,7 @@ class NothingIsBoughtForHalfAName(unittest.TestCase):
         dos = Dossier(lead=lead)
         self.assertTrue(needs_reveal(dos))
         self.assertTrue(needs_email(dos))                   # Find e-mails is what reveals a preview
-        self.assertFalse(needs_phone(dos))
+        self.assertTrue(needs_phone(dos))                   # the company's number needs no name
         self.assertFalse(mobiles.needs_mobile(lead))
 
 
@@ -235,9 +238,111 @@ class TheRevealButton(_Workbench):
         self.assertEqual(later, [[other]])
 
 
+@pytest.mark.pooled
+class AMobileForHalfAName(_Workbench):
+    bench = TheRevealButton.bench
+
+    def setUp(self):
+        super().setUp()
+        for target, name, value in ((self._WB.LeadsWorkbench, "_refresh_credits", lambda _self: None),
+                                    (G, "ready", lambda op: True)):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def press(self, wb, leads, answer):
+        from prospector.models import Dossier
+        said, reveals, lookups = [], [], []
+
+        class Worker:
+            def __init__(self, into, leads):
+                into.append(list(leads))
+                self.progress, self.done, self.failed = (mock.MagicMock() for _ in range(3))
+
+            def start(self):
+                pass
+
+        wb._confirm_pool = lambda title, lines: (said.append(lines), answer)[1]
+        for name, into in (("LeadsRevealWorker", reveals), ("LeadsMobileWorker", lookups)):
+            patch = mock.patch.object(self._WB, name, lambda l, cfg, into=into, **kw: Worker(into, l))
+            patch.start()
+            self.addCleanup(patch.stop)
+        wb._find_mobiles([Dossier(lead=l) for l in leads])
+        return said, reveals, lookups
+
+    def test_one_question_names_both_costs_and_a_no_spends_nothing(self):
+        wb, leads = self.bench(2)
+        said, reveals, lookups = self.press(wb, leads, False)
+        [lines] = said
+        text = " ".join(lines)
+        self.assertIn("up to 8 credits", text)                  # 2 numbers x 4
+        self.assertIn("up to 4 credits", text)                  # 2 names x 2
+        self.assertIn("even if no number turns up", text)
+        self.assertEqual((reveals, lookups), ([], []))
+
+    def test_a_yes_opens_the_name_then_looks_the_number_up_without_asking_again(self):
+        wb, leads = self.bench(2)
+        said, reveals, lookups = self.press(wb, leads, True)
+        self.assertEqual((reveals, lookups), ([leads], []))     # the names first, nothing looked up yet
+        leads[0].name = "Rahul Sharma"                          # Apollo found one of the two
+        leads[0].extra.pop(apollo.PREVIEW)
+        wb._on_revealed({"asked": 2, "found": 1, "missing": 1})
+        self.assertEqual(lookups, [[leads[0]]])
+        self.assertEqual(len(said), 1)
+
+    def test_nobody_opened_means_no_lookup(self):
+        wb, leads = self.bench(1)
+        _said, _reveals, lookups = self.press(wb, leads, True)
+        wb._on_revealed({"asked": 1, "found": 0, "missing": 1})
+        self.assertEqual(lookups, [])
+        self.assertIn("No mobile number could be looked up", wb._status.text())
+
+    def test_a_later_reveal_never_carries_on_to_a_lookup_left_over(self):
+        wb, leads = self.bench(2)
+        _said, _reveals, lookups = self.press(wb, leads[:1], True)
+        wb._on_failed = lambda msg: None
+        wb._jobs = 0                                            # the first reveal died
+        wb._confirm_reveal = lambda *a: True
+        from prospector.models import Dossier
+        wb._reveal_selected([Dossier(lead=leads[1])])
+        leads[1].name = "Asha Kumar"
+        leads[1].extra.pop(apollo.PREVIEW)
+        wb._on_revealed({"asked": 1, "found": 1, "missing": 0})
+        self.assertEqual(lookups, [])
+
+
+@pytest.mark.pooled
+class ACompanyPhoneForHalfAName(_Workbench):
+    bench = TheRevealButton.bench
+
+    def setUp(self):
+        super().setUp()
+        for target, name, value in ((self._WB.LeadsWorkbench, "_refresh_credits", lambda _self: None),
+                                    (G, "ready", lambda op: True)):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_it_looks_the_company_up_without_opening_any_name(self):
+        from prospector.models import Dossier
+        wb, leads = self.bench(2)
+        asked, opened = [], []
+
+        def worker(into, cfg, **kw):
+            asked.append(list(into))
+            return mock.MagicMock()
+
+        wb._confirm_pool = lambda title, lines: True
+        wb._reveal_selected = lambda *a, **k: opened.append(a)
+        with mock.patch.object(self._WB, "LeadsPhoneWorker", worker):
+            wb._find_phones([Dossier(lead=l) for l in leads])
+        self.assertEqual(asked, [leads])
+        self.assertEqual(opened, [])
+
+
 class TheDrawer(unittest.TestCase):
-    """A preview row's drawer offers Find their e-mail (which reveals them), and no mobile lookup with half a
-    name."""
+    """A preview row's drawer offers Find their e-mail (which reveals them), and Get mobile number, which opens the
+    name first (the owner, 28-Dec-2026)."""
 
     def drawer_links(self, lead):
         from PySide6.QtWidgets import QApplication, QPushButton
@@ -249,11 +354,13 @@ class TheDrawer(unittest.TestCase):
         panel.show_person(P.PersonView(row=Dossier(lead=lead)))
         return [b.text() for b in panel.findChildren(QPushButton)]
 
-    def test_a_preview_offers_find_their_email_and_no_mobile_lookup(self):
+    def test_a_preview_offers_find_their_email_and_a_mobile_that_opens_the_name_first(self):
         lead = apollo._preview_of(apollo._card(card(1), ""))
         texts = self.drawer_links(lead)
         self.assertIn("Find their e-mail…", texts)                     # it reveals them
-        self.assertNotIn("Get mobile number…", texts)                  # a mobile is bought by full name
+        self.assertIn("Get mobile number…", texts)
+        self.assertTrue(mobiles.needs_name_first(lead))
+        self.assertFalse(mobiles.needs_mobile(lead))                   # never looked up by half a name
 
 
 if __name__ == "__main__":

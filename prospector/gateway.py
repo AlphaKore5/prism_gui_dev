@@ -381,7 +381,7 @@ def rate(action: str, default: int = 1) -> int:
 # than it and has no route for it, so it is NOT ready, and never asked: asking 404s, and a screen that offered it
 # would quote a price for a lookup that cannot run (PR #18 review, 25-Nov-2026). Unknown — the server not asked
 # yet — is not ready either: the screen asks again once the status arrives.
-NEWER_OPS = ("apollo", "mobile", "hunt", "mobile_exa", "person_check", "qualify_exa")
+NEWER_OPS = ("apollo", "mobile", "hunt", "mobile_exa", "person_check", "qualify_exa", "people_free", "hunter")
 
 
 def ready(op: str) -> bool:
@@ -455,6 +455,45 @@ def search_people(query: str, n: int = 50) -> list | None:
         return None
     rows = (out.get("result") or {}).get("results")
     return rows if isinstance(rows, list) else None
+
+
+def free_people(title: str = "", location: str = "", keywords: str = "", description: str = "") -> list:
+    """The free searches (by filters, or by a sentence): a few people, never charged, under a low daily limit.
+    [] whenever they cannot answer."""
+    try:
+        out = _call("people_free", title=title[:120], location=location[:120], keywords=keywords[:200],
+                    description=description[:500])
+    except GatewayError:
+        return []
+    rows = (out.get("result") or {}).get("results")
+    return rows if isinstance(rows, list) else []
+
+
+def name_rows(company: str, first: str) -> list | None:
+    """The free search asked for one half-named person, by company and first name. None when it could not be
+    asked (the day's free limit, a server without it) — not the same as finding nobody."""
+    try:
+        out = _call("people_free", company=company[:200], keywords=first[:200])
+    except GatewayError:
+        return None
+    rows = (out.get("result") or {}).get("results")
+    return rows if isinstance(rows, list) else []
+
+
+def hunter_search(country: str, industries: str, seniority: str, after: str = "") -> dict | None:
+    """One page of Hunter's free search: {"people", "next"}, or None when it cannot answer."""
+    try:
+        out = _call("hunter_search", country=country, industries=industries, seniority=seniority, after=after)
+    except GatewayError:
+        return None
+    got = out.get("result")
+    return got if isinstance(got, dict) else None
+
+
+def hunter_reveal(handles: list) -> list:
+    """The people behind those handles, in order (None where no address came). Raises GatewayError."""
+    got = (_call("hunter_reveal", handles=handles[:10]).get("result") or {}).get("matches")
+    return got if isinstance(got, list) else []
 
 
 def _rows(op: str, **params) -> list | None:

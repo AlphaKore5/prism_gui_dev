@@ -34,8 +34,8 @@ import re
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
+    QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
+    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollBar, QSpinBox, QVBoxLayout,
     QWidget,
 )
 
@@ -55,7 +55,7 @@ from addons.leads.filter_panel import (
     HELP_KEYS as _FILTER_HELP_KEYS, FilterPanel, reveal_in_scroll, static_suggest,
 )
 from addons.leads.credits_page import CreditPopover, CreditUsageDialog, UpgradeDialog
-from addons.leads.workers import (CreditsCallWorker, CreditsWorker, LeadsEmailWorker,
+from addons.leads.workers import (CreditsCallWorker, CreditsWorker, LeadsEmailWorker, NameFillWorker,
                                   LeadsExportWorker, LeadsListCheckWorker, LeadsMobileWorker, LeadsMovedWorker, LeadsPhoneWorker, LeadsRevealWorker,
                                   LeadsQualifyWorker,
                                   LeadsSendWorker, LeadsSessionLoadWorker,
@@ -718,9 +718,8 @@ class LeadsWorkbench(QWidget):
             i18n.t("Find new people"), "primary", icon_name="search",
             on_click=lambda: self._on_prepare(leads_only=True, emails="later"))
         self._prepare.setToolTip(i18n.t(
-            "Search for NEW people who match these filters — this spends "
-            "searches (Exa) or credits (Apollo). No e-mail lookups and no Groq: "
-            "tick rows afterwards and press Find e-mails when you want addresses."))
+            "Search for NEW people who match these filters. Tick rows afterwards "
+            "and press Find e-mails when you want addresses."))
         fp.addWidget(self._prepare)
         self._find_meta = C.label("", level="META", wrap=True)
         fp.addWidget(self._find_meta)
@@ -961,10 +960,14 @@ class LeadsWorkbench(QWidget):
         if self._pooled():
             reveal = gateway.rate("apollo_reveal", 2)
             if apollo:
+                # Exa is asked alongside the free sources, so what that can cost is said, never assumed to be nil.
+                from addons.leads.workers import _EXA_TOP_UP
+                a_search = gateway.rate("people_search", 3)
                 out["source"] = " ".join((
-                    i18n.t("Searching Apollo is free. Find e-mails gets a person's e-mail and full name for "
-                           "{p}, only for the people you pick.").format(p=self._cr(reveal)),
-                    i18n.t("If Apollo finds nobody, Exa takes over.")))
+                    i18n.t("A search can use up to {c}.").format(c=self._cr(_EXA_TOP_UP * a_search))
+                    if a_search else i18n.t("Searching is free."),
+                    i18n.t("Several sources are searched at once and put in one list. Find e-mails gets a person's "
+                           "e-mail and full name for {p}, only for the people you pick.").format(p=self._cr(reveal))))
             else:
                 out["source"] = i18n.t("Each Exa search costs {p}. A search that finds nobody is not charged.").format(
                     p=self._cr(gateway.rate("people_search", 3)))
@@ -1059,6 +1062,7 @@ class LeadsWorkbench(QWidget):
         refusal is enough: the rail goes back to Exa, the Apollo half is
         switched off carrying Apollo's own words, and the config remembers — a
         flag, never the key — so the next launch does not offer the same wall."""
+        self._end_live()
         if self._job_done():
             self._set_running(False)
         self._apollo_blocked = why or _apollo_blocked_text()
@@ -2640,15 +2644,101 @@ class LeadsWorkbench(QWidget):
         self._worker.companiesAsked.connect(self._on_companies_asked)
         self._worker.blocked.connect(self._on_source_blocked)
         self._worker.progress.connect(self._status.setText)
+        self._stop_live()
+        self._worker.partial.connect(self._on_partial)
         self._worker.done.connect(self._on_prepared)
         self._worker.failed.connect(self._on_failed)
         self._worker.nothingNew.connect(self._on_nothing_new)
         self._job_started()
         self._worker.start()
 
+    # -- people shown as they are found, and named while you read (the owner, 28-Dec-2026) --------------------
+    _LIVE = "live-search"           # the run on screen before it has finished
+
+    def _on_partial(self, rows) -> None:
+        """What has been found so far: shown one card after another."""
+        if self.sender() is not self._worker or not self._jobs:
+            return
+        self._incoming = list(rows)
+        if getattr(self, "_drip", None) is None:
+            self._drip = QTimer(self)
+            self._drip.setInterval(160)
+            self._drip.timeout.connect(self._drip_step)
+            self._live_since = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+        if not self._drip.isActive():
+            self._drip.start()
+
+    def _drip_step(self) -> None:
+        coming = getattr(self, "_incoming", None) or []
+        shown = len(self._runs[self._LIVE][2]) if self._LIVE in self._runs else 0
+        upto = shown + 1 if shown < P.PAGE_SIZE else len(coming)        # past the first page nobody watches
+        if coming:
+            self._runs[self._LIVE] = (self._LIVE, self._live_since, coming[:upto], [], [], dict(self._next_params))
+            self._rebuild_keeping_place()
+        if upto >= len(coming):
+            self._drip.stop()
+
+    def _rebuild_keeping_place(self) -> None:
+        """Redraw the people without moving what the owner is looking at."""
+        bars = [(b, b.value()) for b in self._cockpit.findChildren(QScrollBar)]
+        self._rebuild_pool_keep_page()
+        for bar, value in bars:
+            try:
+                bar.setValue(value)
+            except RuntimeError:                        # redrawn away
+                pass
+
+    def _end_live(self) -> None:
+        """The search is over (or failed): the rows shown so far give way to what it returned."""
+        if getattr(self, "_drip", None) is not None:
+            self._drip.stop()
+        self._incoming = []
+        if self._runs.pop(self._LIVE, None) is not None:
+            self._rebuild_pool_keep_page()
+
+    def _stop_live(self) -> None:
+        """A new search or another session: stop naming the last one's rows."""
+        worker, self._names_worker = getattr(self, "_names_worker", None), None
+        if worker is not None:
+            worker.stop()
+
+    def _fill_names(self, leads) -> None:
+        """Look up the full names of the half-named rows, quietly, behind whatever the owner does next."""
+        from prospector import fullnames
+        todo = [l for l in leads or () if fullnames.wants_name(l)]
+        if not (todo and self._pooled() and gateway.ready("people_free")):
+            return
+        self._names_session = self._session_id
+        self._names_worker = NameFillWorker(todo)
+        self._names_worker.named.connect(self._on_named)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._names_worker.stop)
+        self._names_worker.start()
+
+    def _on_named(self, lead, name: str, linkedin: str) -> None:
+        if self.sender() is not self._names_worker or self._names_session != self._session_id:
+            return
+        from prospector import merge
+        lead.extra["name_tried"] = True
+        if name and merge.is_preview(lead):             # opened meanwhile: the reveal's name stands
+            merge.name_row(lead, name, linkedin)
+            if getattr(self, "_named_redraw", None) is None:
+                self._named_redraw = QTimer(self)
+                self._named_redraw.setSingleShot(True)
+                self._named_redraw.setInterval(900)
+                self._named_redraw.timeout.connect(self._keep_named)
+            if not self._named_redraw.isActive():
+                self._named_redraw.start()
+
+    def _keep_named(self) -> None:
+        self._rebuild_keeping_place()
+        self._save_session()
+
     def _on_nothing_new(self, msg: str) -> None:
         """The search ran and everyone it found was outside the filters or already pulled: said plainly, as a
         notice -- nothing went wrong (5-Dec-2026)."""
+        self._end_live()
         if self._job_done():
             self._set_running(False)
         # In the bar, not in a box: it is news, not a question, and a box made every empty search a click
@@ -2824,6 +2914,7 @@ class LeadsWorkbench(QWidget):
 
     def _on_prepared(self, res, drafts):
         idle = self._job_done()
+        self._end_live()
         # A finished run is a new session: kept on disk, reopenable, and the
         # people it pulled are skipped by the next run.
         try:
@@ -2842,6 +2933,7 @@ class LeadsWorkbench(QWidget):
             self._set_running(False)
         self._save_session()
         self._record_search_run(res)
+        self._fill_names(getattr(res, "all_leads", None))
         self._offer_new_only(len(getattr(res, "all_leads", None) or ()) or len(res.dossiers or ()))
         # No sheet is written here any more (11-Dec-2026, a customer: "a new Excel for every search; only when
         # I press Save, and only the people I selected"). The people are on the People page; Export sheets writes
@@ -2869,16 +2961,16 @@ class LeadsWorkbench(QWidget):
             # addresses (an older run, or a sheet that came with them) must not
             # claim nothing was looked up.
             blank = not any((l.email or "").strip() for l in res.all_leads)
-            text = (i18n.t("Found {n} people · no e-mail lookups, "
-                           "no Groq.") if blank else
-                    i18n.t("Found {n} people · no Groq used.")
-                    ).format(n=len(res.all_leads))
+            said = (i18n.t("Found {n} people.") if self._pooled() else       # a customer is told no tool's name
+                    i18n.t("Found {n} people · no e-mail lookups, no Groq.") if blank else
+                    i18n.t("Found {n} people · no Groq used."))
+            text = said.format(n=len(res.all_leads))
             if skipped:
                 text += "   ·   " + i18n.t("{n} already pulled, skipped").format(n=skipped)
             outside = self._outside_bit(res)
             if outside:
                 text += "   ·   " + outside
-            apollo = self._apollo_bit(res)
+            apollo = "" if self._pooled() else self._apollo_bit(res)     # customers are told no source
             if apollo:
                 text += "   ·   " + apollo
             self._summary.setText(text + self._used_note())
@@ -2893,6 +2985,7 @@ class LeadsWorkbench(QWidget):
         self._send_btn.setEnabled(bool(self._sendable(self._drafts)))
 
     def _on_failed(self, msg):
+        self._end_live()
         if self._job_done():
             self._set_running(False)
         self._save_session()                # a failed send can leave drafts half-sent
@@ -3192,10 +3285,12 @@ class LeadsWorkbench(QWidget):
         if given:
             self._save_after_lookup()
 
-    def _reveal_selected(self, dossiers):
+    def _reveal_selected(self, dossiers, then_mobiles=None):
         """Reveal: Apollo's full name and e-mail for the ticked preview rows, and only them (the owner, 25-Nov-2026:
         "do it the apollo way" — search free, pay for the people you pick). Asks first, in what it costs on this
-        machine's route; the rows fill in place."""
+        machine's route; the rows fill in place.
+
+        `then_mobiles`: the people whose mobile was asked for; the question already named this cost."""
         if not dossiers or self._jobs:
             return
         from addons.leads.cockpit import needs_reveal
@@ -3210,11 +3305,17 @@ class LeadsWorkbench(QWidget):
                 self._status.setText(blocked)
                 return
         from prospector import apollo
-        if not self._confirm_reveal(len(leads), sum(1 for l in leads if apollo.no_email_here(l))):
+        if not then_mobiles and not self._confirm_reveal(
+                len(leads), sum(1 for l in leads if apollo.no_email_here(l))):
             return
+        # Set by every reveal that starts, so a lookup left over from an earlier one can never run by itself.
+        self._mobiles_after_reveal = list(then_mobiles or [])
+        if then_mobiles:
+            self._after_reveal = []
         self._set_running(True)
         self._acted = list(leads)
-        self._status.setText(i18n.t("Finding e-mails for {n} people…").format(n=len(leads)))
+        self._status.setText((i18n.t("Opening {n} names first…") if then_mobiles
+                              else i18n.t("Finding e-mails for {n} people…")).format(n=len(leads)))
         self._reveal_worker = LeadsRevealWorker(leads, self.cfg)
         self._reveal_worker.progress.connect(lambda i, n: self._status.setText(
             i18n.t("Found {i} of {n}…").format(i=i, n=n)))
@@ -3231,9 +3332,9 @@ class LeadsWorkbench(QWidget):
                    if without else "")
         if self._pooled():
             price = gateway.rate("apollo_reveal", 2)
-            lines = [i18n.t("Find the e-mail and full name of {n} people from Apollo — {p} each, up to {c}.").format(
+            lines = [i18n.t("Find the e-mail and full name of {n} people — {p} each, up to {c}.").format(
                          n=n, p=self._cr(price), c=self._cr(price * n)),
-                     i18n.t("A person Apollo does not find is not charged.")]
+                     i18n.t("A person who is not found is not charged.")]
             if warning:
                 lines.insert(1, warning)
             balance = self._balance()
@@ -3272,17 +3373,30 @@ class LeadsWorkbench(QWidget):
         if counts.get("stopped"):
             parts.append(i18n.t("It stopped before the rest: Apollo was refused part-way."))
         self._status.setText("   ·   ".join(parts) + self._used_note())
+        then, self._mobiles_after_reveal = getattr(self, "_mobiles_after_reveal", None) or [], []
+        if then:
+            from prospector import mobiles
+            ready = [d for d in then if mobiles.can_ask(d.lead, self.cfg)]
+            if ready:
+                self._find_mobiles(ready, asked=True)
+            else:
+                self._status.setText(self._status.text() + "   ·   "
+                                     + i18n.t("No mobile number could be looked up for them."))
+            return
         rest, self._after_reveal = getattr(self, "_after_reveal", None) or [], []
         if rest and not counts.get("stopped"):
             self._find_emails(rest)             # the others ticked with them: found the usual way
 
-    def _find_mobiles(self, dossiers, confirmed: bool = False):
+    def _find_mobiles(self, dossiers, confirmed: bool = False, asked: bool = False):
         """"Find their mobile" — one PERSON's own mobile number from Apollo, through the
         licence server (prospector/mobiles.py). Apollo answers in minutes, so the worker
         starts every lookup and then reads them together; a credit is used only for a
         number found, and once. Prism's credits only: there is no mobile source behind a
         developer's own keys. `confirmed`: the question was already asked -- Find phones
-        carrying on to the mobile after an office line (its question named this cost too)."""
+        carrying on to the mobile after an office line (its question named this cost too).
+
+        A person the free search showed by half a name is opened first (one question for both costs), and
+        `asked` is the second half of that: the names are in, look the numbers up."""
         if not dossiers or self._jobs:
             return
         from prospector import mobiles
@@ -3290,8 +3404,9 @@ class LeadsWorkbench(QWidget):
         # Exa is asked first (3-Dec-2026: right for 50% of people); it needs only a name and a company,
         # so a person with no company website can still be looked up when Exa is there to ask.
         exa = mobiles.exa_on(self.cfg)
-        leads = [d.lead for d in dossiers if mobiles.can_ask(d.lead, self.cfg)]
-        if not leads:
+        people = [d for d in dossiers
+                  if mobiles.can_ask(d.lead, self.cfg) or mobiles.needs_name_first(d.lead)]
+        if not people:
             self._status.setText(i18n.t(
                 "Those people already have a mobile number, or Prism has no company website "
                 "to look one up with."))
@@ -3306,13 +3421,25 @@ class LeadsWorkbench(QWidget):
             if blocked:
                 self._status.setText(blocked)
                 return
-        leads = leads[:mobiles.LIMIT]
+        people = people[:mobiles.LIMIT]
         left = gateway.mobiles_left() if pooled else None
         if left is not None:
-            leads = leads[:left]            # never more than this month's promise has left
-        if not confirmed and not (self._confirm_mobiles(len(leads)) if pooled
-                                  else self._confirm_mobiles_direct(len(leads))):
+            people = people[:left]          # never more than this month's promise has left
+        half = [d for d in people if mobiles.needs_name_first(d.lead)]
+        if half and pooled:
+            # Opening a name is a reveal, so it stops where a reveal stops.
+            blocked = self._pool_blocker("apollo") or i18n.t(gateway.emails_why_not())
+            if blocked:
+                self._status.setText(blocked)
+                return
+        counts = (len(people), len(half)) if half else (len(people),)
+        if not (confirmed or asked) and not (self._confirm_mobiles(*counts) if pooled
+                                             else self._confirm_mobiles_direct(*counts)):
             return
+        if half:
+            self._reveal_selected(half, then_mobiles=people)
+            return
+        leads = [d.lead for d in people]
         self._set_running(True)
         self._acted = list(leads)
         self._status.setText(i18n.t(
@@ -3327,7 +3454,7 @@ class LeadsWorkbench(QWidget):
         self._job_started()
         self._mobile_worker.start()
 
-    def _confirm_mobiles(self, n: int) -> bool:
+    def _confirm_mobiles(self, n: int, names: int = 0) -> bool:
         """Every lookup asks first, in credits. Priced per number FOUND, so the figure is a
         ceiling. Tests patch this."""
         price = gateway.rate("phone_mobile", 4)
@@ -3337,6 +3464,14 @@ class LeadsWorkbench(QWidget):
         quota = self._mobile_quota_line(n)
         if quota:
             lines.insert(1, quota)
+        if names:
+            each = gateway.rate("apollo_reveal", 2)
+            lines.insert(1, i18n.t("First the full name of {h} of them is opened — {p} each, up to {c}. That is "
+                                   "charged even if no number turns up.").format(
+                                       h=names, p=self._cr(each), c=self._cr(names * each)))
+            balance = self._balance()
+            if balance is not None and names * each + n * price > balance:
+                lines.append(i18n.t("That is more than you have — it stops when your credits run out."))
         return self._confirm_pool(i18n.t("Find mobiles"), lines)
 
     def _mobile_quota_line(self, n: int) -> str:
@@ -3350,16 +3485,21 @@ class LeadsWorkbench(QWidget):
                       "({left} left). Only numbers found count.").format(
             n=n, limit=limit, left=max(0, limit - used))
 
-    def _confirm_mobiles_direct(self, n: int) -> bool:
+    def _confirm_mobiles_direct(self, n: int, names: int = 0) -> bool:
         """The same question in rupees, for the owner's own Monid wallet: three sources are
         asked in turn, each charging only for a number it returns. Tests patch this."""
         from prospector import phone_waterfall as W
         usd = 96                                            # rupees to the dollar, as everywhere in Leads
-        answer = QMessageBox.question(
-            self, i18n.t("Find mobiles"),
-            i18n.t("Look up the mobile number for {n} people through your Monid wallet? About "
-                   "₹{typ} for each number found, at most ₹{worst} for one person.").format(
-                n=n, typ=round(W.TYPICAL_PER_NUMBER * usd), worst=round(W.WORST_PER_PERSON * usd)))
+        text = i18n.t("Look up the mobile number for {n} people through your Monid wallet? About "
+                      "₹{typ} for each number found, at most ₹{worst} for one person.").format(
+            n=n, typ=round(W.TYPICAL_PER_NUMBER * usd), worst=round(W.WORST_PER_PERSON * usd))
+        if names:
+            first = (i18n.t("First the full name of {h} of them is opened, about ₹{p} each, even if no number "
+                            "turns up.").format(h=names, p=f"{_REVEAL_RS:g}") if self._apollo_via_monid()
+                     else i18n.t("First the full name of {h} of them is opened, about one Apollo credit each, "
+                                 "even if no number turns up.").format(h=names))
+            text = first + "\n\n" + text
+        answer = QMessageBox.question(self, i18n.t("Find mobiles"), text)
         return answer == QMessageBox.StandardButton.Yes
 
     def _on_mobiles_found(self, counts) -> None:
@@ -4367,6 +4507,7 @@ class LeadsWorkbench(QWidget):
             self._status.setText(i18n.t(
                 "Wait for the current job to finish, then open the session."))
             return
+        self._stop_live()
         self._load_session(session_id)
 
     def _load_session(self, session_id: str):
