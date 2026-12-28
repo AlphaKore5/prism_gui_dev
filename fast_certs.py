@@ -1,6 +1,6 @@
 """Load the trusted certificate list once, the fast way, for every web call.
 
-Each new HTTPS connection `requests` opens reads certifi's list again from its text file: 0.5 to 1.1 s on Windows
+Each new HTTPS connection `requests` opens reads certifi's list again from its text file: about 0.3 s on Windows
 (measured 28-Dec-2026), which every licence, Leads and WhatsApp call paid on top of its own time. The same
 certificates in binary form load in 0.03 s, and one loaded context serves every later connection.
 

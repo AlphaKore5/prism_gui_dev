@@ -32,7 +32,7 @@ It only supplies certificates when the caller didn't provide any, so it never
 overrides an explicit cert.
 
 They are handed over in binary (DER) form, read once (28-Dec-2026). Reading
-certifi's text file for every context cost 0.5 to 1.1 s on Windows, on every
+certifi's text file for every context cost about 0.3 s on Windows, on every
 web call and mail connection of the packaged app; the binary form takes 0.03 s
 and is the same certificates. If it cannot be read, the file is used as before.
 """

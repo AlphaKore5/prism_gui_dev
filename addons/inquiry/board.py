@@ -860,7 +860,7 @@ class BoardView(QWidget):
             self.kpis[stage].set(i, stage_text(p, stage), count, detail)
         self._fit_height()
         # Columns: rebuilt every refresh, scroll kept. Each builds only its first cards: one for every inquiry
-        # froze the screen (33 s at 1,000, measured 28-Dec-2026).
+        # froze the screen (7 s at 1,000 in a packaged build, 28-Dec-2026).
         scroll = {s: c.scroll.verticalScrollBar().value()
                   for s, c in self.column_widgets.items()}
         hpos = self.hscroll.horizontalScrollBar().value()
