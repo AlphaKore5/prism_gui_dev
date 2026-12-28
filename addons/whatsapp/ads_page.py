@@ -29,7 +29,8 @@ from addons.whatsapp.media_lib import AssetField
 from dialogs.base import PrismDialog
 from widgets import controls as C
 
-KINDS = ("ctwa", "website", "leadform")
+KINDS = ("ctwa", "instagram_dm", "messenger_dm", "website", "leadform")
+CHAT_KINDS = ("ctwa", "instagram_dm", "messenger_dm")
 QUESTIONS = ("FULL_NAME", "PHONE", "EMAIL", "CITY", "COMPANY_NAME")
 MIN_BUDGET_RUPEES = 1
 
@@ -37,6 +38,8 @@ MIN_BUDGET_RUPEES = 1
 def kind_choices() -> list:
     """(kind, name, what it does)."""
     return [("ctwa", i18n.t("A chat on WhatsApp"), i18n.t("People tap the ad and a WhatsApp chat with you opens.")),
+            ("instagram_dm", i18n.t("A chat on Instagram"), i18n.t("People tap the ad and an Instagram message to you opens. It needs your Instagram account connected in Settings.")),
+            ("messenger_dm", i18n.t("A chat on Messenger"), i18n.t("People tap the ad and a Messenger chat with your Page opens.")),
             ("website", i18n.t("Visits to my website"), i18n.t("People tap the ad and your web page opens.")),
             ("leadform", i18n.t("Leads on Facebook"), i18n.t("People fill in a short form without leaving Facebook; their details come to you."))]
 
@@ -500,11 +503,11 @@ class NewAdDialog(PrismDialog):
         self.wa_box.setVisible(k == "ctwa")
         self.web_box.setVisible(k == "website")
         self.lead_box.setVisible(k == "leadform")
-        self.description_box.setVisible(k != "ctwa")
-        self.cta_box.setVisible(k != "ctwa")
+        self.description_box.setVisible(k not in CHAT_KINDS)
+        self.cta_box.setVisible(k not in CHAT_KINDS)
         keep = self.cta.currentData() if self._cta_picked else None
         self.cta.clear()
-        for key, label in cta_choices(k) if k != "ctwa" else []:
+        for key, label in cta_choices(k) if k not in CHAT_KINDS else []:
             self.cta.addItem(label, key)
         self.cta.setCurrentIndex(max(self.cta.findData(keep), 0))
         self.welcome.setVisible(k == "ctwa")
@@ -636,7 +639,7 @@ class NewAdDialog(PrismDialog):
                 data["pixel_id"] = self.pixel.text().strip()
                 if self.landing.isChecked():
                     data["optimize_for"] = "landing_page_views"
-        else:
+        elif k == "leadform":
             questions = [{"type": q} for q, b in self.question_boxes.items() if b.isChecked()]
             if self.custom_q.text().strip():
                 questions.append({"type": "CUSTOM", "label": self.custom_q.text().strip()})

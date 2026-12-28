@@ -45,11 +45,41 @@ def _clean_rule(r: dict) -> dict:
             "once_per_post": r.get("once_per_post") is not False, "max_per_hour": int(r.get("max_per_hour") or 100)}
 
 
+def _ice_breakers(st: dict, sub: str, d: dict) -> dict:
+    """Up to four tappable questions per connected account, as prism-wa's social_ice_breakers keeps them."""
+    from addons.whatsapp.license_client import PlatformError
+    acct = next((a for a in st["accounts"] if a["id"] == d.get("account_id")), None)
+    if acct is None:
+        raise PlatformError("That Instagram or Facebook account is not connected to this workspace.", "unknown_account", {})
+    kept = st.setdefault("ice", {})
+    if sub in ("save", "clear"):
+        items = [] if sub == "clear" else list(d.get("items") or [])
+        clean, seen = [], set()
+        for i, it in enumerate(items):
+            it = it if isinstance(it, dict) else {"question": it}
+            q = " ".join(str(it.get("question") or "").split())
+            if not q:
+                continue
+            if len(q) > 80:
+                raise PlatformError("A question is at most 80 characters.", "too_long", {})
+            if q.lower() in seen:
+                raise PlatformError("Two questions are the same: \"%s\"" % q, "duplicate", {})
+            seen.add(q.lower())
+            clean.append({"id": it.get("id") or "%08x" % (abs(hash(q)) % 0xFFFFFFFF), "question": q, "reply": str(it.get("reply") or "").strip()})
+        if len(clean) > 4:
+            raise PlatformError("Instagram and Messenger show at most 4 questions.", "too_many", {})
+        kept[acct["id"]] = clean
+    return {"account_id": acct["id"], "channel": acct["kind"], "items": [dict(i) for i in kept.get(acct["id"], [])], "synced_at": "2026-12-28T10:00:00Z" if kept.get(acct["id"]) else None,
+            "max_questions": 4, "max_question": 80}
+
+
 def handle(route: str, d: dict, p: dict, s: dict):
     if not route.startswith("social/"):
         return None
     st = _state(p)
     action = route.split("/", 1)[1]
+    if action.startswith("ice_breakers/"):
+        return _ice_breakers(st, action.split("/", 1)[1], d)
     if action.startswith("comments/"):
         cm = _comments(st)
         sub = action.split("/", 1)[1]

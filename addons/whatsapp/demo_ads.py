@@ -18,7 +18,8 @@ from addons.whatsapp.license_client import PlatformError
 
 NOW = lambda: datetime.now(timezone.utc)                                              # noqa: E731
 ISO = lambda d=None: (d or NOW()).strftime("%Y-%m-%dT%H:%M:%SZ")                      # noqa: E731
-KINDS = ("ctwa", "website", "leadform")
+KINDS = ("ctwa", "instagram_dm", "messenger_dm", "website", "leadform")
+CHAT_KINDS = ("ctwa", "instagram_dm", "messenger_dm")
 WEBSITE_CTAS = ("LEARN_MORE", "SHOP_NOW", "SIGN_UP", "CONTACT_US", "GET_QUOTE", "BOOK_TRAVEL", "APPLY_NOW", "DOWNLOAD", "ORDER_NOW", "SUBSCRIBE", "GET_OFFER")
 LEAD_CTAS = ("SIGN_UP", "LEARN_MORE", "GET_QUOTE", "APPLY_NOW", "SUBSCRIBE", "CONTACT_US")
 PUBLISHERS = ("facebook", "instagram", "audience_network", "messenger")
@@ -92,7 +93,7 @@ def _link(url, what="link") -> str:
 def build(d: dict) -> dict:
     kind = d.get("kind") or "ctwa"
     if kind not in KINDS:
-        _err("an ad is a chat on WhatsApp, a visit to a website, or a lead form", "bad_kind")
+        _err("an ad is a chat on WhatsApp, Instagram or Messenger, a visit to a website, or a lead form", "bad_kind")
     targeting = clean_targeting(d.get("targeting") or {})
     if not str(d.get("name") or "").strip():
         _err("give the ad a name", "name_required")
@@ -114,6 +115,8 @@ def build(d: dict) -> dict:
         spec["daily_budget"] = d["daily_budget"]
     if kind == "ctwa":
         spec["whatsapp_number"] = re.sub(r"\D", "", d["whatsapp_number"])
+    elif kind in CHAT_KINDS:
+        pass                                                      # the button opens the chat: nothing more to ask
     elif kind == "website":
         spec["link"] = _link(d.get("link"))
         spec["cta"] = d.get("cta") or "LEARN_MORE"
@@ -170,7 +173,7 @@ def _day(ad: dict, day: date) -> dict:
     n = _numbers(ad, day)
     kind = ad["kind"]
     out = {"day": day.isoformat(), "impressions": n["impressions"], "reach": n["reach"], "clicks": n["clicks"], "outbound_clicks": n["outbound_clicks"], "spend": n["spend"],
-           "conversations": n["results"] if kind == "ctwa" else 0, "leads": n["results"] if kind == "leadform" else 0,
+           "conversations": n["results"] if kind in CHAT_KINDS else 0, "leads": n["results"] if kind == "leadform" else 0,
            "ctr": round(100.0 * n["clicks"] / n["impressions"], 2), "cpc": round(n["spend"] / n["clicks"], 2)}
     out["cost_per_conversation"] = round(n["spend"] / out["conversations"], 2) if out["conversations"] else None
     out["cost_per_lead"] = round(n["spend"] / out["leads"], 2) if out["leads"] else None
