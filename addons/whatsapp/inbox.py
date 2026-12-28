@@ -283,6 +283,10 @@ class InboxPage(QWidget):
         self.call_btn.setToolTip(i18n.t("Ring this customer on WhatsApp. They have to have said yes first, and your browser carries the call."))
         self.call_btn.hide()
         self._head_flow.addWidget(self.call_btn)
+        self.video_btn = C.button(i18n.t("Video link"), "secondary", icon_name="video", small=True, on_click=self._video_link)
+        self.video_btn.setToolTip(i18n.t("WhatsApp calls from a business are voice only. This puts a Google Meet, Zoom or free video room link in the reply box."))
+        self.video_btn.hide()
+        self._head_flow.addWidget(self.video_btn)
         self.rail_btn = C.icon_button("user", i18n.t("Show or hide contact details"), on_click=self._toggle_rail)
         self._head_flow.addWidget(self.rail_btn)
         hr.addWidget(self._head_acts)
@@ -635,6 +639,7 @@ class InboxPage(QWidget):
         readstate.mark_read(cid, self._current.get("last_active_at") or "")
         self._repaint_list()
         self._update_window(messages)
+        self._sync_video_btn()
 
     def _call_customer(self):
         row = self._current or {}
@@ -643,10 +648,21 @@ class InboxPage(QWidget):
         from addons.whatsapp import calls_ui
         calls_ui.ring_back(self, row["id"], row.get("contact_name") or row.get("contact_phone") or i18n.t("this customer"))
 
+    def _video_link(self):
+        row = self._current or {}
+        if not row.get("id"):
+            return
+        from addons.whatsapp.video_link import VideoLinkDialog, message_for
+        who = row.get("contact_name") or row.get("contact_phone") or ""
+        dlg = VideoLinkDialog(who, parent=self)
+        if dlg.exec() and dlg.result:
+            self._insert_reply(message_for(row.get("contact_name") or "", dlg.result))
+
     def _channel_ui(self, row: dict):
         """Pictures, files and templates are WhatsApp-only: hide their buttons on an Instagram or Messenger chat."""
         social = row.get("channel") in ("instagram", "messenger")
         self.call_btn.setVisible(not social and not row.get("opt_out") and not row.get("blocked"))        # a call is a WhatsApp call
+        self.video_btn.setVisible(not row.get("opt_out") and not row.get("blocked"))                      # a video link works on every channel
         self.composer.attach_btn.setVisible(not social)
         self.quick.setVisible(True)
 
@@ -698,6 +714,9 @@ class InboxPage(QWidget):
         else:
             self.banner.hide()
             self.composer.set_active(True, i18n.t("Type a message"))
+
+    def _sync_video_btn(self):
+        self.video_btn.setEnabled(self.composer.edit.isEnabled())
 
     # ── sending ──────────────────────────────────────────────────────────────
     def _send(self, text: str, bubble=None):
