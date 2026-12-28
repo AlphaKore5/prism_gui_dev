@@ -28,6 +28,7 @@ class ThreadingHTTPServer(_StdServer):
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 MAX_BODY = 10 * 1024 * 1024
+WA_BODY = 23 * 1024 * 1024              # a 16 MB file for WhatsApp, as it travels
 ASSETS = {"/logo.svg": ("prism-logo.svg", "image/svg+xml")}
 TYPES = {".pdf": "application/pdf", ".mp4": "video/mp4", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}
 DASHBOARDS = {"inquiries": "inbox", "outreach": "email", "leads": "leads", "whatsapp": "marketing"}
@@ -230,7 +231,7 @@ def handler(chat, port: int, token: str, screen=None):
             if self.path.startswith("/wa-static/"):
                 name = os.path.basename(self.path)
                 path = os.path.join(HERE, "wa-static", name)
-                kind = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}.get(os.path.splitext(name)[1])
+                kind = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".webmanifest": "application/manifest+json"}.get(os.path.splitext(name)[1])
                 if kind and os.path.isfile(path):
                     with open(path, "rb") as f:
                         return self._send(200, f.read(), kind)
@@ -250,7 +251,7 @@ def handler(chat, port: int, token: str, screen=None):
             if not self.allowed() or (self.path != "/activate" and self.headers.get("X-Prism") != token):
                 return self._send(403, b"", "text/plain")
             size = int(self.headers.get("Content-Length") or 0)
-            if size > MAX_BODY:
+            if size > (WA_BODY if self.path.startswith("/wa/") else MAX_BODY):
                 return self._json({"text": "That file is too big (10 MB at most).", "buttons": []})
             raw = self.rfile.read(size)
             if self.path.startswith("/screen/") and screen:

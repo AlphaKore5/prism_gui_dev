@@ -170,6 +170,10 @@ def main() -> None:
                 kb = subprocess.run(["ps", "-o", "rss=", "-p", str(proc.pid)], capture_output=True, text=True).stdout.strip()
                 print(f"memory for one customer: {int(kb) // 1024} MB")
 
+        # a phone fetches the home-screen icon signed out, and nothing else
+        assert web("GET", "/wa-static/icon-512.png")[1]["Content-Type"] == "image/png"
+        assert web("GET", "/wa-static/core.js")[0] == 403
+
         # after a restart the copies come back on their own, and logout ends the session
         door.close()
         door.resume()

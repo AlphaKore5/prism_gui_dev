@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1, viewport-fit=cover">
 <title>Prism</title>
 <style>
   @font-face { font-family:Geist; src:url(/geist-Regular.ttf); font-weight:400; }
@@ -12,7 +12,8 @@
   * { box-sizing:border-box; }
   [hidden] { display:none !important; }
   body { margin:0; font:14px/1.5 Geist, system-ui, -apple-system, "Segoe UI", "Nirmala UI", sans-serif; color:var(--ink);
-         background:var(--stone) radial-gradient(rgba(0,0,0,.07) 1px, transparent 1.2px) 0 0/18px 18px; height:100vh; display:flex; flex-direction:column; }
+         background:var(--stone) radial-gradient(rgba(0,0,0,.07) 1px, transparent 1.2px) 0 0/18px 18px; height:100dvh; display:flex; flex-direction:column;
+         padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }          /* clear of an iPhone's home line and camera */
   #frame { flex:1; display:flex; min-height:0; }
   button { font:inherit; color:inherit; cursor:pointer; border:1px solid var(--line); background:var(--well); border-radius:999px; padding:6px 15px; }
   button:hover { border-color:var(--edge); background:#fff; }
@@ -93,15 +94,18 @@
   .task.yes b::before, .task.yours b::before, .task.failed b::before { background:var(--red); } .task.running b::before { background:#1f8a4c; }
   .task .row { margin-top:7px; gap:6px; } .task .row button { padding:4px 12px; font-size:12px; min-height:32px; }
   .task progress { width:100%; height:6px; margin-top:6px; accent-color:var(--ink); }
-  #workOpen { display:none; position:fixed; right:12px; top:12px; z-index:5; background:#fff; min-height:40px; }
+  #workOpen { display:none; position:fixed; right:calc(12px + env(safe-area-inset-right)); top:calc(12px + env(safe-area-inset-top)); z-index:5; background:#fff; min-height:40px; }
   body.nowork #work, body.wide #work { display:none; } body.nowork #workOpen, body.wide #workOpen { display:block; }      /* a manual screen needs the width */
   @media (max-width:1180px) { #work { display:none; } #workOpen { display:block; } }
-  body.seework #work { display:block; position:fixed; inset:0 0 0 auto; z-index:7; margin:0; border-radius:18px 0 0 18px; width:min(330px, 100vw); box-shadow:0 0 40px rgba(0,0,0,.25); }
-  @media (max-width:760px) { #work button { min-height:44px !important; } }
+  body.seework #work { display:block; position:fixed; inset:0 0 0 auto; z-index:7; margin:0; border-radius:18px 0 0 18px; width:min(330px, 100vw); padding:calc(14px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) 14px; box-shadow:0 0 40px rgba(0,0,0,.25); }
+  @media (max-width:760px), (max-width:950px) and (max-height:480px) { #work button { min-height:44px !important; } }
   body.framed #workOpen { top:auto; bottom:34px; }
   #menu { display:none; }
-  @media (max-width:760px) { #menu { display:block; position:fixed; left:12px; top:12px; z-index:5; background:#fff; } nav { display:none; } nav.open { display:flex; position:fixed; inset:0 auto 0 0; z-index:6; margin:0; border-radius:0 18px 18px 0; box-shadow:0 0 60px rgba(0,0,0,.35); }
+  @media (max-width:760px), (max-width:950px) and (max-height:480px) { #menu { display:block; position:fixed; left:calc(12px + env(safe-area-inset-left)); top:calc(12px + env(safe-area-inset-top)); z-index:5; background:#fff; } nav { display:none; } nav.open { display:flex; position:fixed; inset:0 auto 0 0; z-index:6; margin:0; border-radius:0 18px 18px 0; box-shadow:0 0 60px rgba(0,0,0,.35); }
     #scroll { padding-top:52px; } #live { padding-top:56px; } #hello { margin-top:3vh; } iframe { min-width:0; } }
+  @media (max-width:1024px), (pointer:coarse) { input:not([type=checkbox]):not([type=radio]), select, textarea { font-size:16px !important; } nav button, #bar button, .row button, #try button { min-height:44px; } }
+  @media (max-width:1180px) { body.framed:not(.seework) #workOpen { display:none; } }          /* it would cover the screen's own buttons; it is back on the chat */
+  @media (max-width:760px), (max-width:950px) and (max-height:480px) { body.framed #live { padding:56px 0 0; } body.framed > footer { display:none; } }
 </style>
 </head>
 <body>

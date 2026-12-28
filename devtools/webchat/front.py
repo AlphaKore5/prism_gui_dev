@@ -40,6 +40,7 @@ class ThreadingHTTPServer(_StdServer):
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 MAX_BODY = 10 * 1024 * 1024
+WA_BODY = 23 * 1024 * 1024              # a 16 MB file for WhatsApp, as it travels
 PUBLIC = (os.environ.get("PRISM_WEB_HOST") or os.environ.get("RENDER_EXTERNAL_HOSTNAME") or "").strip().lower()     # online at this address
 TEAM = os.environ.get("PRISM_TEAM_PASSWORD", "")
 # set by whatsapp.py, outreach.py and leadgen.py: one dashboard alone -> (plan feature, name, page)
@@ -51,10 +52,10 @@ _spec = importlib.util.spec_from_file_location("keyformat", os.path.join(ROOT, "
 keyformat = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(keyformat)
 
-LOGIN = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Prism</title><style>body{margin:0;min-height:100vh;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;background:#EEEDEA;font:15px system-ui,sans-serif}
+LOGIN = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1, viewport-fit=cover">
+<title>Prism</title><style>body{margin:0;box-sizing:border-box;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);min-height:100dvh;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;background:#EEEDEA;font:15px system-ui,sans-serif}
 form{background:#fff;border:1px solid #E6E5E1;border-radius:18px;padding:28px;width:340px;max-width:calc(100vw - 32px);box-sizing:border-box}h2{margin:0 0 14px}
-input,button{box-sizing:border-box;width:100%;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid #D8D7D2;margin-top:10px}
+input,button{box-sizing:border-box;width:100%;font:inherit;font-size:16px;min-height:44px;padding:10px 12px;border-radius:10px;border:1px solid #D8D7D2;margin-top:10px}
 button{background:#111110;color:#fff;cursor:pointer}p{color:#6B6A65;min-height:20px}#d button{background:#fff;color:#111110;text-align:left}</style>
 <form><h2>Prism</h2><label for="k">Enter your Prism key</label><input id="k" type="password" autocomplete="off" required>__TEAM__
 <button>Open Prism</button><p id="m" role="status"></p><div id="d"></div></form><script>
@@ -233,19 +234,22 @@ def handler(front: Front, port: int):
         def do_GET(self):
             if self.headers.get("Host") not in hosts:
                 return self._send(403, b"", "text/plain")
-            if self.path == "/" and self._cookie() not in front.sessions:
+            if self.path in ("/", "/wa", "/mail", "/leads") and self._cookie() not in front.sessions:       # an app on a phone opens straight at /wa
                 page = LOGIN.replace("Open Prism", "Open " + ONLY[1]).replace("<h2>Prism</h2>", f"<h2>Prism {ONLY[1]}</h2>") if ONLY else LOGIN
                 return self._send(200, page.encode(), "text/html; charset=utf-8")
             if self.path == "/" and ONLY:                       # the one dashboard alone, no chat around it
                 self.send_response(302); self.send_header("Location", ONLY[2]); self.send_header("Content-Length", "0"); self.end_headers()
                 return
+            if self.path == "/wa-static/icon-512.png":          # a phone fetches the home-screen icon without the login; it is only our logo
+                with open(os.path.join(HERE, "wa-static", "icon-512.png"), "rb") as f:
+                    return self._send(200, f.read(), "image/png")
             self._forward("GET")
 
         def do_POST(self):
             if self.headers.get("Host") not in hosts or self.path == "/activate":
                 return self._send(403, b"", "text/plain")
             size = int(self.headers.get("Content-Length") or 0)
-            if size > MAX_BODY:
+            if size > (WA_BODY if self.path.startswith("/wa/") else MAX_BODY):
                 return self._send(200, json.dumps({"text": "That file is too big (10 MB at most).", "buttons": []}).encode())
             body = self.rfile.read(size)
             if self.path not in ("/login", "/logout"):

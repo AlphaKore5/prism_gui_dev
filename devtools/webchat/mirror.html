@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>__TITLE__</title>
 <link rel="icon" href="/logo.svg">
 <style>
@@ -14,7 +14,7 @@
   @font-face { font-family:'Geist Mono'; src: url(/geist-mono.ttf); }
   * { box-sizing:border-box; }
   html, body { height:100%; }
-  body { margin:0; font:14px/1.4 Geist, system-ui, -apple-system, "Segoe UI", "Nirmala UI", sans-serif; color:#111110; background:#EEEDEA; display:flex; flex-direction:column; overflow:hidden; }
+  body { margin:0; font:14px/1.4 Geist, system-ui, -apple-system, "Segoe UI", "Nirmala UI", sans-serif; color:#111110; background:#EEEDEA; display:flex; flex-direction:column; overflow:hidden; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing:border-box; }
   button, input, select, textarea { font:inherit; color:inherit; margin:0; }
   #bar { display:flex; align-items:center; gap:10px; padding:8px 14px 0; }
   #bar button { border:1px solid #E6E5E1; background:#F6F5F2; border-radius:999px; padding:6px 14px; cursor:pointer; }

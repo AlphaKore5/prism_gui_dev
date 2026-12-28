@@ -1,0 +1,2 @@
+{ "name": "Prism WhatsApp", "short_name": "WhatsApp", "id": "/wa", "start_url": "/wa", "scope": "/", "display": "standalone", "background_color": "#EEEDEA", "theme_color": "#EEEDEA",
+  "icons": [{ "src": "/wa-static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }] }

@@ -41,6 +41,8 @@ def call(route: str, data: dict | None = None) -> dict:
         return read_document(str((data or {}).get("name") or ""), str((data or {}).get("data") or ""))
     if route == "local/qr":                       # drawn here, with the desktop's own QR maker; nothing leaves the machine
         return qr_svg(str((data or {}).get("text") or ""))
+    if route == "local/voice":
+        return voice_note(str((data or {}).get("mime") or ""), str((data or {}).get("data") or ""))
     if route == "local/leads_csv":                # the leads with a mobile number, for the import window; the owner still answers its questions
         return leads_csv(str((data or {}).get("who") or ""))
     if route not in ROUTES:
@@ -89,6 +91,30 @@ def read_document(name: str, data: str) -> dict:
             return {"ok": True, "reply": {"text": read(path)}}
         except ValueError as e:
             return {"ok": False, "error": str(e)}
+
+
+def voice_note(mime: str, data: str) -> dict:
+    """What a browser recorded, as the OGG/Opus WhatsApp plays. The reader is named here, so a made-up file cannot make ffmpeg open anything else."""
+    import base64
+    import subprocess
+    import tempfile
+
+    import imageio_ffmpeg
+    reader = {"audio/webm": "matroska", "audio/mp4": "mov", "audio/ogg": "ogg"}.get(mime.split(";")[0].strip().lower())
+    if not reader:
+        return {"ok": False, "error": "This browser records in a way WhatsApp can't play. Try Chrome or Safari."}
+    try:
+        raw = base64.b64decode(data, validate=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = os.path.join(tmp, "in"), os.path.join(tmp, "out.ogg")
+            with open(src, "wb") as f:
+                f.write(raw)
+            subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", reader, "-i", src, "-vn", "-ac", "1", "-ar", "48000",
+                            "-c:a", "libopus", "-b:a", "32k", "-t", "310", out], check=True, timeout=60, capture_output=True)
+            with open(out, "rb") as f:
+                return {"ok": True, "reply": {"data": base64.b64encode(f.read()).decode()}}
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return {"ok": False, "error": "The recording could not be read. Try again."}
 
 
 def qr_svg(text: str) -> dict:

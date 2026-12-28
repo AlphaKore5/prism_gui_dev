@@ -1,9 +1,9 @@
 """Clicks through the WhatsApp page on sample data in a real browser: addresses and Back, unsaved work, Undo, quick tabs,
 find, shortcuts, the campaign review, "Start here", and phone width. Nothing is sent to anyone.
 
-    python devtools/webchat/selfcheck_wa_page.py [inbox|editors|wide|phone] [folder for screenshots]
+    python devtools/webchat/selfcheck_wa_page.py [inbox|chat|editors|wide|phone|tablet] [folder for screenshots]
 
-The four parts are independent; with no part named they run side by side, each with its own sample data.
+The parts are independent; with no part named they run side by side, each with its own sample data.
 """
 import json
 import os
@@ -27,7 +27,8 @@ import front                                                                    
 from playwright.sync_api import sync_playwright                                    # noqa: E402
 
 os.environ["FAKE_KEYS"] = json.dumps({front.keyformat.normalise(KEY): ["inbox", "email", "marketing", "leads", "reel"]})
-PARTS = ("inbox", "editors", "wide", "phone")
+MIC = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"]       # a pretend microphone
+PARTS = ("inbox", "chat", "editors", "wide", "phone", "tablet")
 PART = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in PARTS else ""
 SHOTS = sys.argv[-1] if len(sys.argv) > 1 and sys.argv[-1] not in PARTS else ""
 
@@ -124,6 +125,49 @@ def part_inbox(page, js, wait, shot, dialog, click, where, calls):
     assert calls.count("contacts/delete") == 1 and page.locator(".ctable tbody tr").count() == before - 1
 
 
+def part_chat(page, js, wait, shot, dialog, click, where, calls):
+    # words as WhatsApp shows them, and nothing from a customer's text becomes part of the page
+    shown = js("t => { const d = document.createElement('div'); d.append(...waText(t)); return d.innerHTML; }", "*Hi* _you_ ~old~ 2*3*4 snake_case_x <img src=x onerror=1> see https://a.in/x_y_z.")
+    assert shown == '<b>Hi</b> <i>you</i> <s>old</s> 2*3*4 snake_case_x &lt;img src=x onerror=1&gt; see <a href="https://a.in/x_y_z" target="_blank" rel="noopener noreferrer">https://a.in/x_y_z</a>.', shown
+
+    # pin and mark unread, by right-click; both survive a reload
+    rows = page.locator(".crow"); last = rows.last.get_attribute("data-id"); row = lambda: page.locator(f".crow[data-id='{last}']")
+    row().click(button="right"); wait(200); page.locator(".popmenu button", has_text="Pin to the top").click(); wait(300); assert rows.first.get_attribute("data-id") == last
+    row().click(); wait(900); assert "unread" not in row().get_attribute("class")
+    page.click("#chatMore"); page.locator(".popmenu button", has_text="Mark as unread").click(); wait(400)
+    page.reload(); page.locator(".crow").first.wait_for(); wait(1500); assert rows.first.get_attribute("data-id") == last and "unread" in row().get_attribute("class")
+    row().click(button="right"); page.locator(".popmenu button", has_text="Unpin").click(); wait(300)
+
+    # a chat that is open for replies: find, copy menu, a voice note, a photo that is too big
+    cid = next(r["id"] for r in js("IB.rows") if r.get("window_open") is not False and not r["opt_out"])
+    page.locator(f".crow[data-id='{cid}']").click(); wait(1000); assert page.locator("#cedit").is_enabled()
+    word = page.locator(".btext").first.inner_text().split()[0]
+    page.click("#chatMore"); page.locator(".popmenu button", has_text="Find in this chat").click(); page.fill(".chatfind input", word); wait(200)
+    assert page.locator(".bub.hit").count() == 1 and " of " in page.locator(".chatfind").inner_text(); page.keyboard.press("Escape"); wait(200); assert not page.locator(".chatfind").count()
+    calls.clear(); page.click("#mic"); page.locator(".voicebar").wait_for(); wait(1600); shot("14_voice"); click(page.locator(".voicebar"), "Send")
+    for _ in range(40):
+        if "messages/send_media" in calls: break
+        wait(250)
+    assert calls.count("local/voice") == 1 and calls.count("messages/send_media") == 1, (calls, page.locator("#toast").inner_text())
+    page.click("#mic"); page.locator(".voicebar").wait_for(); wait(1200); page.locator(f".crow:not([data-id='{cid}'])").first.click(); wait(900)
+    assert not page.locator(".voicebar").count() and calls.count("messages/send_media") == 1, "a voice note followed to another chat"
+    page.locator(f".crow[data-id='{cid}']").click(); wait(900)
+    small = js("""async () => { const c = document.createElement('canvas'); c.width = 3000; c.height = 2400; const g = c.getContext('2d'), d = g.createImageData(3000, 2400); for (let i = 0; i < d.data.length; i++) d.data[i] = Math.random() * 256; g.putImageData(d, 0, 0);
+        const b = await new Promise(ok => c.toBlob(ok, 'image/png')); const f = await fitPicture(new File([b], 'a.png', { type: 'image/png' })); return [b.size, f.size, f.type, f.name]; }""")
+    assert small[0] > 5e6 > small[1] and small[2:] == ["image/jpeg", "a.jpg"], small
+
+    # 16 MB really travels (it is bigger on the way), and forward asks before it sends
+    big = js("async () => { try { await api('media/upload', { filename: 'a.mp4', mime: 'video/mp4', data: btoa('x'.repeat(15e6)), _timeout: 60 }); return 'ok'; } catch (e) { return e.message; } }"); assert big == "ok", big
+    calls.clear(); page.locator(".bub:has(.btext)").first.click(button="right"); page.locator(".popmenu button", has_text="Forward").click(); wait(700); shot("15_forward")
+    dialog().locator(".found button").first.click(); wait(300); assert "messages/send_text" not in calls and "goes to" in dialog().inner_text(); click(dialog(), "Forward"); wait(500); assert calls.count("messages/send_text") == 1
+
+    # a new chat, with a number nobody has written to
+    page.locator(".listtop button", has_text="New chat").click(); wait(700); shot("16_newchat"); page.fill("dialog[open] input[type=search]", "919811122233"); wait(900)
+    dialog().locator("button", has_text="New number").click(); wait(300); dialog().locator("[name=name]").fill("Test Person"); click(dialog(), "Add and write"); wait(900)
+    assert "contacts/create" in calls and "Test Person" in dialog().inner_text() or dialog().locator("select").count(), dialog().inner_text()
+    assert js("fetch('/wa-static/wa.webmanifest').then(r => r.json()).then(m => fetch(m.icons[0].src)).then(r => r.status + r.headers.get('content-type'))") == "200image/png"
+
+
 def part_editors(page, js, wait, shot, dialog, click, where, calls):
     # unsaved work: an editor and a dialog both ask
     js("""api('flows/library').then(r => api('flows/from_library', {key: r.library[0].key})).then(r => go('automations', {sub:'flows', flow_id: r.flow_id}))""")
@@ -191,13 +235,13 @@ def part_editors(page, js, wait, shot, dialog, click, where, calls):
     assert calls.count("campaigns/launch") == 1 and where().startswith("#campaigns/"), (where(), calls)
 
 
-def every_page(page, js, wait, shot, width):
+def every_page(page, js, wait, shot, width, height=844):
     # no script error, nothing off the edge
     places = [t for t in js("ORDER")] + ["automations/" + s for s in ("flows", "agents", "auto", "replies")] + ["settings/" + s for s in js("SETTINGS.map(s=>s[0])")]
-    page.set_viewport_size({"width": width, "height": 844}); js("IB.cur=null"); faults = []
+    page.set_viewport_size({"width": width, "height": height}); js("IB.cur=null"); faults = []
     for place in places:
         js("p=>{const [t,a]=placeOf('#'+p); go(t,a)}", place); wait(450)
-        wide = js("document.documentElement.scrollWidth-innerWidth")
+        wide = js("Math.max(document.documentElement.scrollWidth-innerWidth, document.getElementById('main').scrollWidth-document.getElementById('main').clientWidth)")
         assert wide <= 1, f"{place} is {wide}px too wide at {width}"
         text = page.locator("main").inner_text()
         assert "[object" not in text and "undefined" not in text, (place, text[:300])
@@ -233,6 +277,15 @@ def part_phone(page, js, wait, shot, dialog, click, where, calls):
     page.go_back(); wait(900); assert page.locator(".clist").is_visible() and page.locator("#bottom").is_visible()
 
 
+def part_tablet(page, js, wait, shot, dialog, click, where, calls):
+    every_page(page, js, wait, shot, 768, 1024)
+    every_page(page, js, wait, shot, 844, 390)                                              # a phone held sideways is still a phone
+    js("go('inbox')"); wait(600); assert page.locator("#bottom").is_visible() and not page.locator("#tabbar").is_visible()
+    page.locator(".crow").first.click(); wait(900); box = page.locator("#tmsgs").bounding_box(); assert box["height"] > 100, box
+    page.set_viewport_size({"width": 320, "height": 640}); wait(300); every_page(page, js, wait, shot, 320, 640)
+    js("go('contacts')"); wait(500); assert js("parseFloat(getComputedStyle(document.querySelector('main input[type=search]')).fontSize)") >= 16      # an iPhone zooms in on anything smaller
+
+
 if __name__ == "__main__" and not PART:
     runs = [subprocess.Popen([sys.executable, os.path.abspath(__file__), part] + ([SHOTS] if SHOTS else [])) for part in PARTS]
     sys.exit(max(run.wait(timeout=180) for run in runs))
@@ -244,9 +297,9 @@ elif __name__ == "__main__":
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     with sync_playwright() as p:
         try:
-            browser = p.chromium.launch(channel="chrome")
+            browser = p.chromium.launch(channel="chrome", args=MIC)
         except Exception:
-            browser = p.chromium.launch()
+            browser = p.chromium.launch(args=MIC)
         main(browser.new_page(viewport={"width": 1280, "height": 860}), f"http://127.0.0.1:{port}")
         browser.close()
     print(PART + ": ALL CHECKS PASSED", flush=True)

@@ -116,7 +116,7 @@ SECTION.notifications = async function (b) {
   const kids = [tick("toast", "Show a pop-up"), tick("sound", "Play a sound"), tick("only_requests", "Only when a chat needs a person")];
   Object.values(box).forEach(e => e.onchange = () => { save(); if (box.toast.checked && "Notification" in window && Notification.permission === "default") Notification.requestPermission(); toast("Saved."); });
   b.replaceChildren(card("Notifications", h("p", { class: "mute small" }, "How the Inbox gets your attention. These choices are for this browser only."), ...kids,
-    btn("Try it", () => { save(); announce([["request", { contact_name: "Asha Patel", last_text: "Can I talk to someone?" }]]); }, "small")));
+    btn("Try it", () => { save(); announce([["request", { contact_name: "Asha Patel", last_text: "Can I talk to someone?" }]]); }, "small")), installCard() || "");
 };
 
 SECTION.profile = async function (b) {

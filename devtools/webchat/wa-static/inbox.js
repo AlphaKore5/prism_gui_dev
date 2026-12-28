@@ -51,8 +51,9 @@ function emptyState(glyph, title, text, ...more) {
 const readState = {
   _d: null,
   data() { if (!this._d) { try { this._d = JSON.parse(localStorage.getItem("wa-read") || "{}"); } catch (e) { this._d = {}; } } return this._d; },
-  isUnread(r) { return r.last_direction === "in" && (r.last_active_at || "") > (this.data()[r.id] || ""); },
-  mark(id, stamp) { const d = this.data(); if (!stamp || (d[id] || "") >= stamp) return; d[id] = stamp; try { localStorage.setItem("wa-read", JSON.stringify(d)); } catch (e) { /* a badge, not the inbox */ } },
+  unread(id) { this.data()[id] = "unread"; localStorage.setItem("wa-read", JSON.stringify(this.data())); },
+  isUnread(r) { return this.data()[r.id] === "unread" || r.last_direction === "in" && (r.last_active_at || "") > (this.data()[r.id] || ""); },
+  mark(id, stamp) { const d = this.data(); if (!stamp || (d[id] !== "unread" && (d[id] || "") >= stamp)) return; d[id] = stamp; try { localStorage.setItem("wa-read", JSON.stringify(d)); } catch (e) { /* a badge, not the inbox */ } },
 };
 function setUnread(n) {
   document.querySelectorAll('button[data-tab="inbox"] .count').forEach(b => b.textContent = n ? String(n) : "");
@@ -349,7 +350,7 @@ PAGES.inbox = {
       onclick: () => { IB.view = k; IB.state = ""; IB.counts = {}; drawSeg(); fillStates(); loadList(); } }, l)));
     drawSeg(); fillStates();
     const list = h("div", { class: "clist" }), status = h("div", { class: "lstatus" });
-    const listCard = h("div", { class: "icard listcard" }, seg, quick, h("div", { class: "row", style: "flex-wrap:nowrap" }, stateSel, filterBtn), search, list, status);
+    const listCard = h("div", { class: "icard listcard" }, h("div", { class: "row listtop" }, seg, btn("+ New chat", newChat, "small")), quick, h("div", { class: "row", style: "flex-wrap:nowrap" }, stateSel, filterBtn), search, list, status);
     // ── the thread card ──
     const threadCard = h("div", { class: "icard threadcard" });
     // ── the profile card ──
@@ -358,6 +359,23 @@ PAGES.inbox = {
     const page = h("div", { class: "inbox3 nochat" + (IB.railOpen ? "" : " norail") }, listCard, threadCard, railCard);
     root.replaceChildren(page);
 
+    async function newChat() {
+      const to = await pickPerson("New chat"); if (!to) return;
+      if (to.chat) return openChat(to.chat);
+      if (to.number) return addPerson("+" + to.number);
+      sendTemplate({ id: to.contact.id, name: to.contact.name }, () => loadList());
+    }
+    // a number nobody has written to yet: the same Add contact window as in Contacts, then the first message
+    async function addPerson(number) {
+      let id = null, name = "";
+      const v = await form("New person", [{ key: "name", label: "Name", placeholder: "Their name" }, { key: "phone", label: "Mobile number, with country code", value: number, required: true },
+        { key: "attest_consent", label: "This person agreed to get WhatsApp messages from my business", type: "check" }, { key: "evidence", label: "Where did they agree?", placeholder: "e.g. shop counter, enquiry form" }], "Add and write", async x => {
+        if (x.attest_consent && !x.evidence) return { wrong: ["evidence", "Say where they agreed — it is kept as your record if anyone asks."] };
+        const r = await api("contacts/create", { name: x.name, phone: x.phone, email: "", tags: [], attributes: {}, attest_consent: x.attest_consent, evidence: x.attest_consent ? x.evidence : "" });
+        id = (r || {}).contact_id; name = x.name || x.phone; return true;
+      });
+      if (v && id) sendTemplate({ id, name }, () => loadList());
+    }
     // side data, once
     api("inbox/agents/list").then(a => { IB.agents = a.agents || []; IB.me = String(a.me || ""); if (IB.cur && IB.cur.contact_id) drawBar(); }).catch(() => { IB.agents = null; });
     api("inbox/canned/list").then(r => IB.canned = r.canned || []).catch(() => {});
@@ -405,10 +423,10 @@ PAGES.inbox = {
     }
     function drawList() {
       const shown = IB.state === "unread" ? IB.rows.filter(x => readState.isUnread(x)) : IB.rows;
-      const rows = [...shown.filter(x => x.status === "requesting"), ...shown.filter(x => x.status !== "requesting")];       // whoever needs a person comes first
+      const pinned = new Set(pins.all()), top = x => pinned.has(x.id) ? 0 : x.status === "requesting" ? 1 : 2, rows = [0, 1, 2].flatMap(n => shown.filter(x => top(x) === n));       // whoever needs a person comes first
       filterBtn.replaceChildren(iconed("⚲ Filters" + (filterEmpty(IB.filter) ? "" : " •")));
       // nothing changed: leave the list, its scroll and the focus alone
-      const sig = JSON.stringify([IB.view, IB.state, IB.search, IB.cur && IB.cur.id, rows.map(r => [r.id, r.contact_name, r.last_text, shortTime(r.last_active_at), r.status, r.assignee_name, r.opt_out, readState.isUnread(r)])]);
+      const sig = JSON.stringify([IB.view, IB.state, IB.search, IB.cur && IB.cur.id, rows.map(r => [r.id, r.contact_name, r.last_text, shortTime(r.last_active_at), r.status, r.assignee_name, r.opt_out, readState.isUnread(r), pinned.has(r.id)])]);
       if (sig === list.dataset.sig && list.children.length) return;
       list.dataset.sig = sig;
       const had = list.contains(document.activeElement) && document.activeElement.dataset.id;
@@ -422,14 +440,21 @@ PAGES.inbox = {
         const who = r.contact_name || phone(r.contact_phone) || "Unknown", unread = readState.isUnread(r), tag = stateTag(r);
         let text = (r.last_text || "").replace(/\s+/g, " ").trim();
         text = !text ? "No messages yet" : r.last_direction === "out" ? "You: " + text : text;
-        return h("div", { class: "crow" + (unread ? " unread" : "") + (IB.cur && IB.cur.id === r.id ? " cur" : ""), tabindex: 0, role: "button", "data-id": r.id,
+        const row = h("div", { class: "crow" + (unread ? " unread" : "") + (IB.cur && IB.cur.id === r.id ? " cur" : ""), tabindex: 0, role: "button", "data-id": r.id,
                           onclick: () => openChat(r), onkeydown: e => { if (e.key === "Enter") openChat(r); } },
           avatar(who, 44, r.opt_out), h("div", { class: "cbody" },
-            h("div", { class: "cl1" }, h("b", { class: "ell" }, who), h("span", { class: "ctime" }, shortTime(r.last_active_at))),
+            h("div", { class: "cl1" }, h("b", { class: "ell" }, who), pinned.has(r.id) ? h("span", { class: "pinned", title: "Pinned" }, "Pinned") : null, h("span", { class: "ctime" }, shortTime(r.last_active_at))),
             h("div", { class: "cl2" }, tag ? h("span", { class: "ctag " + tag[1] }, tag[0]) : null, h("span", { class: "ell clast" }, text), unread ? h("span", { class: "udot", title: "Unread" }) : null)));
+        holdFor(row, n => popMenu(n, chatMenu(r))); return row;
       }));
       if (had) { const n = [...list.children].find(x => x.dataset.id === had); if (n) n.focus({ preventScroll: true }); }
     }
+
+    const redraw = () => { list.dataset.sig = ""; drawList(); };
+    const chatMenu = r => [[pins.has(r.id) ? "Unpin" : "Pin to the top", () => { pins.flip(r.id); redraw(); }],
+      readState.isUnread(r) ? ["Mark as read", () => { readState.mark(r.id, r.last_active_at || "0"); redraw(); noteUnread(IB.rows); }]
+        : ["Mark as unread", () => { if (IB.cur && IB.cur.id === r.id) closeChat(); readState.unread(r.id); redraw(); if (unfiltered()) noteUnread(IB.rows); }]];
+    function closeChat() { dropVoice(); IB.cur = null; delete threadCard.dataset.cid; page.classList.remove("showing"); page.classList.add("nochat"); lastArgs = {}; setAddress("#inbox", "replaceState"); drawWaiting(); }
 
     // nothing open yet: who is waiting, as the desktop's "Who is waiting on WhatsApp?" page
     function drawWaiting() {
@@ -445,19 +470,20 @@ PAGES.inbox = {
 
     // ── one chat ──
     function openChat(r) {
-      const opening = !page.classList.contains("showing");
+      const opening = !page.classList.contains("showing"); dropVoice();          // a voice note never goes to the next person
       IB.cur = r; IB.sig = null; IB.pending = []; attached = null;          // a file picked for one person never goes to the next
-      lastArgs = { conversation_id: r.id }; setAddress(addressOf("inbox", lastArgs), opening && innerWidth <= 760 ? "pushState" : "replaceState");      // on a phone, Back closes the chat
+      lastArgs = { conversation_id: r.id }; setAddress(addressOf("inbox", lastArgs), opening && matchMedia("(max-width: 760px), (max-width: 950px) and (max-height: 480px)").matches ? "pushState" : "replaceState");      // on a phone, Back closes the chat
       threadCard.dataset.cid = r.id;
       list.querySelectorAll(".crow").forEach(n => n.classList.toggle("cur", n.dataset.id === r.id));
       page.classList.add("showing"); page.classList.remove("nochat");
       const who = r.contact_name || phone(r.contact_phone) || "Unknown";
       const head = h("div", { class: "thead" },
         btn("‹", () => { page.classList.remove("showing"); lastArgs = {}; setAddress("#inbox", "replaceState"); }, "ghost icon backbtn"),
-        avatar(who, 40, r.opt_out), h("div", { class: "grow", style: "min-width:0" }, h("div", { class: "tname ell" }, who), h("div", { class: "tsub" }, phone(r.contact_phone))),
-        h("div", { class: "tacts" }, h("span", { class: "pill", id: "winPill", hidden: true }),
+        avatar(who, 40, r.opt_out), h("div", { class: "grow", style: "min-width:0" }, h("div", { class: "tname ell" }, who), h("div", { class: "tsub" }, h("span", { class: r.contact_name ? "num" : "" }, phone(r.contact_phone)), h("span", { class: "pill", id: "winPill", hidden: true }))),
+        h("div", { class: "tacts" },
           h("button", { type: "button", class: "small", id: "tplBtn", hidden: true, onclick: () => sendTemplate({ id: r.contact_id, name: r.contact_name }, () => { loadList(true); loadThread(true); loadProfile(); }) }, "Send a template"),
-          h("button", { type: "button", class: "ghost icon", title: "Show or hide contact details", onclick: toggleRail }, iconed("👤"))));
+          h("button", { type: "button", class: "ghost icon", title: "Show or hide contact details", onclick: toggleRail }, iconed("👤")),
+          h("button", { type: "button", class: "ghost icon", id: "chatMore", title: "More", "aria-haspopup": "true", onclick: e => popMenu(e.currentTarget, [["🔍 Find in this chat", () => findInChat(threadCard)], ...chatMenu(IB.cur)]) }, "⋮")));
       const bar = h("div", { class: "tbar", id: "tbar" });
       const box = h("div", { class: "tmsgs", id: "tmsgs" }, h("p", { class: "tnote" }, "Loading…"));
       const banner = h("div", { class: "banner", id: "banner", hidden: true });
@@ -557,7 +583,13 @@ PAGES.inbox = {
       const tpl = text.match(/^\[template\]\s*(\S.*)$/);
       if (tpl && IB.templates[tpl[1].trim()]) text = IB.templates[tpl[1].trim()];
       else if (tpl) { b.append(h("div", { class: "bkind" }, "TEMPLATE MESSAGE")); text = tpl[1].trim().replace(/_/g, " "); text = text[0].toUpperCase() + text.slice(1); }
-      if (text || !m.media) b.append(h("div", { class: "btext" }, text));
+      if (m.msg_type === "reaction") b.append(h("div", { class: "btext mute" }, "Reacted " + text));
+      else if (m.msg_type === "location") b.append(h("a", { class: "btext", target: "_blank", rel: "noopener noreferrer", href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(text) }, "Location: " + text));
+      else if (text || !m.media) b.append(h("div", { class: "btext" }, ...waText(text)));
+      if (m.msg_type !== "reaction" && m.status !== "failed") {
+        const menu = n => popMenu(n, [text ? ["⧉ Copy", () => navigator.clipboard.writeText(text).then(() => toast("Copied."), () => toast("This browser did not allow copying.", true))] : null, !tpl && (text || (m.media && m.media.ready)) ? ["↗ Forward", () => forwardMessage(m, text)] : null].filter(Boolean));
+        holdFor(b, menu); b.append(h("button", { type: "button", class: "bmore", tabindex: -1, title: "Copy or forward", onclick: e => menu(e.currentTarget) }, "⌄"));
+      }
       const meta = h("div", { class: "bmeta" });
       if (m.status === "failed" || m.error) {
         meta.append(h("button", { type: "button", class: "retry", title: "It didn't send. Click to try again.", onclick: () => retry(m) }, "Failed · Retry"));
@@ -574,7 +606,7 @@ PAGES.inbox = {
       const left = windowLeft(msgs), opted = !!IB.cur.opt_out, open = left != null && left > 0;
       pill_.hidden = false;
       if (left == null) { pill_.textContent = "Template only"; pill_.className = "pill"; }
-      else if (open) { pill_.textContent = "Reply window · " + humanDelta(left) + " left"; pill_.className = "pill good"; }
+      else if (open) { pill_.replaceChildren(h("span", { class: "long" }, "Reply window · "), humanDelta(left) + " left"); pill_.className = "pill good"; }
       else { pill_.textContent = "Window closed"; pill_.className = "pill warn"; }
       tpl.hidden = opted || open;
       if (opted) { say("This contact opted out. Replies are turned off — you can change that in the contact details.", "bad"); setComposer(false, "Opted out — messaging is turned off"); }
@@ -595,22 +627,28 @@ PAGES.inbox = {
           h("b", null, "/" + q.shortcut), " ", h("span", { class: "mute" }, (q.body || q.asset_name || "").slice(0, 60)))) : []));
       });
       edit.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
-      const quickBtn = h("button", { type: "button", class: "ghost icon", title: "Quick replies", onclick: e => popMenu(e.currentTarget, IB.canned.length
+      const quick = at => popMenu(at, IB.canned.length
         ? IB.canned.map(q => ["/" + q.shortcut + "   " + (q.body || q.asset_name || "").replace(/\s+/g, " ").slice(0, 60), () => pickCanned(q)])
-        : [["No quick replies yet — add them in Settings", null]]) }, iconed("✦"));
+        : [["No quick replies yet — add them in Settings", null]]);
+      const quickBtn = h("button", { type: "button", class: "ghost icon", id: "quickBtn", title: "Quick replies", onclick: e => quick(e.currentTarget) }, iconed("✦"));
       const smile = h("button", { type: "button", class: "ghost icon", id: "smile", title: "Emoji", onclick: e => { popMenu(e.currentTarget, EMOJI.map(c => [c, () => { edit.setRangeText(c, edit.selectionStart, edit.selectionEnd, "end"); edit.dispatchEvent(new Event("input")); edit.focus(); }])); document.querySelector(".popmenu").classList.add("emoji"); } }, iconed("🙂"));
       // a picture pasted, or a file dropped on the chat: upload it and show it as a chip, nothing is sent yet
-      const take = async f => { const cid = IB.cur.id; if (!f || edit.disabled) return; if (f.size > 16e6) return toast("A file can be 16 MB at most.", true); toast("Uploading…");
+      const take = async raw => { const cid = IB.cur.id; if (!raw || edit.disabled) return; const f = await fitPicture(raw); if (f.size > 16e6) return toast("A file can be 16 MB at most.", true); toast("Uploading…");
         try { const r = await api("media/upload", { filename: f.name || "picture.png", mime: f.type, data: await fileB64(f), _timeout: 120 }); if (IB.cur.id !== cid) return; attached = r.asset || r; showChip(); edit.focus(); toast("Ready to send."); } catch (e) { toast(e.message, true); } };
       edit.addEventListener("paste", e => { const f = [...e.clipboardData.files][0]; if (f) { e.preventDefault(); take(f); } });
       threadCard.ondragover = e => { if ([...e.dataTransfer.types].includes("Files")) { e.preventDefault(); threadCard.classList.add("over"); } };
       threadCard.ondragleave = e => { if (!threadCard.contains(e.relatedTarget)) threadCard.classList.remove("over"); };
       threadCard.ondrop = e => { e.preventDefault(); threadCard.classList.remove("over"); take(e.dataTransfer.files[0]); };
-      const clip = h("button", { type: "button", class: "ghost icon", id: "clip", title: "Attach a picture, video, voice note or document", onclick: async () => { const a = await pickMedia(); if (a) { attached = a; showChip(); edit.focus(); } } }, iconed("📎"));
+      const clip = h("button", { type: "button", class: "ghost icon", id: "clip", title: "Attach a photo, video or document", "aria-haspopup": "true", onclick: e => { const cid = IB.cur.id; popMenu(e.currentTarget, [["🖼 Photo or video", () => chooseFile("image/jpeg,image/png,video/mp4,video/3gpp", take)],
+        matchMedia("(pointer: coarse)").matches ? ["📷 Take a photo", () => chooseFile("image/*", take, true)] : null, ["📄 Document", () => chooseFile(".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt", take)],
+        ["✦ Quick replies", () => quick(clip)], ["⊞ From your saved files", async () => { const a = await pickMedia(); if (a && IB.cur.id === cid) { attached = a; showChip(); edit.focus(); } }]].filter(Boolean)); } }, iconed("📎"));
       const send = h("button", { type: "button", class: "primary plain idle", id: "csend", onclick: submit }, "Send");
-      return h("div", null, hint, chip, h("div", { class: "composer" }, quickBtn, clip, smile, edit, send));
+      const mic = h("button", { type: "button", class: "ghost icon", id: "mic", title: "Record a voice note", onclick: () => { const cid = IB.cur.id; recordVoice(box, a => { if (!IB.cur || IB.cur.id !== cid) return toast("The voice note was not sent, because you opened another chat.", true);
+        sendOne({ direction: "out", sender: "You", text: "[audio]", created_at: new Date().toISOString(), status: "sending", client_ref: "web-" + Date.now() + Math.random().toString(36).slice(2, 6), media: { ...a, ready: true }, _asset: a, _caption: "" }); }); } }, iconed("🎤"));
+      const box = h("div", { class: "composer empty" }, quickBtn, clip, smile, edit, mic, send);
+      return h("div", null, hint, chip, box);
     }
-    function ready() { const s = threadCard.querySelector("#csend"), t = threadCard.querySelector("#cedit"); if (s) s.classList.toggle("idle", !attached && !t.value.trim()); }
+    function ready() { const s = threadCard.querySelector("#csend"), t = threadCard.querySelector("#cedit"); if (s) { const idle = !attached && !t.value.trim(); s.classList.toggle("idle", idle); s.closest(".composer").classList.toggle("empty", idle); } }
     function showChip() {
       const chip = threadCard.querySelector("#achip"), edit = threadCard.querySelector("#cedit"); if (!chip) return;
       ready();
@@ -622,7 +660,7 @@ PAGES.inbox = {
     function setComposer(on, placeholder) {
       const edit = threadCard.querySelector("#cedit"); if (!edit) return;
       edit.disabled = !on; edit.dataset.ph = placeholder; if (!attached) edit.placeholder = placeholder;
-      threadCard.querySelector("#clip").disabled = !on; threadCard.querySelector("#smile").disabled = !on; threadCard.querySelector("#csend").disabled = !on;
+      for (const id of ["#clip", "#mic"]) threadCard.querySelector(id).disabled = !on; threadCard.querySelector("#smile").disabled = !on; threadCard.querySelector("#csend").disabled = !on;
     }
     async function pickCanned(q) {
       const edit = threadCard.querySelector("#cedit"); threadCard.querySelector("#qhint").replaceChildren();
