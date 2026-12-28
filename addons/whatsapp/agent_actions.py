@@ -10,7 +10,7 @@ import copy
 import re
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QMenu, QPlainTextEdit, QVBoxLayout, QWidget
 
 import i18n
 import theme
@@ -19,6 +19,30 @@ from dialogs.base import PrismDialog
 from widgets import controls as C
 
 MAX_ACTIONS = 10
+
+def presets() -> list:
+    """Ready-made actions to start from: (key, label, action). They are ordinary actions, filled in, so the owner can change every word. The two for Cal.com (cal.com/docs/api-reference/v2, read
+    28-Dec-2026) let the agent offer free times and book one; the owner pastes their own API key and event type number where the capitals say so, and tries each one before turning it on."""
+    return [
+        ("cal_slots", i18n.t("Cal.com: free times"), {
+            "name": "Find free times", "method": "GET", "enabled": True,
+            "description": "Look up the free times on the calendar between two dates, to offer the customer a time to book.",
+            "url": "https://api.cal.com/v2/slots?eventTypeId=PASTE-YOUR-EVENT-TYPE-NUMBER&start={{from_date}}&end={{to_date}}&timeZone=Asia%2FKolkata",
+            "headers": {"Authorization": "Bearer PASTE-YOUR-CAL-API-KEY", "cal-api-version": "2024-09-04"}, "body": "", "response_path": "data",
+            "parameters": [{"name": "from_date", "description": "the first day to look at, like 2026-01-12", "required": True},
+                           {"name": "to_date", "description": "the last day to look at, like 2026-01-16", "required": True}]}),
+        ("cal_book", i18n.t("Cal.com: book a time"), {
+            "name": "Book a time", "method": "POST", "enabled": True,
+            "description": "Book the time the customer chose. Only use it after they have picked one of the free times and given their name and e-mail address.",
+            "url": "https://api.cal.com/v2/bookings",
+            "headers": {"Authorization": "Bearer PASTE-YOUR-CAL-API-KEY", "cal-api-version": "2026-02-25", "Content-Type": "application/json"},
+            "body": '{"eventTypeId": 0, "start": "{{start}}", "attendee": {"name": "{{customer_name}}", "email": "{{email}}", "timeZone": "Asia/Kolkata", "phoneNumber": "{{mobile}}"}}',
+            "response_path": "data.status",
+            "parameters": [{"name": "start", "description": "the chosen time exactly as the free times listed it, like 2026-01-12T10:00:00Z", "required": True},
+                           {"name": "customer_name", "description": "the customer's full name", "required": True},
+                           {"name": "email", "description": "the customer's e-mail address", "required": True}]}),
+    ]
+
 MAX_PARAMS = 6
 TOKEN = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
 BUILT_IN = ("name", "mobile")
@@ -248,6 +272,9 @@ class ActionsSection(QWidget):
         row = QHBoxLayout()
         self.add_btn = C.button(i18n.t("Add an action"), "primary", icon_name="plus", on_click=self.add)
         row.addWidget(self.add_btn)
+        self.preset_btn = C.button(i18n.t("Ready-made"), "secondary", on_click=self.pick_preset)
+        self.preset_btn.setToolTip(i18n.t("Start from a ready-made action, like finding free times and booking on Cal.com."))
+        row.addWidget(self.preset_btn)
         row.addStretch(1)
         ac.addLayout(row)
         col.addWidget(card)
@@ -292,7 +319,23 @@ class ActionsSection(QWidget):
         return line
 
     def add(self):
+        self.add_from(None)
+
+    def pick_preset(self):
+        """A menu of ready-made actions to start from (Cal.com free times, Cal.com booking)."""
+        menu = QMenu(self.editor)
+        for key, label, action in presets():
+            menu.addAction(label).triggered.connect(lambda _=False, a=action: self.add_from(a))
+        self.show_menu(menu)
+
+    def show_menu(self, menu: QMenu):
+        """A seam: tests replace it, because a menu cannot be shown without an event loop."""
+        menu.exec(self.editor.cursor().pos())
+
+    def add_from(self, preset: dict = None):
         blank = {"name": "", "description": "", "method": "GET", "url": "https://", "headers": {}, "body": "", "parameters": [], "response_path": "", "enabled": True}
+        if preset:
+            blank = copy.deepcopy(preset)
         dlg = ActionDialog(blank, new=True, agent_id=self.editor.agent["id"], parent=self.editor)
         if dlg.exec():
             self.actions.append(dlg.value())
