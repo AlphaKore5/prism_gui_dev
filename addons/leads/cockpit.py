@@ -3136,18 +3136,33 @@ class LeadsCockpit(QWidget):
 
     # ── gallery (the card view) ────────────────────────────────────────────────
     def _fill_gallery(self):
-        self._grid.clear()
-        self._card_cbs = {}
         # Cards follow the table's row order, so Sort means the same thing in
         # both views.
         order = [self._table.item(r, _C_TICK).data(Qt.UserRole)
                  for r in range(self._table.rowCount())
                  if self._table.item(r, _C_TICK) is not None]
-        self._grid.add_all([self._card_for(i, self._dossiers[i])
-                            for i in order if i not in self._hidden])
+        self._grid.fill([self._spec_for(i, self._dossiers[i]) for i in order if i not in self._hidden],
+                        self._new_row)
+        self._card_cbs = {}
+        for row in self._grid.rows():
+            self._card_cbs[row.key] = row.check
+            self._arm_row_mobile(row)
 
     def _card_for(self, idx: int, dos) -> QWidget:
-        """One result as a row (result_rows.ResultRow): who, why they are worth a look, their pills, and what to do with them."""
+        """One result as a new row."""
+        return self._new_row(self._spec_for(idx, dos))
+
+    def _new_row(self, spec) -> QWidget:
+        row = RR.ResultRow(spec)
+        row.mobile_button = next((b for b, a in zip(row.buttons, spec.actions) if a[0] == "Get mobile number"), None)
+        self._arm_row_mobile(row)
+        row.clicked.connect(self._card_clicked)
+        row.toggled.connect(lambda i, on: self._set_checked(i, on))
+        return row
+
+    def _spec_for(self, idx: int, dos):
+        """What one result's row says (result_rows.ResultRow): who, why they are worth a look, their pills, and what
+        to do with them. Actions are called with the row's key, so a row widget can be shown again for someone else."""
         lead = dos.lead
         draft = self._draft_by.get(id(dos))
         person = self._people[idx] if self._pooled and idx < len(self._people) else None
@@ -3172,26 +3187,18 @@ class LeadsCockpit(QWidget):
         from prospector import apollo
         if apollo.no_email_here(lead):
             pills.append((i18n.t("No e-mail at Apollo"), "warn"))
-        actions = [("Open", True, lambda _=False, i=idx: self._card_clicked(i))]
+        actions = [("Open", True, self._card_clicked)]
         if person is not None and not person.saved:
-            actions.append(("Save", False, lambda _=False, d=dos: self.saveContactsRequested.emit([d])))
+            actions.append(("Save", False, lambda i: self.saveContactsRequested.emit([self._dossiers[i]])))
         if status == "No email":
-            actions.append((FIND_EMAIL, False, lambda _=False, d=dos: self.emailsRequested.emit([d])))
+            actions.append((FIND_EMAIL, False, lambda i: self.emailsRequested.emit([self._dossiers[i]])))
         from prospector import mobiles
-        wants_mobile = mobiles.needs_mobile(lead)
-        if wants_mobile:
-            actions.append(("Get mobile number", False,
-                            lambda _=False, d=dos: self.mobilesRequested.emit([d])))
-        row = RR.ResultRow(RR.RowSpec(
+        if mobiles.needs_mobile(lead):
+            actions.append(("Get mobile number", False, lambda i: self.mobilesRequested.emit([self._dossiers[i]])))
+        return RR.RowSpec(
             key=idx, name=lead.name or "(no name)", company=lead.company or "", subline=subline, pills=pills,
-            actions=actions, checked=idx in self._checked,
-            tooltip=" — ".join(p for p in (lead.name, lead.company) if p)))
-        row.mobile_button = row.buttons[-1] if wants_mobile else None
-        self._arm_row_mobile(row)
-        row.clicked.connect(self._card_clicked)
-        row.toggled.connect(lambda i, on: self._set_checked(i, on))
-        self._card_cbs[idx] = row.check
-        return row
+            actions=actions, checked=idx in self._checked, by_key=True,
+            tooltip=" — ".join(p for p in (lead.name, lead.company) if p))
 
     def _card_clicked(self, idx: int) -> None:
         if 0 <= idx < len(self._dossiers):

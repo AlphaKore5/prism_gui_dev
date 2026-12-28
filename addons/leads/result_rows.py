@@ -40,6 +40,13 @@ class RowSpec:
     checked: bool = False
     tooltip: str = ""
     checkable: bool = True                             # False: no tick box (a list nobody bulk-acts on)
+    by_key: bool = False                               # True: an action is called with the row's key at the time of the click
+
+
+def shape(spec: RowSpec) -> tuple:
+    """What a row is built of. Two specs of one shape differ only in words, so one widget can show either."""
+    return (spec.checkable, bool(spec.company), bool(spec.subline), tuple(tone for _text, tone in spec.pills),
+            tuple((label, primary) for label, primary, _call in spec.actions))
 
 
 def initials(name: str) -> str:
@@ -113,6 +120,12 @@ class _Elided(QLabel):
     def full_text(self) -> str:
         return self._full
 
+    def set_full(self, text: str):
+        if (text or "") != self._full:
+            self._full = text or ""
+            self.updateGeometry()
+            self._refit()
+
     def sizeHint(self):                                         # noqa: N802
         """The width of the WHOLE text, never of what is showing now. A label asked for the width of its
         elided text is given exactly that, shows the same elision, and is stuck short for good: a row built
@@ -171,7 +184,8 @@ class ResultRow(QFrame):
         self.check.toggled.connect(lambda on: self.toggled.emit(self.key, on))
         self.check.setVisible(spec.checkable)
         row.addWidget(self.check, alignment=Qt.AlignVCenter)
-        row.addWidget(avatar(spec.name), alignment=Qt.AlignVCenter)
+        self.face = avatar(spec.name)
+        row.addWidget(self.face, alignment=Qt.AlignVCenter)
 
         text = QVBoxLayout()
         text.setContentsMargins(0, 0, 0, 0)
@@ -203,6 +217,8 @@ class ResultRow(QFrame):
 
         self.buttons = []
         for label, primary, call in spec.actions:
+            if spec.by_key:
+                call = lambda *_, c=call: c(self.key)
             b = button(label, primary, call)
             self.buttons.append(b)
             row.addWidget(b, alignment=Qt.AlignVCenter)
@@ -215,9 +231,28 @@ class ResultRow(QFrame):
             f"QFrame#resultRow{{{ground}border:none;border-bottom:{rule};}}"
             f"QFrame#resultRow:hover{{background:{theme.WELL};}}")
 
+    def put(self, spec: RowSpec):
+        """Show another result of the same shape() in this widget. Its buttons keep what they call, so only a spec
+        with by_key may be put here."""
+        if (spec.name, spec.company) != (self.spec.name, self.spec.company):
+            for b in self.buttons:
+                b.clearFocus()                        # a key press must not land on someone else
+        self.key, self.spec = spec.key, spec
+        self.setToolTip(spec.tooltip)
+        self.face.setText(initials(spec.name))
+        self.name.set_full(spec.name)
+        if self.company is not None:
+            self.company.set_full("· " + spec.company)
+        if self.subline is not None:
+            self.subline.set_full(spec.subline)
+        for label, (text, _tone) in zip(self.pills, spec.pills):
+            label.setText(text)
+        self.set_checked(spec.checked)
+
     def set_last(self, last: bool):
-        self._last = last
-        self._style()
+        if last != self._last:                        # restyling is the dearest thing a row does
+            self._last = last
+            self._style()
 
     def set_current(self, current: bool):
         """The row whose profile is open: a faint accent ground, as the table marks it."""
@@ -304,6 +339,35 @@ class ResultList(QFrame):
         for i, r in enumerate(rows):
             if hasattr(r, "set_last"):
                 r.set_last(i == len(rows) - 1)
+
+    def fill(self, specs, build):
+        """Show these results, keeping the widgets already here: one of the same shape() gets the new words instead
+        of being built again (25 new rows took a quarter of a second on every click). `build(spec)` makes a new one.
+        The specs must be by_key."""
+        spare: dict = {}
+        for row in self._rows:
+            if not any(b.isDown() for b in row.buttons):   # a press in progress must not land on someone else
+                spare.setdefault(shape(row.spec), []).append(row)
+        rows = []
+        for spec in specs:
+            old = spare.get(shape(spec))
+            if old:
+                row = old.pop(0)
+                row.put(spec)
+            else:
+                row = build(spec)
+            rows.append(row)
+        kept = {id(r) for r in rows}
+        while self._col.count():
+            w = self._col.takeAt(0).widget()
+            if w is not None and id(w) not in kept:
+                w.hide()                      # hidden first, as in clear()
+                w.setParent(None)
+                w.deleteLater()
+        self._rows = rows
+        for i, row in enumerate(rows):
+            self._col.addWidget(row)
+            row.set_last(i == len(rows) - 1)
 
     def count(self) -> int:
         return len(self._rows)
