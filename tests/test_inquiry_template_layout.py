@@ -217,6 +217,30 @@ class ThePDF(unittest.TestCase):
         self.assertTrue(pdf)
         return [p.get_textpage().get_text_range() for p in pdfium.PdfDocument(pdf)]
 
+    def test_a_page_that_only_just_spills_is_set_smaller_and_a_long_one_is_not(self):
+        import pypdfium2 as pdfium
+        from PySide6.QtCore import QSizeF
+        from PySide6.QtGui import QTextDocument
+
+        def body(n):
+            return ('<html><body style="font-family: sans-serif; font-size: 8.5pt;">' + "<p>Line of the quotation</p>" * n
+                    + "</body></html>")
+
+        def count(n):
+            out = os.path.join(tempfile.mkdtemp(), "x.pdf")
+            self.assertTrue(D.html_pdf(body(n), "x", out))
+            return len(pdfium.PdfDocument(out))
+        lines = 1                                     # the first count that needs a second page on this machine's font
+        while True:
+            doc = QTextDocument()
+            doc.setHtml(body(lines))
+            doc.setPageSize(QSizeF(680, 1009))        # A4 less 15 mm margins at 96 dpi
+            if doc.pageCount() > 1:
+                break
+            lines += 1
+        self.assertEqual(count(lines), 1)
+        self.assertGreater(count(lines * 2), 1)
+
     def test_a_short_quotation_is_one_page(self):
         pages = self.pages(quote(values={}))
         self.assertEqual(len(pages), 1)

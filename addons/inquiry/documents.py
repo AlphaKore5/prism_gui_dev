@@ -475,6 +475,29 @@ def _keep_together(html: str, page_width: float, page_height: float) -> str:
     return "".join(out)
 
 
+def _one_page(html: str, width: float, height: float) -> str:
+    """`html` as it sits on one page: unchanged when it already does, set slightly smaller when it only just spills, "" when it is really longer.
+    Fonts differ from machine to machine, so a quotation that fits on one would otherwise run a few lines onto page two on another."""
+    import re
+    from PySide6.QtCore import QSizeF
+    from PySide6.QtGui import QTextDocument
+
+    def drawn(text: str, page_height: float):
+        doc = QTextDocument()
+        doc.setHtml(text)
+        doc.setPageSize(QSizeF(width, page_height))
+        return doc
+    if drawn(html, height).pageCount() == 1:
+        return html
+    if drawn(html, 1_000_000).size().height() > height * 1.12:
+        return ""
+    for scale in (0.95, 0.9):
+        smaller = re.sub(r"font-size:\s*([0-9.]+)pt", lambda m: f"font-size: {float(m.group(1)) * scale:.2f}pt", html)
+        if drawn(smaller, height).pageCount() == 1:
+            return smaller
+    return ""
+
+
 def html_pdf(html: str, title: str, path) -> str:
     """Write `html` as an A4 PDF at `path`. Returns the path written, or ""
     when it could not be written.
@@ -501,7 +524,7 @@ def html_pdf(html: str, title: str, path) -> str:
         writer.setTitle(title)
         writer.setCreator("Prism")
         area = writer.pageLayout().paintRectPixels(writer.resolution())
-        html = _keep_together(html, area.width(), area.height())
+        html = _one_page(html, area.width(), area.height()) or _keep_together(html, area.width(), area.height())
         document = QTextDocument()
         document.setHtml(html)
         document.setPageSize(QSizeF(area.width(), area.height()))
