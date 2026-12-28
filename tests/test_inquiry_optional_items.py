@@ -201,8 +201,8 @@ class TheSavedQuotation(_Base):
             q._finish(send=False)
         pdfs = [os.path.join(dp, f) for dp, _d, fs in os.walk(self.folder) for f in fs if f.endswith(".pdf")]
         self.assertTrue(pdfs)
-        import fitz
-        text = " ".join(page.get_text() for page in fitz.open(pdfs[0]))
+        import pypdfium2 as pdfium
+        text = " ".join(page.get_textpage().get_text_range() for page in pdfium.PdfDocument(pdfs[0]))
         self.assertIn("Optional items", text)
 
 

@@ -212,10 +212,10 @@ class TheQR(unittest.TestCase):
 
 class ThePDF(unittest.TestCase):
     def pages(self, q, settings=SETTINGS):
-        import fitz
+        import pypdfium2 as pdfium
         _csv, pdf = D.quotation_files(q, settings, tempfile.mkdtemp())
         self.assertTrue(pdf)
-        return [p.get_text() for p in fitz.open(pdf)]
+        return [p.get_textpage().get_text_range() for p in pdfium.PdfDocument(pdf)]
 
     def test_a_short_quotation_is_one_page(self):
         pages = self.pages(quote(values={}))

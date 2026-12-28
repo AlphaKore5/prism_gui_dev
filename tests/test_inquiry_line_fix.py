@@ -240,8 +240,8 @@ class TheColumnsFit(_Base):
     def test_the_sentence_columns_have_a_fixed_width_and_the_description_keeps_the_rest(self):
         from PySide6.QtWidgets import QHeaderView
         q = self.window(body=CODES)
-        q.resize(1075, 820)
         q.show()
+        q.resize(1075, 820)          # after show: a window wider than the test's small screen is fitted to it on opening
         head = q.lines_table.horizontalHeader()
         for column, width in q.SENTENCE_COLUMNS.items():
             self.assertEqual(head.sectionResizeMode(column), QHeaderView.Interactive)
