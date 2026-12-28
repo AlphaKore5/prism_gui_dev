@@ -21,5 +21,6 @@ MANIFEST = Addon(
     panel="addons.leads.panel:LeadsPanel",
     kind="leads",
     # A deal added from a WhatsApp chat lands on this add-on's Deals board (addons/leads/contract.py), asked for by intent.
-    offers=(Offer(names.TRACK_DEAL, "addons.leads.contract:track_deal", "Add to pipeline"),),
+    offers=(Offer(names.TRACK_DEAL, "addons.leads.contract:track_deal", "Add to pipeline"),
+            Offer(names.ADD_LEADS, "addons.leads.contract:add_leads", "Save as leads")),
 )

@@ -73,6 +73,36 @@ def _ice_breakers(st: dict, sub: str, d: dict) -> dict:
             "max_questions": 4, "max_question": 80}
 
 
+def _menu(st: dict, sub: str, d: dict) -> dict:
+    """The persistent menu (prism-wa social_menu.py): up to five entries per connected account, each a ready answer or a link."""
+    from addons.whatsapp.license_client import PlatformError
+    acct = next((a for a in st["accounts"] if a["id"] == d.get("account_id")), None)
+    if acct is None:
+        raise PlatformError("That Instagram or Facebook account is not connected to this workspace.", "unknown_account", {})
+    kept = st.setdefault("menu", {})
+    if sub in ("save", "clear"):
+        items, seen = [], set()
+        for it in ([] if sub == "clear" else list(d.get("items") or [])):
+            title = " ".join(str(it.get("title") or "").split())
+            if not title:
+                continue
+            if len(title) > 30:
+                raise PlatformError("A menu title is at most 30 characters.", "too_long", {})
+            if title.lower() in seen:
+                raise PlatformError("Two menu entries are the same: \"%s\"" % title, "duplicate", {})
+            seen.add(title.lower())
+            kind = it.get("kind") or "reply"
+            if kind == "link" and not str(it.get("url") or "").startswith("https://"):
+                raise PlatformError("A link must be a full web address starting with https://", "bad_link", {})
+            if kind == "reply" and not str(it.get("reply") or "").strip():
+                raise PlatformError("Write the answer people get when they tap \"%s\"" % title, "reply_required", {})
+            items.append({"id": it.get("id") or "%08x" % (abs(hash(title)) % 0xFFFFFFFF), "title": title, "kind": kind, **({"url": it["url"]} if kind == "link" else {"reply": it["reply"].strip()})})
+        if len(items) > 5:
+            raise PlatformError("Meta suggests at most 5 menu entries.", "too_many", {})
+        kept[acct["id"]] = items
+    return {"account_id": acct["id"], "channel": acct["kind"], "items": [dict(i) for i in kept.get(acct["id"], [])], "synced_at": None, "max_items": 5, "max_title": 30}
+
+
 def handle(route: str, d: dict, p: dict, s: dict):
     if not route.startswith("social/"):
         return None
@@ -80,6 +110,8 @@ def handle(route: str, d: dict, p: dict, s: dict):
     action = route.split("/", 1)[1]
     if action.startswith("ice_breakers/"):
         return _ice_breakers(st, action.split("/", 1)[1], d)
+    if action.startswith("menu/"):
+        return _menu(st, action.split("/", 1)[1], d)
     if action.startswith("comments/"):
         cm = _comments(st)
         sub = action.split("/", 1)[1]

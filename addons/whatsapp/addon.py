@@ -39,5 +39,5 @@ MANIFEST = Addon(
     kind="whatsapp",
     run_prefixes=("WhatsApp — ", "/whatsapp "),
     # "Add to pipeline" in a chat's profile: it asks whoever keeps the sales pipeline (Leads & Outreach), by intent, so WhatsApp has no pipeline of its own.
-    wants=(names.TRACK_DEAL,),
+    wants=(names.TRACK_DEAL, names.ADD_LEADS),
 )
