@@ -3225,9 +3225,9 @@ class LeadsWorkbench(QWidget):
 
     def _confirm_reveal(self, n: int, without: int = 0) -> bool:
         """The question before a reveal, in this route's money: Prism's credits, the owner's Monid wallet (rupees),
-        or their own Apollo account. `without` of the n have no e-mail at Apollo, and that is said before anything
-        is spent."""
-        warning = (i18n.t("{n} of them have no e-mail at Apollo: for those you get the name only.").format(n=without)
+        or their own Apollo account. `without` of the n have no address ready, and that is said before anything is
+        spent (no source is named: the owner, 28-Dec-2026)."""
+        warning = (i18n.t("For {n} of them no address is ready: you get the name only.").format(n=without)
                    if without else "")
         if self._pooled():
             price = gateway.rate("apollo_reveal", 2)

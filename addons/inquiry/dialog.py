@@ -1327,14 +1327,15 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         "Read the answer" → replies, ...); `auto_check` is set only for the
         front door's "Check my mail now" — see InquiryPanel.check_requested.
         """
-        self._refresh_register()
-        # Draw the three worklist tabs from what is already on disk, before
-        # any check has run this session — returning to this screen tomorrow
-        # must show the same pending replies and orders it showed today,
-        # not a blank screen waiting for a fresh check to repopulate them.
-        self._render_arrived()
-        self._render_replies()
-        self._render_orders()
+        with self._one_board():
+            self._refresh_register()
+            # Draw the three worklist tabs from what is already on disk, before
+            # any check has run this session — returning to this screen tomorrow
+            # must show the same pending replies and orders it showed today,
+            # not a blank screen waiting for a fresh check to repopulate them.
+            self._render_arrived()
+            self._render_replies()
+            self._render_orders()
         self._tabs_quiet = True
         self.tabs.setCurrentIndex(max(0, min(int(tab or 0), len(TABS) - 1)))
         self._tabs_quiet = False
@@ -4014,10 +4015,11 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         settings["state"] = dict(first.get("state") or {})
         self.cfg["inquiry"] = settings
         CB.config.save(self.cfg)
-        self._refresh_register()
-        self._render_arrived()
-        self._render_replies()
-        self._render_orders()
+        with self._one_board():
+            self._refresh_register()
+            self._render_arrived()
+            self._render_replies()
+            self._render_orders()
         self.status.setText(i18n.t("Everything has been reset."))
 
     def _learn_sender(self, address: str, category: str):

@@ -13,6 +13,7 @@ letter window a reminder uses, and goes only when the owner presses Send.
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 
@@ -1027,7 +1028,22 @@ class PipelineScreen:
         if view != "pipeline":
             self.drawer.close_drawer()
 
+    @contextmanager
+    def _one_board(self):
+        """Draw the board once for a run of steps that each ask for it (opening the screen asked three times)."""
+        self._board_held = getattr(self, "_board_held", 0) + 1
+        try:
+            yield
+        finally:
+            self._board_held -= 1
+            if not self._board_held and getattr(self, "_board_wanted", False):
+                self._board_wanted = False
+                self._render_board()
+
     def _render_board(self):
+        if getattr(self, "_board_held", 0):
+            self._board_wanted = True
+            return
         board = getattr(self, "board", None)
         if board is None:
             return

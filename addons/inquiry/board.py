@@ -538,6 +538,9 @@ class _GroupHeader(QPushButton):
                                       max(10, self.width() - 6)))
 
 
+CARDS_AT_ONCE = 50
+
+
 class Column(QFrame):
     """One stage: a tinted header and a scrolling list of cards."""
 
@@ -545,6 +548,7 @@ class Column(QFrame):
                  count: int, parent=None):
         super().__init__(parent)
         self.stage = stage
+        self.limit, self.placed, self.held, self.on_more = CARDS_AT_ONCE, 0, 0, None
         self.setObjectName("boardColumn")
         _bg, ink = _tone(STAGE_TONES[stage])
         self.setStyleSheet(
@@ -606,7 +610,20 @@ class Column(QFrame):
     def add(self, widget: QWidget):
         self.cards.addWidget(widget)
 
+    def room(self) -> bool:
+        """Whether one more card may be built; a card held back is counted."""
+        if self.placed < self.limit:
+            self.placed += 1
+            return True
+        self.held += 1
+        return False
+
     def finish(self):
+        if self.held:
+            more = C.button(i18n.t("Show {n} more").replace("{n}", str(min(self.held, CARDS_AT_ONCE))),
+                            "secondary", small=True, on_click=self.on_more)
+            more.setObjectName("boardMore")
+            self.cards.addWidget(more)
         if self.cards.count() == 0:
             empty = C.label(i18n.t("Nothing here. All caught up."), "meta",
                             wrap=True)
@@ -695,6 +712,7 @@ class BoardView(QWidget):
         self.groups_open: dict[str, bool] = {}
         self.current_no = ""
         self.cards: dict[str, BoardCard] = {}
+        self.limits: dict[str, int] = {}        # cards a column builds, once "Show more" raised it
         self.column_widgets: dict[str, Column] = {}
         self._placed: dict = {}
         self._pending_replies: dict[str, dict] = {}
@@ -806,10 +824,12 @@ class BoardView(QWidget):
     # ── render ────────────────────────────────────────────────────────────
     def set_query(self, text: str):
         self.query = (text or "").strip()
+        self.limits.clear()
         self.refresh()
 
     def set_range(self, key: str):
         self.range_key = key or "all"
+        self.limits.clear()
         self.refresh()
 
     def set_select_mode(self, on: bool):
@@ -839,7 +859,8 @@ class BoardView(QWidget):
         for i, (stage, count, detail) in enumerate(kpis(self._placed, p), 1):
             self.kpis[stage].set(i, stage_text(p, stage), count, detail)
         self._fit_height()
-        # Columns: rebuilt every refresh (cheap; tens of cards), scroll kept.
+        # Columns: rebuilt every refresh, scroll kept. Each builds only its first cards: one for every inquiry
+        # froze the screen (7 s at 1,000 in a packaged build, 28-Dec-2026).
         scroll = {s: c.scroll.verticalScrollBar().value()
                   for s, c in self.column_widgets.items()}
         hpos = self.hscroll.horizontalScrollBar().value()
@@ -863,6 +884,8 @@ class BoardView(QWidget):
                 text = i18n.t(sub)
             col = Column(stage, i, stage_text(p, stage), text, len(items))
             col.setMinimumWidth(int(col_w * (0.8 if stage == "won" else 1)))
+            col.limit = self.limits.get(stage, CARDS_AT_ONCE)
+            col.on_more = lambda _=False, s=stage: self._show_more(s)
             getattr(self, f"_fill_{stage}")(col, items, p)
             col.finish()
             self.column_widgets[stage] = col
@@ -905,7 +928,13 @@ class BoardView(QWidget):
     def row_for(self, key: str) -> dict | None:
         return row_for_key(getattr(self.host, "_register_rows", []) or [], key)
 
-    def _card(self, col: Column, row: dict, **kw) -> BoardCard:
+    def _show_more(self, stage: str):
+        self.limits[stage] = self.limits.get(stage, CARDS_AT_ONCE) + CARDS_AT_ONCE
+        self.refresh()
+
+    def _card(self, col: Column, row: dict, **kw) -> BoardCard | None:
+        if not col.room():
+            return None
         no = self.key_of(row)
         card = BoardCard(row, picked=(no in self.picked) if self.select_mode
                          else None, current=(no == self.current_no), **kw)
