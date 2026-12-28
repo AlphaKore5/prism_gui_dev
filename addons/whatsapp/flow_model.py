@@ -250,6 +250,8 @@ def trigger_words(trigger: dict) -> str:
         return i18n.t("A click on one of {n} ads").format(n=len(trigger.get("ad_ids") or []))
     if t == "button":
         return i18n.t("The button “{p}” is pressed").format(p=trigger.get("payload"))
+    if t == "resolved":
+        return i18n.t("A chat is resolved by a person") if (trigger.get("by") or "person") == "person" else i18n.t("A chat is resolved or closed by the system")
     return i18n.t("Not chosen yet")
 
 

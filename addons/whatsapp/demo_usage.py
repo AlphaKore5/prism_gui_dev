@@ -292,7 +292,8 @@ def handle(route: str, d: dict, p: dict, s: dict):
             return {"range": overview["range"], "overview": overview, "usage": {"totals": usage["totals"], "by_category": usage["by_category"],
                                                                                    "days": usage["days"], "is_estimate": True},
                     "agents": agents, "optins": {"totals": optins["totals"], "now": optins["now"], "days": optins["days"]}, "campaigns": _campaigns(p)[:8],
-                    "open_chats": 7, "can_download": _plan(p) in ("premium", "unlimited")}
+                    "open_chats": 7, "can_download": _plan(p) in ("premium", "unlimited"),
+                    "csat": {"count": 18, "average": 4.4, "by_score": {"1": 0, "2": 1, "3": 2, "4": 5, "5": 10}, "happy_pct": 83.3}}
         # reports/download
         if d.get("kind") not in ("overview", "usage", "campaigns", "agents", "optins"):
             raise PlatformError("Choose one of: overview, usage, campaigns, agents, optins.", "bad_report", {})
