@@ -212,7 +212,7 @@ class TheRevealButton(_Workbench):
         said = []
         wb._confirm_pool = lambda title, lines: (said.append(lines), False)[1]
         wb._find_emails([type("D", (), {"lead": l})() for l in leads])
-        self.assertIn("1 of them have no e-mail at Apollo", " ".join(said[0]))
+        self.assertIn("For 1 of them no address is ready", " ".join(said[0]))
 
     def test_the_drawer_find_email_link_reveals_a_preview(self):
         wb, leads = self.bench(1)

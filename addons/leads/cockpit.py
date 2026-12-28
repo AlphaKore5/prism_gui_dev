@@ -3184,9 +3184,6 @@ class LeadsCockpit(QWidget):
             pills.append(("why-now", "info"))
         if person is not None and person.saved:
             pills.append((person.stage or "Saved", "ok"))
-        from prospector import apollo
-        if apollo.no_email_here(lead):
-            pills.append((i18n.t("No e-mail at Apollo"), "warn"))
         actions = [("Open", True, self._card_clicked)]
         if person is not None and not person.saved:
             actions.append(("Save", False, lambda i: self.saveContactsRequested.emit([self._dossiers[i]])))
