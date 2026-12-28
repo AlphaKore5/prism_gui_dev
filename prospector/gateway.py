@@ -43,7 +43,7 @@ RETRIES = 1
 
 _lock = threading.Lock()
 _state = {"used": 0, "balance": None, "exhausted": "", "rates": {}, "ready": {},
-          "outdated": False, "month": None, "limited": "",
+          "outdated": False, "month": None, "plan": None, "limited": "",
           "limited_reason": ""}
 _send: Optional[Callable] = None            # tests: fn(path, body) -> dict
 
@@ -230,7 +230,7 @@ def forget() -> None:
     global _send
     with _lock:
         _state.update({"used": 0, "balance": None, "exhausted": "", "rates": {}, "ready": {},
-                       "outdated": False, "month": None, "limited": "", "limited_reason": ""})
+                       "outdated": False, "month": None, "plan": None, "limited": "", "limited_reason": ""})
     _send = None
 
 # ── a run's accounting ───────────────────────────────────────────────────────
@@ -273,9 +273,27 @@ def status() -> dict:
         _state["rates"] = dict(out.get("rates") or {})
         _state["ready"] = dict(out.get("ready") or {})
         _state["month"] = dict(out["month"]) if isinstance(out.get("month"), dict) else None
+        _state["plan"] = dict(out["plan"]) if isinstance(out.get("plan"), dict) else None
         if _state["balance"] > 0:
             _state["exhausted"] = ""
     return out
+
+
+# ── the Lead Generation plan: which parts this licence has ──────────────────
+
+def plan_allows(part: str) -> bool:
+    """False only when the server has said this licence's plan leaves `part` out ("research", "sequences",
+    "buyers" or "list_check"). No plan, nothing heard yet, or the developer's own keys: everything."""
+    with _lock:
+        plan = _state["plan"]
+    if direct() or not plan:
+        return True
+    return bool((plan.get("limits") or {}).get(part, 1))
+
+
+def plan_name() -> str:
+    with _lock:
+        return str((_state["plan"] or {}).get("name") or "")
 
 
 # ── this month's promise: how many e-mails and mobile numbers are left ───────

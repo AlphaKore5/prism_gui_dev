@@ -34,6 +34,7 @@ import i18n
 import theme
 from widgets import controls as C
 from widgets import icons
+from addons.leads import plan_gate
 from prospector.filters import (
     BAND_FACETS, CLOSED_FACETS, EMAIL_STATUS, FACET_LABELS, GUIDES_ONLY,
     HEADCOUNT, IMPORT_FACETS, INDUSTRY_SUGGESTIONS, LOCAL_FACETS,
@@ -1519,12 +1520,20 @@ class FilterPanel(QWidget):
                       else self._spec.count(name) > 0)
                 show = self._more_open or on or name in self._pinned
                 folded += 0 if show else 1
+            if name == "scores" and not plan_gate.allows("research"):
+                show = False
             self._more_widget(name).setVisible(show)
         self._more_btn.setText(i18n.t("More filters ({n})").format(n=folded) if folded
                                else i18n.t("More filters"))
         self._more_btn.setVisible(not self._catalog)
 
+    def apply_plan(self) -> None:
+        """The Fit score filter goes with AI research (addons/leads/plan_gate.py)."""
+        self._sync_more()
+
     def _matches(self, name: str) -> bool:
+        if name == "scores" and not plan_gate.allows("research"):
+            return False
         if self._category and CATEGORY_OF.get(name) != self._category:
             return False
         if not self._query:
