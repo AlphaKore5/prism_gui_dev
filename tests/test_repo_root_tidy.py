@@ -32,6 +32,8 @@ ROOT_FILES = {
     "dashboard_data.py", "deps.py", "deps_worker.py", "dev_import.py",
     "diagnostics.py", "docexport.py", "email_config.py", "entitlement_copy.py",
     "favorites.py", "festivals.py", "flavour.py", "friendly.py", "gui_gc.py",
+    # certificates loaded once for every connection; main.py installs it before the first network call (28-Dec-2026)
+    "fast_certs.py",
     # mail sent from Prism's server: Inquiry (payment reminders) and Email Outreach both use it, and neither add-on
     # may import the other (CONTRIBUTING.md rule 2), so it sits at the root like email_config.py (30-Nov-2026)
     "hosted_mail.py",

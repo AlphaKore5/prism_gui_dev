@@ -158,6 +158,13 @@ something you did not run.
 
 ## Issue log (newest first)
 
+### ISS-052 — Released builds loaded the certificate list from text for every connection: 0.5 to 1.1 s each on Windows (2026-12-28) — FIXED
+- **Cause:** `packaging/rthook_ssl_certs.py` handed certifi's file to every default TLS context and its comment called
+  this a no-op on Windows; it replaced Windows' own list (0.05 s). `requests` re-read the same file per new connection.
+  Nobody had timed a single call.
+- **Rule:** load certificates once, in binary form (`fast_certs.py`, the hook). A change that runs on every web call
+  is timed on Windows before it ships, and a comment saying "no effect on platform X" is measured, not assumed.
+
 ### ISS-051 — I rebased the engine folder while the full app suite was running on it (2026-12-10) — CAUGHT, run stopped
 - **Seen:** while merging the team PRs, I ran `git rebase` inside `prism_terminal` (to stack the STEP engine commit on the
   just-merged #12/#13) while `devtools/suite_runner.py` was running in the same checkout.
