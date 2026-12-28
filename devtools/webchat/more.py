@@ -19,11 +19,11 @@ import setup_steps as S
 # method -> the licence feature it needs. Keys are the add-ons' own frozen feature names.
 NEEDS = {
     "inbox": ("check", "who", "what", "prepare", "forget", "change", "set_quantities", "open", "_send_quote",
-              "list_new", "list_add", "lists_view"),
-    "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign", "mail_open"),
-    "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open"),
-    "leads": ("leads_ask", "_search_leads", "leads_open", "email_find", "_find_email"),
-    "reel": ("reel", "render_reel", "post"),
+              "list_new", "list_add", "lists_view", "answer_see", "answer_enquiry", "answer_reply", "_send_answer"),
+    "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign", "mail_open", "reach_mail"),
+    "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open", "reach_wa", "reach_agreed", "reach_save", "reach_where"),
+    "leads": ("leads_ask", "_search_leads", "leads_open", "email_find", "_find_email", "reach_find", "_find_for", "daily_leads", "daily_use", "_start_daily"),
+    "reel": ("reel", "render_reel", "post", "post_see", "post_change", "post_ok", "post_done", "post_picture", "studio_view", "festival_list"),
 }
 NAMES = {"inbox": "Email Inquiries", "email": "Email Outreach", "marketing": "WhatsApp",
          "leads": "Leads", "reel": "Prism Studio"}
@@ -128,7 +128,7 @@ class More:
 
     def _open_steps(self, cfg):
         later = (cfg.get("webprofile") or {}).get("_later")
-        return [st for st in self._steps(cfg) if not S.value_of(cfg, st) and (st.must or not later)]
+        return [st for st in self._steps(cfg) if not S.value_of(cfg, st) and "default" not in st.extra and (st.must or not later)]
 
     def next_question(self, lead: str = "") -> dict | None:
         cfg = self.cfg()
@@ -142,13 +142,16 @@ class More:
             return None
         return self.ask_step(todo[0], lead, cfg)
 
-    def ask_step(self, st, lead: str = "", cfg=None) -> dict:
+    def ask_step(self, st, lead: str = "", cfg=None, change: bool = False) -> dict:
         cfg = cfg or self.cfg()
-        mine = self._steps(cfg)
+        mine = [x for x in self._steps(cfg) if "default" not in x.extra]      # those are never asked, only changed
         left = [x for x in mine if not S.value_of(cfg, x)]
         minutes = max(1, round(sum(x.minutes for x in left)))
         done = len(mine) - len(left)
         head = f"{lead}Setup {done + 1} of {len(mine)} · about {minutes} min left · {st.group}\n\n"
+        old = S.value_of(cfg, st)
+        if change:                                              # one setting, not the round of questions
+            head = f"{st.label}" + (f" is now: {S.shown(st, old)}" if old else "") + "\n\n"
         self.asking = "profile:" + st.key
         ask, buttons = st.ask, []
         if st.key == "welcome":
@@ -166,31 +169,22 @@ class More:
             ask = f"This one is done on the real screen.\n{st.how}"
             buttons += [_b("Open the screen", "view", name=st.target), _b("Done", "step_done", key=st.key)]
         buttons += [_b(label, "pick_step", key=st.key, value=value) for label, value in st.choices]
-        if not st.must:
+        if change and old:
+            buttons.append(_b("Leave it as it is", "leave"))
+        elif not st.must:
             buttons.append(_b("Skip", "skip_detail", key=st.key))
-        if not any(x.must for x in left):
+        if not change and not any(x.must for x in left):
             buttons.append(_b("Finish the rest later", "later"))
         return _say(head + ask, *buttons)
 
     def answer(self, key: str, said: str) -> dict:
         st = S.BY_KEY[key]
-        said = said.strip()[:600]
-        if st.kind == "number" or (st.kind == "choice" and key in ("gst", "validity")):
-            found = re.search(r"\d+(?:\.\d+)?", said)
-            if not found:
-                return _say("Please type a number, or tap one.", *[_b(l, "pick_step", key=key, value=v) for l, v in st.choices])
-            said = float(found.group()) if "." in found.group() else int(found.group())
-        if key == "gstin" and isinstance(said, str):
-            from addons.inquiry import profile
-            problem = profile.gstin_problem(said.upper().replace(" ", ""))
-            if problem:
-                return _say(f"That GSTIN does not look right: {problem}", _b("Not registered", "pick_step", key=key, value="-"))
-            said = said.upper().replace(" ", "")
         if key == "welcome":
-            return self._welcome(said)
-        if key in ("pace", "chase", "hours", "pricing") and not any(said == v for _l, v in st.choices):
-            return _say("Please tap one of these.", *[_b(l, "pick_step", key=key, value=v) for l, v in st.choices])
-        return self.pick_step(key, said)
+            return self._welcome(said.strip()[:600])
+        value, problem = S.typed(st, said)
+        if problem:
+            return _say(problem, *[_b(l, "pick_step", key=key, value=v) for l, v in st.choices])
+        return self.pick_step(key, value)
 
     def pick_step(self, key: str, value) -> dict:
         st = S.BY_KEY.get(key)
@@ -294,9 +288,6 @@ class More:
         self.save(cfg)
         return self.next_question() or self.ready()
 
-    def change_menu(self) -> dict:
-        return _say("What should I change?", *[_b(st.label, "change_detail", key=st.key) for st in self._steps()])
-
     def details(self) -> dict:
         return self.setup_view()
 
@@ -304,7 +295,7 @@ class More:
         st = S.BY_KEY.get(key)
         if st is None:
             return _say("I don't know that detail.")
-        return self.ask_step(st)
+        return self.ask_step(st, change=True)
 
     def about_me(self) -> str:
         """For AI prompts: what the owner told us, so it need not guess."""
@@ -333,7 +324,7 @@ class More:
         if not members or not licensing.has("inbox"):
             return {}
         self.list_candidates = members
-        return _say(f"{why} Should replies from these {len(members)} companies count as enquiries?",
+        return _say(f"{why} Their answers come first in Email Inquiries. Keep these {len(members)} companies as a list too, so their mails always count as enquiries?",
                     _b("Make a new list", "list_new"),
                     *[_b(f"Add to \"{name}\"", "list_add", name=name) for name in list(self.lists())[:5]],
                     _b("No", "list_skip"))
@@ -391,11 +382,14 @@ class More:
             self.asking = "reel"
             return _say("What should the reel say? Tell me the offer or news, and your contact.")
         engine = CB.get_reel()
-        prompt = engine.build_prompt(said + "\n" + self.about_me(), {}, False)
+        brand, colours = self.brand(), CB.get_brandkit().colours(self.brand())
+        prompt = engine.build_prompt("\n".join(x for x in (said, self.about_me(), self.brand_words()) if x) + CB.get_brandkit().block(brand), colours, False)
         if "OUTPUT FORMAT" not in prompt:
             prompt += "\n\n" + engine.spec_instructions()
         try:
             self.spec = engine.parse_spec(self.ai("writer", prompt, timeout=180))
+            if colours:
+                self.spec["brand"] = colours
         except Exception as e:                                  # noqa: BLE001
             return _say(f"I could not write that reel: {e}", _b("Try again", "reel"))
         self.offer = "render_reel"
@@ -417,13 +411,17 @@ class More:
         path = os.path.join(self.studio, f"reel {time.strftime('%Y-%m-%d %H.%M.%S')}.mp4")
         making = os.path.join(self.uploads, f"reel_{secrets.token_hex(6)}.mp4")      # a half-made one never shows among the finished
         job = self.video = {"running": True, "done": 0, "total": 1, "path": path, "error": "", "seconds": 0.0}
-        spec = self.spec
+        spec, logo = self.spec, self.logo()
 
         def run():
             try:
+                if logo:
+                    spec_now = {**spec, "_assets": CB.get_assets().collect([logo])}
+                else:
+                    spec_now = spec
                 with render_turn():
                     started = time.time()
-                    CB.get_reel().render(spec, making, on_progress=lambda d, t: job.update(done=d, total=t or 1))
+                    CB.get_reel().render(spec_now, making, on_progress=lambda d, t: job.update(done=d, total=t or 1))
                     os.replace(making, path)
                     job["seconds"] = time.time() - started
             except Exception as e:                              # noqa: BLE001
@@ -448,23 +446,14 @@ class More:
         names = sorted((n for n in os.listdir(self.studio) if n.endswith(".mp4")), reverse=True)[:20]
         return [{"name": n, "url": self.share(os.path.join(self.studio, n))} for n in names]
 
-    def post(self, said: str = "") -> dict:
-        if not self.has_ai():
-            return _say("I need your Prism key.", _b("Add Prism key", "form", name="key"))
-        if len(said.split()) < 4:
-            self.asking = "post"
-            return _say("What is the post about?")
-        text = self.ai("writer", "Write one short social media post with a few hashtags. Invent no facts, prices or "
-                       f"offers.\n{self.about_me()}\nAbout: {said[:600]}", timeout=90)
-        return _say(text.strip(), _b("Write another", "post", said=said))
-
     def share(self, path: str) -> str:
         doc = secrets.token_urlsafe(8)
         self.docs[doc] = path
         return f"/doc/{doc}"
 
     # ── WhatsApp broadcast ───────────────────────────────────────────────
-    def broadcast(self) -> dict:
+    def broadcast(self, tag: str = "") -> dict:
+        """To all contacts, or only to those under `tag`."""
         try:
             found = self._wa("templates/list").get("templates") or []
         except Exception as e:                                  # noqa: BLE001
@@ -473,13 +462,13 @@ class More:
         usable = [t for t in found if str(t.get("status", "")).upper() == "APPROVED" and "{{" not in str(t.get("components"))]
         if not usable:
             return _say("I found no approved message without blanks. Make one in the WhatsApp screen of the app.")
-        return _say("WhatsApp only allows an approved message. Which one should go to all your contacts?",
-                    *[_b(t["name"], "wa_template", name=t["name"], language=t.get("language") or "en_US") for t in usable[:8]])
+        return _say("WhatsApp only allows an approved message. Which one should go to " + ("these people?" if tag else "all your contacts?"),
+                    *[_b(t["name"], "wa_template", name=t["name"], language=t.get("language") or "en_US", tag=tag) for t in usable[:8]])
 
-    def wa_template(self, name: str, language: str = "en_US") -> dict:
+    def wa_template(self, name: str, language: str = "en_US", tag: str = "") -> dict:
         try:
             made = self._wa("campaigns/create", name=f"Web {name} {time.strftime('%d %b %H:%M')}", template_name=name,
-                            language=language, audience={"tags": []}, variables={}, retry={"max": 0})
+                            language=language, audience={"tags": [tag] if tag else []}, variables={}, retry={"max": 0})
             cid = made.get("campaign_id")
             report = self._wa("campaigns/preflight", campaign_id=cid).get("preflight") or {}
         except Exception as e:                                  # noqa: BLE001
@@ -487,7 +476,7 @@ class More:
         if not report.get("ok"):
             why = "; ".join(str(x.get("message", "")) for x in report.get("blocking") or []) or "no reason given"
             return _say(f"This cannot be sent yet: {why}")
-        self.pending = {"id": secrets.token_hex(6), "kind": "wabroadcast", "campaign": cid}
+        self.pending = {"id": secrets.token_hex(6), "kind": "wabroadcast", "campaign": cid, "tag": tag, "name": name}
         cost = (report.get("cost") or {}).get("total")
         return _say(f"'{name}' will reach {int(report.get('recipients') or 0)} people."
                     + (f"\nAbout Rs. {cost} in Meta's charges (an estimate)." if cost is not None else "")
@@ -499,6 +488,8 @@ class More:
             self._wa("campaigns/launch", campaign_id=p["campaign"])
         except Exception as e:                                  # noqa: BLE001
             return _say(f"Not sent: {e}")
+        if p.get("tag"):                                        # who we wrote to: their answers come first
+            self.book.wrote(self.book.group(p["tag"], "whatsapp"), "whatsapp", p["name"])
         return _say("The broadcast has started.")
 
     # ── one person's email address ───────────────────────────────────────
@@ -516,7 +507,13 @@ class More:
         address = str(rows[0].get("email") or "") if rows else ""
         if not address:
             return _say("I found no address for that person.")
-        return _say(f"{p['name']}: {address}", _b("Add to my mail list", "add_to_list", name=p["name"], address=address))
+        import leads_web
+        try:
+            leads_web.keep(self.cfg(), p["name"], p["domain"], address)
+            saved = "Saved in Leads."
+        except Exception as e:                                  # noqa: BLE001 — the address was paid for: show it whatever happens
+            saved = f"It could not be saved in Leads: {e}"
+        return _say(f"{p['name']}: {address}\n{saved}", _b("Add to my mail list", "add_to_list", name=p["name"], address=address))
 
     def add_to_list(self, name: str, address: str) -> dict:
         if all(r["email"] != address for r in self.out["recipients"]):

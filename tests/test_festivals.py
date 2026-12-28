@@ -49,10 +49,9 @@ class TheUpcomingWindow(unittest.TestCase):
 
 class TheYearBoundaryIsLookedAhead(unittest.TestCase):
     """A festival on Jan 1 must still be found from Dec 30 -- the window
-    must not stop dead at the calendar year's edge. 2027 has no real
-    CALENDAR entries yet (added once a year, see the module docstring),
-    so this patches in a synthetic one to prove the LOOKAHEAD mechanism
-    itself, independent of whether next year's real dates exist yet."""
+    must not stop dead at the calendar year's edge. This patches in a
+    synthetic year to prove the LOOKAHEAD mechanism itself, independent
+    of whether next year's real dates exist yet."""
 
     def test_a_festival_on_jan_1_next_year_is_found_from_dec_30(self):
         from unittest import mock
@@ -65,9 +64,9 @@ class TheYearBoundaryIsLookedAhead(unittest.TestCase):
         self.assertIn("Synthetic New Year", names)
 
     def test_an_unentered_future_year_is_skipped_not_a_crash(self):
-        # 2027 has no CALENDAR entry yet -- must not raise.
+        # 2090 has no CALENDAR entry -- must not raise.
         try:
-            result = festivals.upcoming(3, today=date(2027, 12, 30))
+            result = festivals.upcoming(3, today=date(2090, 12, 30))
         except Exception as e:                              # noqa: BLE001
             self.fail(f"upcoming() raised for an unentered year: {e}")
         self.assertEqual(result, [])

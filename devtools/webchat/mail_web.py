@@ -507,6 +507,26 @@ def upload(w: Web, data: dict) -> dict:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def from_leads(w: Web, data: dict) -> dict:
+    """The people Leads found, for this mail. Without `who`: what there is to choose from."""
+    if not licensing.has("leads"):
+        raise Problem("Leads is not in your plan.")
+    w.chat.refresh_people()
+    book, who = w.chat.book, data.get("who")
+    if who is None:
+        _at, last = book.newest_search()
+        sets = [["all", "All my leads", book.leads()], ["new", "Leads I never wrote to", [r["id"] for r in book.rows(book.leads()) if not r["wrote"]]]]
+        sets += [["search", "My last search", book.leads(ref=last)]] if last else []
+        sets += [["list:" + g, "List: " + g, book.group(g)] for g in book.groups()]
+        return {"sets": [{"who": key, "name": name, "people": sum(1 for r in book.rows(ids) if r["email"])} for key, name, ids in sets]}
+    who = str(who)
+    ids = book.group(who[5:]) if who.startswith("list:") else book.leads(ref=book.newest_search()[1]) if who == "search" else book.leads()
+    people = [{"email": r["email"], "name": r["name"]} for r in book.rows(ids) if r["email"] and not (who == "new" and r["wrote"])]
+    if not people:
+        raise Problem("None of them has an e-mail address yet. Find their e-mails in Leads first.")
+    return {"list": people, "name": "Leads"}
+
+
 def list_check(w: Web, data: dict) -> dict:
     """The free check. `kept` is what stays if the bad ones are removed; the first of two duplicates stays."""
     c = Compose(w, data)
@@ -885,6 +905,7 @@ def _hand_over(w: Web, c: Compose, files: list) -> dict:
     if total:
         _keep_draft(w, None)
         left_out = {str(s.get("email")).lower() for s in skipped}
+        w.chat.book.mailed([r for r in c.recipients if r["email"].lower() not in left_out], c.subject)
         _offer_list(w, [r for r in c.recipients if r["email"] not in left_out], f"Handed over {total} mails.")
     return {"started": bool(total), "say": " ".join(say), "warn": bool(failed or skipped or out.get("versions_ignored"))}
 
@@ -1103,7 +1124,7 @@ def watch(chat) -> None:
 
 ROUTES = {"state": state, "server": server, "control": control, "sent": sent, "sent_one": sent_one, "sent_export": sent_export,
           "accounts": accounts, "smtp": smtp, "account_test": account_test, "accounts_save": accounts_save, "domain": domain,
-          "upload": upload, "list_check": list_check, "from_chat": from_chat, "draft": draft, "compose": compose, "server_info": server_info, "look": look,
+          "upload": upload, "list_check": list_check, "from_chat": from_chat, "from_leads": from_leads, "draft": draft, "compose": compose, "server_info": server_info, "look": look,
           "write": write, "versions": make_versions, "find": find_address, "preview": preview, "test": test, "ask": ask, "send": send, "job": job,
           "reminders": reminders, "rem_save": rem_save, "rem_write": rem_write, "rem_add": rem_add, "rem_edit": rem_edit, "rem_remove": rem_remove,
           "rem_retry": rem_retry, "rem_switch": rem_switch, "rem_check": rem_check}

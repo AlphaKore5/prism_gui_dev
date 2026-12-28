@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 MAX_BODY = 10 * 1024 * 1024
 ASSETS = {"/logo.svg": ("prism-logo.svg", "image/svg+xml")}
-TYPES = {".pdf": "application/pdf", ".mp4": "video/mp4"}
+TYPES = {".pdf": "application/pdf", ".mp4": "video/mp4", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}
 DASHBOARDS = {"inquiries": "inbox", "outreach": "email", "leads": "leads", "whatsapp": "marketing"}
 LOCK = threading.Lock()                 # one thing at a time: a request, or the mail check
 NEWS: list = []                         # what the mail check found, waiting for the page
@@ -380,12 +380,18 @@ def handler(chat, port: int, token: str, screen=None):
                     return self._json(chat.submit(body.get("name", ""), body.get("values") or {}))
                 if self.path == "/tick":
                     cfg = chat.cfg()
-                    wish = {"every": max(5, min(120, int(body.get("every") or 20))), "quiet": bool(body.get("quiet", True))}
-                    if cfg.get("webchat") != wish:
+                    chat.here()
+                    wish = dict(cfg.get("webchat") or {})       # only what was changed on the page: it can also be set by chat
+                    if body.get("every"):
+                        wish["every"] = max(5, min(120, int(body["every"])))
+                    if "quiet" in body:
+                        wish["quiet"] = bool(body["quiet"])
+                    if (cfg.get("webchat") or {}) != wish:
                         cfg["webchat"] = wish
                         chat.save(cfg)
-                    found, NEWS[:] = NEWS[:] + chat.notes, []
-                    chat.notes.clear()
+                    found, NEWS[:] = NEWS[:], []
+                    while chat.notes:                       # one by one: a search may add its news at this moment
+                        found.append(chat.notes.pop(0))
                     for note in found:
                         chat.note_said("bot", note.get("text", ""))
                     return self._json(found)

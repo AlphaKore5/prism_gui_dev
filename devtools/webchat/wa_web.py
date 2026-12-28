@@ -41,6 +41,8 @@ def call(route: str, data: dict | None = None) -> dict:
         return read_document(str((data or {}).get("name") or ""), str((data or {}).get("data") or ""))
     if route == "local/qr":                       # drawn here, with the desktop's own QR maker; nothing leaves the machine
         return qr_svg(str((data or {}).get("text") or ""))
+    if route == "local/leads_csv":                # the leads with a mobile number, for the import window; the owner still answers its questions
+        return leads_csv(str((data or {}).get("who") or ""))
     if route not in ROUTES:
         return {"ok": False, "error": "Prism doesn't do that on WhatsApp.", "reason": "unknown_route"}
     from addons.whatsapp import license_client
@@ -56,6 +58,18 @@ def call(route: str, data: dict | None = None) -> dict:
             from addons.whatsapp import sso_state
             sso_state.clear()
         return {"ok": False, "error": str(e), "reason": getattr(e, "reason", ""), "detail": getattr(e, "detail", {}) or {}}
+
+
+def leads_csv(who: str) -> dict:
+    if not licensing.has("leads"):
+        return {"ok": False, "error": "Leads is not in your plan."}
+    import core_bridge as CB
+    import people
+    book = people.book()
+    book.sync(CB.config.load())
+    ids = book.leads(ref=book.newest_search()[1]) if who == "search" else book.leads()
+    n = sum(1 for r in book.rows(ids) if r["mobile"])
+    return {"ok": True, "reply": {"csv": book.csv(ids), "people": n}} if n else {"ok": False, "error": "None of these leads has a mobile number yet. Find their phones in Leads first."}
 
 
 def read_document(name: str, data: str) -> dict:

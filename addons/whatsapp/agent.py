@@ -62,7 +62,7 @@ class WhatsAppAgent:
             # the same list the inbox shows, which says who is asking for a person
             chats = license_client.platform("inbox/threads", window="live", limit=100).get("conversations") or []
             saved["chats"] = [{k: c.get(k) for k in ("id", "status", "contact_name", "contact_phone", "last_text",
-                                                     "last_active_at")} for c in chats if isinstance(c, dict)]
+                                                     "last_active_at", "last_direction")} for c in chats if isinstance(c, dict)]
         except Exception as e:                              # noqa: BLE001 — offline, or not set up
             saved["error"] = str(e)[:200]
             saved["chats"] = _read().get("chats", [])      # what was last seen is still worth showing

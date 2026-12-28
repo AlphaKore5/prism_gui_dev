@@ -334,6 +334,16 @@ async function addList(files) {
   } catch (e) { toast(e.message, true); }
   drawPeople(); look(true);
 }
+async function fromLeads() {
+  let sets; try { sets = (await api("from_leads", {})).sets; } catch (e) { return toast(e.message, true); }
+  const add = async who => { try {
+    const r = await api("from_leads", { who }), have = new Set(D.list.map(p => p.email)), fresh = r.list.filter(p => !have.has(p.email));
+    D.list.push(...fresh); D.list_name = D.list_name || r.name; toast(`${fresh.length} people added from Leads.`); allRight("to"); drawPeople(); look(true);
+  } catch (e) { toast(e.message, true); } };
+  const pick = h("select", { "aria-label": "Which leads" }, sets.map(s => h("option", { value: s.who, disabled: !s.people }, `${s.name} (${s.people} with an e-mail)`)));
+  await modal("Add people from Leads", h("div", null, h("p", { class: "mute" }, "Only people with an e-mail address are added. Those you removed or marked do not contact stay out."), pick),
+    [["Cancel", null], ["Add them", async () => { await add(pick.value); return true; }, "primary"]]);
+}
 async function addFiles(files) {
   for (const f of files || await pickFile("", true)) try {
     const r = await sendFile(f, "file");
@@ -427,7 +437,7 @@ async function drawWrite(page) {
     h("div", { class: "card" }, h("h3", null, "Who gets it"),
       D.senders.length > 1 ? h("label", { class: "f" }, h("span", null, "From"), h("select", { onchange: e => { D.from = e.target.value; look(true); } }, D.senders.map(a => h("option", { value: a, selected: a === D.from }, a)))) : null,
       h("label", { class: "f" }, h("span", null, "To"), to, h("small", { id: "unread", class: "why soft", role: "status", hidden: true })),
-      h("div", { class: "row" }, btn("⇪ Add a list (CSV)", () => addList(), "small"), work("Check list", "Checking…", checkList, "small"), work("🔍 Don't know the address? Search the web", "Searching…", findAddress, "small")),
+      h("div", { class: "row" }, btn("⇪ Add a list (CSV)", () => addList(), "small"), btn("＋ From Leads", fromLeads, "small"), work("Check list", "Checking…", checkList, "small"), work("🔍 Don't know the address? Search the web", "Searching…", findAddress, "small")),
       h("p", { class: "mute small" }, "Or drop a list or a file anywhere on this page, or paste names and addresses copied from a sheet."), h("p", { id: "who", class: "mute" }), h("div", { id: "people" })),
     h("div", { class: "card" }, h("h3", null, "What it says"),
       h("label", { class: "f" }, h("span", null, "What should it say? (also used to search for an address)"), goal),

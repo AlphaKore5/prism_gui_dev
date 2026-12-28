@@ -76,6 +76,7 @@ class Work:
         self.log = [x for x in saved.get("log") or [] if isinstance(x, dict)][-KEPT:]
         self.focus = str(saved.get("focus") or "")
         self.spec = saved.get("spec") or None
+        self.these = saved.get("these") or {}
         if isinstance(saved.get("out"), dict):
             self.out.update(saved["out"])
 
@@ -104,7 +105,7 @@ class Work:
     def remember(self) -> None:
         """The chat and the mail begun in it. Called after every answer, and after every mail that leaves."""
         with self._disk:
-            text = json.dumps({"log": self.log, "focus": self.focus, "spec": self.spec, "out": self.out}, ensure_ascii=False, default=str)
+            text = json.dumps({"log": self.log, "focus": self.focus, "spec": self.spec, "out": self.out, "these": self.these}, ensure_ascii=False, default=str)
             if text != self._kept:
                 self._write("chat.json", text)
                 self._kept = text
@@ -126,9 +127,14 @@ class Work:
                 found.append((addon, _Web(agent) if addon.key == "inquiry" else agent))
         return found
 
-    def work(self) -> dict:
-        """Everything on the list, by add-on. Only reads, so it never waits for the chat."""
+    def work(self, full: bool = False) -> dict:
+        """Everything on the list, by add-on. Only reads, so it never waits for the chat. `full` leaves nothing out."""
+        most = 1000 if full else SHOWN
         cfg, today, groups = self.cfg(), date.today(), []
+        try:
+            self.refresh_people()
+        except Exception:                                   # noqa: BLE001 — the list below is still true without it
+            LOG.exception("the people list could not be refreshed")
         for addon, agent in self.agents():
             page, title = PLACES[addon.key]
             group = {"page": page, "title": title, "tasks": [], "figures": [], "problem": "", "more": 0}
@@ -137,20 +143,34 @@ class Work:
                 tasks += self._inquiry_tasks(cfg, agent, today) if addon.key == "inquiry" else self._needs(cfg, agent, page, today, group)
                 if addon.key == "inquiry":
                     group["figures"] = [[f.label, f.value] for f in agent.page(cfg, "quotes", today).figures][:2]
-                group["tasks"], group["more"] = tasks[:SHOWN], max(0, len(tasks) - SHOWN)
+                group["tasks"], group["more"] = tasks[:most], max(0, len(tasks) - most)
             except Exception as e:                          # noqa: BLE001 — one add-on's bad file must not hide the others
                 LOG.exception("%s could not be read for the task list", addon.key)
                 group["problem"] = f"I could not read this: {e}"
             groups.append(group)
         if licensing.has("reel"):
-            groups.append({"page": "studio", "title": "Reels & Posts", "tasks": self._running("studio"), "figures": [], "problem": "", "more": 0})
-        return {"groups": groups, "done": self._done(cfg, today), "paused": self.desk.settings().paused}
+            group = {"page": "studio", "title": "Reels & Posts", "tasks": self._running("studio"), "figures": [], "problem": "", "more": 0}
+            try:
+                tasks = group["tasks"] + self.post_tasks(today)
+                group["tasks"], group["more"] = tasks[:most], max(0, len(tasks) - most)
+            except Exception as e:                          # noqa: BLE001
+                LOG.exception("the posts could not be read")
+                group["problem"] = f"I could not read this: {e}"
+            groups.append(group)
+        left = self.setup_tasks()
+        if left:
+            groups.append({"page": "settings", "title": "Setup left", "tasks": [_task("setup:" + key, label, "needed" if must else "", "setup", "settings", _b("Set up", "change_detail", key=key))
+                                                                                for key, label, must in left[:most]], "figures": [], "problem": "", "more": max(0, len(left) - most)})
+        wish = cfg.get("webchat") or {}
+        return {"groups": groups, "done": self._done(cfg, today), "paused": self.desk.settings().paused, "every": int(wish.get("every") or 20), "quiet": bool(wish.get("quiet", True))}
 
     def _running(self, page: str) -> list:
         if page == "outreach" and self.job["running"]:
             j = self.job
             return [_task("job", "Sending your mails", f"{j['sent']} of {j['total']} sent" + (f", {j['failed']} failed" if j["failed"] else ""),
                           "running", page, _b("Stop", "stop"), progress=[j["sent"] + j["failed"], j["total"]])]
+        if page == "leads" and self.hunt:
+            return [_task("hunt", "Finding people", self.hunt, "running", page, tab="people")]
         if page == "studio" and self.video["running"]:
             return [_task("reel", "Making your reel", "", "running", page, progress=[self.video["done"], self.video["total"]])]
         return []
@@ -167,13 +187,33 @@ class Work:
                 elif page == "outreach":
                     go = {"tab": "reminders"}
                 tasks.append(_task(line.record or line.left, line.left, line.right, "yours", page, **go))
-        return tasks
+        return self._chats_first(tasks) if page == "whatsapp" else tasks
+
+    def _chats_first(self, tasks: list) -> list:
+        """Chats of people we found or wrote to come first, and are listed even when nobody asked for a person."""
+        from addons.whatsapp import agent
+        first, listed = [], {t["key"]: t for t in tasks}
+        for c in agent._read().get("chats") or []:
+            who = self.book.known_number(c.get("contact_phone"))
+            if not who:
+                continue
+            task = listed.pop("chat:" + str(c.get("id")), None)
+            if task is None and c.get("last_direction") == "in":
+                task = _task(f"chat:{c.get('id')}:{c.get('last_active_at')}", f"{who['name'] or c.get('contact_name') or c.get('contact_phone')} wrote on WhatsApp",
+                             (c.get("last_text") or "")[:80], "yours", "whatsapp", tab="inbox", args={"conversation_id": str(c.get("id"))})
+            if task:
+                task["text"] = "★ " + task["text"]
+                first.append(task)
+        return first + list(listed.values())
 
     def _inquiry_tasks(self, cfg, agent, today) -> list:
         folder = J._folder(cfg)
         if not folder:
             return []
         register, tasks, page = CB.get_register(), [], "inquiries"
+        for a in self.book.answers():
+            tasks.append(_task("answer:" + a["id"], f"★ {a['sender'] or a['address']} answered your mail", a["subject"], "yours", page, _b("Read", "answer_see", id=a["id"])))
+        fresh, others = [], []
         lists = CB.get_worklist().load(folder)
         for kind, words in (("orders", "Order from {who}"), ("replies", "{who} replied")):
             for e in reversed(CB.get_worklist().pending(lists, kind)):
@@ -187,8 +227,10 @@ class Work:
                 continue                                    # quoted, or the customer has been asked for details
             number, quote = row.get("Inquiry no", ""), ready.get("inquiry:" + row.get("Inquiry no", ""))
             detail = row.get("Product asked", "") + (f" · price ready, {J._money(quote.action.amount)}" if quote else "")
-            tasks.append(_task("new:" + number, "Enquiry from " + self._name(row), detail, "yours", page,
-                               _b("Verify", "open", no=number), record=number))
+            first = self.wrote_first(row)
+            (fresh if first else others).append(_task("new:" + number, ("★ " if first else "") + "Enquiry from " + self._name(row), detail, "yours", page,
+                                                      _b("Verify", "open", no=number), record=number) | {"priced": bool(quote)})
+        tasks = fresh + tasks + others                      # an enquiry from someone we wrote to is the first thing to do
         for q in self.desk.queued():
             if q.key in offered:
                 tasks.append(_task(q.key, q.summary, f"goes by itself after {q.due:%H:%M}", "queued", page, _b("Stop", "work_stop", key=q.key)))
@@ -215,12 +257,17 @@ class Work:
                     at, n = counts.get(e.get("subject", ""), ("", 0))
                     counts[e.get("subject", "")] = (max(at, e.get("time", "")), n + len(e["sent"]))
             done += [(at, f"{n} mail{'s' if n != 1 else ''} sent: {subject}") for subject, (at, n) in counts.items()]
+        if licensing.has("leads"):
+            import leads_web
+            done += leads_web.found_today(cfg, day)
         return [f"{at}  {what}".strip() for at, what in sorted(done, reverse=True)[:6]]
 
     # ── the same list, said in the chat ──────────────────────────────────
     def work_report(self) -> dict:
         seen, lines, buttons = self.work(), [], []
         for g in seen["groups"]:
+            if g["page"] == "settings":                     # what setup lacks is not today's work
+                continue
             if g["problem"]:
                 lines.append(f"{g['title']}: {g['problem']}")
             elif g["tasks"]:
@@ -325,7 +372,7 @@ class Work:
         """Say once in the chat what has come up. New enquiries are left out: the mail check has just said those."""
         told = self._read("told.json").get("keys") or []
         new = [t for g in self.work()["groups"] for t in g["tasks"]
-               if t["key"] not in told and (t["state"] == "yes" or (g["page"] == "whatsapp" and t["state"] == "yours"))]
+               if t["key"] not in told and (t["state"] == "yes" or (g["page"] in ("whatsapp", "studio") and t["state"] == "yours"))]
         if not new:
             return
         self._write("told.json", json.dumps({"keys": (told + [t["key"] for t in new])[-2000:]}))
@@ -347,8 +394,13 @@ def watch(chat, lock) -> None:
             for _addon, agent in chat.agents():             # WhatsApp is read from Prism's server, off the chat's turn
                 if hasattr(agent, "refresh") and agent.refresh_due(chat.cfg()):
                     agent.refresh(chat.cfg())
+            try:
+                chat.read_whatsapp()
+            except Exception:                               # noqa: BLE001 — offline, or not set up: tried again in an hour
+                LOG.warning("WhatsApp's contacts could not be read onto the people list")
             with lock:
                 chat.work_round()
+            chat.routine_round()                            # outside the lock: writing and searching take time
         except Exception:                                   # noqa: BLE001 — a file open in Excel: the next minute tries again
             LOG.exception("could not look at today's work; nothing was sent")
         time.sleep(60)

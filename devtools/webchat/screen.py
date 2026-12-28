@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import os
 import queue
+import re
 import threading
 import time
 
@@ -192,8 +193,11 @@ class Screen(QObject):
 
     def _open_record(self, record: str) -> None:
         self.host._open_inquiry_dialog()
-        if self.host.inquiry_work_panel is not None:
-            self.host.inquiry_work_panel._open_card(record)
+        panel = self.host.inquiry_work_panel
+        if panel is not None and re.fullmatch(r"setup:[0-4]", record):      # Setup, at one of its five tabs
+            QTimer.singleShot(0, lambda: panel.open_setup(int(record[-1])))
+        elif panel is not None:
+            panel._open_card(record)
 
     def refresh_cfg(self) -> None:
         """The chat saved settings: the screens see them without a restart (same dict, new contents)."""

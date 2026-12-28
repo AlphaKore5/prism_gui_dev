@@ -99,6 +99,34 @@ Put **only your own addresses** in the list. Sending is real.
 | Type `yes` | Sends |
 | Press **How far?** or **Stop** | Progress, or stops after the current mail |
 
+### One list of people, shared by every screen
+
+Leads, Email Outreach, WhatsApp and Email Inquiries now share one list (**People** in the left menu; `people.py`, `reach.py`).
+It fills itself from what the screens save. The chat and the screens see the same people.
+
+| You type or press | Prism does |
+|---|---|
+| `send these 20 people a mail about our new valves` | Takes the last people found (in the chat or on the Leads screen), writes a sample, sends after your yes |
+| `mail my leads in Vadodara about ...` · `mail <name of a Leads list> about ...` | The same for those people |
+| `whatsapp these people` | Asks if they agreed to get messages, saves them in WhatsApp under a tag, then: approved message, cost, your yes |
+| **Find e-mails** · **Find numbers** | Shows the cost first, then uses the Leads screen's own search |
+| `who is Hiren Mehta` | Everything that happened with that person |
+| **From Leads** (on New email, and on WhatsApp contacts) | Brings the leads to that screen |
+
+- People you removed or marked "Do Not Contact" in Leads are never offered.
+- When someone you wrote to answers, they come **first**, with a ★ and the mail you had sent. If it is not an enquiry, you can read it, reply, or make it an enquiry.
+- To check this on pretend data: `python devtools/webchat/selfcheck_people.py`
+
+**Please test with a real key, on your own addresses and number:**
+
+1. Search for a few people in the chat, then on the Leads screen. Say "mail these people about ..." after each: it must be the right people.
+2. Press **Find e-mails**. The credits used must not be more than the number shown.
+3. Mail yourself at another address, then answer it: once with "please quote ...", once with a plain question. Both must come first, with the ★.
+4. Answer from a second address at the same company (not Gmail). It must also get the ★.
+5. "WhatsApp these people" with your own number: say yes to the consent question, choose a message, send. Then answer, and look at **Today's work**.
+6. Close Prism and start it again. "Mail these people" must still mean the same people.
+7. Mark one lead "Do Not Contact". It must disappear from People and from every send.
+
 ## 5. WhatsApp and leads (not tested with a real key)
 
 These are built but nobody has run them with a real key. Please report what happens.
@@ -107,8 +135,8 @@ These are built but nobody has run them with a real key. Please report what happ
 |---|---|
 | `show whatsapp chats` | Lists chats from the last 24 hours, with a suggested reply you approve before it goes |
 | `send a broadcast` | Lists approved messages (without blanks), shows people and cost, sends to all contacts after your yes |
-| `find buyers in Vadodara` | Asks first (it uses credits), then lists search results |
-| `find email of Rahul Shah at acme.com` | Asks first, finds the address, offers to add it to your mail list |
+| `find 50 panel builders in Vadodara` | Shows who, where and the cost, and after your yes runs the Leads screen's own search. The people are saved in Leads, and nobody you already have comes back |
+| `find email of Rahul Shah at acme.com` | Asks first, finds the address, saves the person in Leads, offers to add them to your mail list |
 
 ## Reels and posts (not tested with a real key)
 
@@ -133,6 +161,26 @@ One list for the chat, the list on the right and the manual screens. It uses no 
   after the mail has been read. Each waits 10 minutes first, with a **Stop** button. Everything else waits for your yes.
 - The chat and a mail you began in it are still there after a restart. Finished reels are kept in `chat/studio`.
 - To check it on pretend mail: `python devtools/webchat/selfcheck_work.py`
+
+## Settings, daily work, posts, approvals (28 Dec, not tried with a real key)
+
+**Type these:**
+- Settings: `change delivery time to 10 days` (Undo is offered), `change my quotation template`, `add another email account`, `change the bank details`, `we have a new whatsapp number`, `settings`.
+- Daily work: `find 20 panel builders in Vadodara every day`, `stop daily leads`, `check my mail every 10 minutes`, `my daily work`.
+- Posts: `3 posts a week`, `add our foundation day on 12 June`, `write a post about our new valves`.
+- Looking: `approvals`, `calendar`, `weekly report`, `report for last month`.
+
+**Please test with a real key:**
+1. The daily search: nothing is spent before "Yes, every day". It then runs once that day, between 9 and 20 by the server's clock. The people are in Leads.
+2. Press "Pause everything": no search, no post and no reminder goes by itself. (New mail is still read.)
+3. Quotation template: the button opens Email Inquiries at Setup → 5 · Quotation details.
+4. Choose "The big ones" for festival posts. Five days before a festival a draft waits in Today's work. Read it, change it, approve it.
+5. "Make the picture": it uses credits, and the logo from Setup must be on it.
+6. "Make a reel": it must use the brand colour.
+7. Close the page for more than 4 hours, then open it: "While you were away" must match what really happened.
+8. Compare the report's numbers with the enquiry register.
+
+**Limits:** nothing is posted to Instagram or LinkedIn; you download and post. Festival dates are India's, for 2026 and 2027; Eid can move by a day. WhatsApp campaigns set for later are not on the calendar.
 
 ## 7. Good to know
 

@@ -110,7 +110,7 @@ class Mirror(QObject):
     def __init__(self, app: QApplication, name: str, build, uploads: str, downloads: str, share, words: dict | None = None):
         super().__init__()
         self.app, self.name, self.build = app, name, build
-        self.uploads, self.downloads, self.share = uploads, downloads, share
+        self.uploads, self.downloads, self.share = uploads, os.path.normpath(downloads), share
         self.words = words or {}
         self.events: queue.Queue = queue.Queue()        # for the page: choose a file, a download, a link, copied words
         self.picked: dict = {}

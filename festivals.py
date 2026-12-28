@@ -28,6 +28,9 @@ just which panchang you trust. Before relying on an exact day for
 anything other than this tip (a client-facing commitment, a holiday
 notice), check a current panchang or moon-sighting announcement.
 
+2027's dates were read 28 Dec 2026 from hindu-blog.com, astrosage.com and the
+central government's gazetted and restricted holiday lists (staffnews.in).
+
 **Adding next year:** copy the structure below under the new year's key.
 Nothing elsewhere in this file, or in widgets/home_panel.py, needs to
 change -- `upcoming()` reads whichever year(s) are actually here.
@@ -83,6 +86,52 @@ CALENDAR: dict[int, list[dict]] = {
         {"name": "Dev Deepawali", "month": 11, "day": 24, "category": MINOR},
         {"name": "Guru Nanak Jayanti / Gurpurab", "month": 11, "day": 24, "category": MAJOR,
          "note": "Approximate -- same full moon as Dev Deepawali."},
+        {"name": "Christmas", "month": 12, "day": 25, "category": MAJOR},
+    ],
+    2027: [
+        {"name": "New Year's Day", "month": 1, "day": 1, "category": MINOR},
+        {"name": "Lohri", "month": 1, "day": 13, "category": MINOR,
+         "note": "Some calendars say 14 January."},
+        {"name": "Makar Sankranti / Pongal", "month": 1, "day": 14, "category": MAJOR,
+         "note": "Pongal, and most Sankranti rituals, are on the 15th."},
+        {"name": "Republic Day", "month": 1, "day": 26, "category": MAJOR},
+        {"name": "Vasant Panchami", "month": 2, "day": 11, "category": MINOR},
+        {"name": "Maha Shivratri", "month": 3, "day": 6, "category": MAJOR},
+        {"name": "Eid al-Fitr", "month": 3, "day": 10, "category": MAJOR,
+         "note": "Depends on moon sighting -- could land a day either side."},
+        {"name": "Holi", "month": 3, "day": 22, "category": MAJOR,
+         "note": "Holika Dahan is the evening before; the central government holiday is the 23rd -- confirm locally."},
+        {"name": "Ugadi / Gudi Padwa", "month": 4, "day": 7, "category": MAJOR},
+        {"name": "Baisakhi / Vaisakhi", "month": 4, "day": 14, "category": MINOR},
+        {"name": "Ram Navami", "month": 4, "day": 15, "category": MAJOR},
+        {"name": "Akshaya Tritiya", "month": 5, "day": 9, "category": MINOR},
+        {"name": "Eid al-Adha / Bakrid", "month": 5, "day": 17, "category": MAJOR,
+         "note": "Depends on moon sighting -- could land a day either side."},
+        {"name": "Buddha Purnima", "month": 5, "day": 20, "category": MINOR},
+        {"name": "Rath Yatra", "month": 7, "day": 5, "category": MINOR},
+        {"name": "Guru Purnima", "month": 7, "day": 18, "category": MINOR},
+        {"name": "Nag Panchami", "month": 8, "day": 6, "category": MINOR},
+        {"name": "Varalakshmi Puja", "month": 8, "day": 13, "category": MINOR},
+        {"name": "Independence Day", "month": 8, "day": 15, "category": MAJOR},
+        {"name": "Raksha Bandhan", "month": 8, "day": 17, "category": MAJOR},
+        {"name": "Janmashtami", "month": 8, "day": 25, "category": MAJOR},
+        {"name": "Ganesh Chaturthi", "month": 9, "day": 4, "category": MAJOR},
+        {"name": "Onam", "month": 9, "day": 12, "category": MAJOR},
+        {"name": "Navratri begins", "month": 9, "day": 30, "category": MAJOR,
+         "note": "One calendar says 1 October."},
+        {"name": "Gandhi Jayanti", "month": 10, "day": 2, "category": MAJOR},
+        {"name": "Dussehra / Vijayadashami", "month": 10, "day": 9, "category": MAJOR},
+        {"name": "Sharad Purnima", "month": 10, "day": 14, "category": MINOR},
+        {"name": "Karva Chauth", "month": 10, "day": 18, "category": MINOR},
+        {"name": "Dhanteras", "month": 10, "day": 27, "category": MAJOR},
+        {"name": "Diwali", "month": 10, "day": 29, "category": MAJOR,
+         "note": "28 October in parts of South India."},
+        {"name": "Govardhan Puja", "month": 10, "day": 30, "category": MINOR},
+        {"name": "Bhai Dooj", "month": 10, "day": 31, "category": MAJOR},
+        {"name": "Chhath Puja", "month": 11, "day": 4, "category": MAJOR},
+        {"name": "Tulsi Vivah", "month": 11, "day": 11, "category": MINOR},
+        {"name": "Dev Deepawali", "month": 11, "day": 14, "category": MINOR},
+        {"name": "Guru Nanak Jayanti / Gurpurab", "month": 11, "day": 14, "category": MAJOR},
         {"name": "Christmas", "month": 12, "day": 25, "category": MAJOR},
     ],
 }

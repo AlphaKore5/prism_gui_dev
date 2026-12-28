@@ -112,6 +112,10 @@
   <div class="head">WORK</div>
   <button id="new"><i class="dot">✦</i>New task</button>
   <button data-page="home" class="cur"><span>⌂</span>Home</button>
+  <button data-page="approvals"><span>✓</span>Approvals</button>
+  <button data-page="calendar"><span>▦</span>Calendar</button>
+  <button data-page="report"><span>▥</span>Report</button>
+  <button data-page="people"><span>☷</span>People</button>
   <button data-soon="Prism Today" class="soon"><span>✧</span>Prism Today<i>🔒</i></button>
   <button data-soon="History" class="soon"><span>◷</span>History<i>🔒</i></button>
   <button data-soon="Artifacts" class="soon"><span>▢</span>Artifacts<i>🔒</i></button>
@@ -175,7 +179,7 @@ let busy = false, timer = 0;
 // everything from mails and the AI goes in with textContent, never as HTML
 function el(tag, text, cls) { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; }
 
-const TITLES = { inquiries: "Email Inquiries", outreach: "Email Outreach", leads: "Leads & Outreach", whatsapp: "WhatsApp", settings: "Settings", studio: "Reels & Posts" };
+const TITLES = { approvals: "Approvals", calendar: "Calendar", report: "Report", people: "People", inquiries: "Email Inquiries", outreach: "Email Outreach", leads: "Leads & Outreach", whatsapp: "WhatsApp", settings: "Settings", studio: "Reels & Posts" };
 
 const LIVE = { inquiries: 1 };
 
@@ -244,6 +248,7 @@ function card(reply, cls) {
   const bubble = el("div", null, cls);
   bubble.append(el("div", reply.text, "text"));
   if (reply.file) { const v = el("video"); fetch(reply.file).then(r => r.blob()).then(b => v.src = URL.createObjectURL(b)); v.controls = true; v.style.cssText = "display:block;max-height:420px;margin-top:10px"; const a = el("a", "Download the reel"); a.href = reply.file; a.download = "reel.mp4"; bubble.append(v, a); }
+  if (reply.image) { const v = el("img"); v.src = reply.image; v.alt = "The picture for this post"; v.style.cssText = "display:block;max-width:100%;max-height:420px;margin-top:10px;border-radius:10px"; const a = el("a", "Download the picture"); a.href = reply.image; a.download = "post"; bubble.append(v, a); }
   for (const f of reply.files || []) { const a = el("a", "🎬 " + f.name); a.href = f.url; a.download = f.name; a.style.cssText = "display:block;margin-top:8px"; bubble.append(a); }
   if (reply.doc) { const f = el("iframe"); f.src = reply.doc; f.title = "Quotation"; const a = el("a", "Open the PDF"); a.href = reply.doc; a.target = "_blank"; bubble.append(f, a); }
   for (const t of [reply.table, reply.table2]) if (t && t.rows.length) {
@@ -280,7 +285,8 @@ function card(reply, cls) {
       button.onclick = () => {
         if (b.do === "upload") return pick(b.args.kind);
         if (b.do === "view" && b.args.name === "whatsapp") return openWA(b.args);
-        if (b.do === "view") return open(b.args.name);
+        if (b.do === "view" && b.args.name === "outreach") return openMail(b.args);
+        if (b.do === "view") return open(b.args.name, b.args.record || "");
         if (b.do === "form" && cls === "card") return send("/do", JSON.stringify({ do: "form", args: b.args })).then(r => bubble.append(card(r, "card")));
         add("me", { text: b.label });
         call("/do", { do: b.do, args: b.args, label: b.label });
@@ -414,16 +420,19 @@ function happen(e) {
 $("#toChat").onclick = () => open("home");
 
 // the server checks the mail; the page only collects what it found
+let wishes = {};
 async function collect() {
   if (busy) return;
+  const wish = wishes; wishes = {};
   busy = true;
   try {
-    const found = await send("/tick", JSON.stringify({ every: Number($("#every").value) || 20, quiet: $("#quiet").checked }));
+    const found = await send("/tick", JSON.stringify(wish));
     for (const reply of found || []) add("bot", reply);
-  } catch (e) { /* the next round tries again */ }
+  } catch (e) { wishes = { ...wish, ...wishes }; /* the next round tries again */ }
   finally { busy = false; }
 }
-$("#every").onchange = $("#quiet").onchange = collect;
+$("#every").onchange = () => { wishes.every = Number($("#every").value) || 20; collect(); };
+$("#quiet").onchange = () => { wishes.quiet = $("#quiet").checked; collect(); };
 setInterval(collect, 30000);
 document.querySelectorAll("nav button[data-need]").forEach(b => {
   if (PLAN.includes(b.dataset.need)) return;
@@ -464,13 +473,15 @@ async function drawWork() {
     const seen = await send("/work", "{}"), now = JSON.stringify(seen);
     if (now === workSeen) return;
     workSeen = now;
+    if (document.activeElement !== $("#every") && !wishes.every) $("#every").value = seen.every || 20;       // it can be changed by chat too
+    if (!("quiet" in wishes)) $("#quiet").checked = seen.quiet !== false;
     const list = $("#workList"), at = document.activeElement && list.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : "";
     list.replaceChildren(); let waiting = 0;
     if (seen.problem) list.append(el("p", "I could not read today's work: " + seen.problem));
     for (const g of seen.groups) {
       const h = el("h3", g.title), all = el("button", g.more ? g.more + " more" : "Open"); all.type = "button"; all.setAttribute("aria-label", "Open " + g.title);
       all.onclick = () => open(g.page); h.append(all); list.append(h);
-      waiting += g.tasks.filter(t => ["yes", "yours", "failed"].includes(t.state)).length + g.more;
+      waiting += g.tasks.filter(t => ["yes", "yours", "failed"].includes(t.state)).length + (g.page === "settings" ? 0 : g.more);
       if (g.problem) list.append(el("p", g.problem));
       else if (!g.tasks.length) list.append(el("p", g.figures.length ? g.figures.map(f => f[0] + ": " + f[1]).join(" · ") : "Nothing waiting."));
       g.tasks.forEach(t => list.append(drawTask(t)));

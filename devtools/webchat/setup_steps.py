@@ -110,8 +110,11 @@ STEPS = [
     Step("bargain", "Bargaining limits", ("inbox",), kind="upload", target="policy", group="Email Inquiries",
          ask="Any rule on discounts (for example: up to 5% for orders above 1 lakh)? Type it or upload a note.",
          where=("webprofile.bargain",), choices=(("No discounts", "-"),)),
-    Step("logo", "Logo on quotations", ("inbox",), kind="upload", target="logo", group="Email Inquiries",
-         ask="Upload your logo (PNG or JPG) for the quotation, or skip.", where=("inquiry.profile.logo",)),
+    Step("logo", "Logo", ("inbox", "reel"), kind="upload", target="logo",
+         ask="Upload your logo (PNG or JPG). It goes on quotations and posts.", where=("inquiry.profile.logo",)),
+    Step("mail_every", "Checking mail", ("inbox",), kind="choice", where=("webchat.every",), group="Email Inquiries",
+         ask="How often should I look for new mail, in minutes?", choices=(("Every 10 minutes", 10), ("Every 20 minutes", 20), ("Every hour", 60)),
+         extra={"default": "every 20 minutes"}),
     # ── Email Outreach ──────────────────────────────────────────────────
     Step("pace", "Sending speed", ("email",), kind="choice", must=True, where=("webprofile.pace",), group="Email Outreach",
          ask="How fast may I send bulk mail? Slower keeps you out of spam.",
@@ -121,6 +124,12 @@ STEPS = [
          where=("webprofile.buyers",), must=True, group="Leads"),
     Step("area", "Where to find buyers", ("leads",), "Which cities or regions should I look in?",
          where=("webprofile.area",), group="Leads", choices=(("All of India", "India"), ("Gujarat", "Gujarat"))),
+    Step("leads_daily", "New people a day", ("leads",), kind="choice", where=("webprofile.leads_daily",), group="Leads",
+         ask="Should I look for new people by myself every day? I show you the price and ask once before the first search.",
+         choices=(("Only when I ask", "-"), ("20 a day", 20), ("50 a day", 50))),
+    Step("leads_days", "Days to look for people", ("leads",), kind="choice", where=("webprofile.leads_days",), group="Leads",
+         ask="On which days should the daily search run?",
+         choices=(("Monday to Saturday", "mon-sat"), ("Monday to Friday", "mon-fri"), ("Every day", "mon-sun")), extra={"default": "every day", "fixed": True}),
     # ── WhatsApp ────────────────────────────────────────────────────────
     Step("wa_number", "WhatsApp number connected", ("marketing",), kind="screen", target="whatsapp", must=True, minutes=8,
          group="WhatsApp", where=("webprofile.wa_number",),
@@ -137,9 +146,73 @@ STEPS = [
                   ("Hindi and English mix", "friendly, Hindi-English mix"), ("Gujarati", "polite, in Gujarati"))),
     # ── Prism Studio ────────────────────────────────────────────────────
     Step("contact", "Contact on reels", ("reel",), "Which phone or website should reels and posts show?",
-         where=("webprofile.contact",)),
+         where=("webprofile.contact",), group="Brand and posts"),
+    Step("brand_colour", "Brand colour", ("reel",), kind="choice", where=("brand_kit.accent",), group="Brand and posts",
+         ask="What is your main brand colour? Type its code, for example #1F5FBF, or a plain name such as blue.",
+         choices=(("Take it from my logo", "logo"),)),
+    Step("brand_tone", "How your brand speaks", ("reel",), kind="choice", where=("brand_kit.tone",), group="Brand and posts",
+         ask="How should your posts and reels sound? Tap one or say it your way.",
+         choices=(("Warm and simple", "warm, plain-spoken"), ("Expert and serious", "expert, serious, exact"), ("Young and lively", "young, lively, light humour"))),
+    Step("post_lang", "Language of posts", ("reel",), kind="choice", where=("webprofile.post_lang",), group="Brand and posts",
+         ask="Which language should posts be in?", choices=(("English", "English"), ("Hindi and English mix", "Hindi and English mix"), ("Gujarati", "Gujarati")),
+         extra={"default": "English"}),
+    Step("culture", "Values, and what to avoid", ("reel",), "What does your company stand for, and what should posts never show or say? One or two lines.",
+         where=("webprofile.culture",), group="Brand and posts"),
+    Step("tagline", "Your line", ("reel",), "Your tagline, exactly as you write it.", where=("brand_kit.tagline",), group="Brand and posts",
+         choices=(("No tagline", "-"),), extra={"default": "none"}),
+    Step("country", "Country", ("reel",), kind="choice", where=("webprofile.country",), group="Brand and posts",
+         ask="Which country's festivals should I follow? I know India's; elsewhere I use New Year, Christmas and the dates you add.",
+         choices=(("India", "India"),)),
+    Step("festivals", "Festival posts", ("reel",), kind="choice", where=("webprofile.festivals",), group="Brand and posts",
+         ask="Should I write a post before festivals? You approve each one.",
+         choices=(("The big ones", "major"), ("All of them", "all"), ("No", "-")), extra={"fixed": True}),
+    Step("posts_week", "Posts a week", ("reel",), kind="choice", where=("webprofile.posts_week",), group="Brand and posts",
+         ask="How many other posts a week should I write for you? You approve each one.",
+         choices=(("None", 0), ("2 a week", 2), ("3 a week", 3), ("5 a week", 5))),
 ]
 BY_KEY = {s.key: s for s in STEPS}
+
+
+COLOURS = {"red": "#C62828", "blue": "#1F5FBF", "navy": "#1B2A49", "green": "#2E7D32", "orange": "#EF6C00", "yellow": "#F9A825",
+           "purple": "#6A1B9A", "pink": "#D81B60", "black": "#111111", "grey": "#616161", "gray": "#616161", "brown": "#6D4C41", "teal": "#00796B"}
+NUMBERS = {"gst": (0, 100), "validity": (1, 365), "mail_every": (5, 120), "leads_daily": (20, 200), "posts_week": (0, 7)}
+
+
+def typed(step: Step, said) -> tuple:
+    """(value, "") for an answer in words, or (None, what is wrong with it)."""
+    said = " ".join(str(said).split())[:600]
+    for label, value in step.choices:
+        if said.lower() == str(value).lower() or (said.lower() == label.lower() and (value == "-" or step.key not in ("payment", "delivery"))):      # those two print exactly as typed
+            return value, ""
+    if step.kind == "number" or step.key in NUMBERS:
+        found = re.search(r"\d+(?:\.\d+)?", said)
+        if not found:
+            return None, "Please type a number, or tap one."
+        number = float(found.group()) if step.key == "gst" and "." in found.group() else int(float(found.group()))
+        low, high = NUMBERS.get(step.key, (0, 10 ** 9))
+        return (number, "") if low <= number <= high else (None, f"It can be from {low} to {high}.")
+    if step.key == "gstin":
+        from addons.inquiry import profile
+        said = said.upper().replace(" ", "")
+        problem = profile.gstin_problem(said)
+        return (None, f"That GSTIN does not look right: {problem}") if problem else (said, "")
+    if step.key == "brand_colour":
+        colour = COLOURS.get(said.lower()) or (said.upper() if re.fullmatch(r"#[0-9a-fA-F]{6}", said) else "")
+        return (colour, "") if colour else (None, "I need the colour's code, for example #1F5FBF, or a plain name such as blue.")
+    if step.key in ("pace", "chase", "hours", "pricing") or step.extra.get("fixed"):
+        return None, "Please tap one of these."
+    return (said, "") if said else (None, "Please type it, or tap one.")
+
+
+def shown(step: Step, value) -> str:
+    """A saved value as the owner would say it."""
+    value = "" if value is None else str(value)
+    if value in ("", "-"):
+        return next((label for label, v in step.choices if v == "-"), "left out") if value else str(step.extra.get("default", ""))
+    if value == "done" or step.kind in ("form", "upload", "screen"):
+        return "done"
+    label = next((label for label, v in step.choices if str(v) == value), "")
+    return label or (f"every {value} minutes" if step.key == "mail_every" else value[:80])
 
 
 def value_of(cfg: dict, step: Step) -> str:
@@ -161,10 +234,16 @@ def write(cfg: dict, step: Step, value) -> None:
     """Put one answer everywhere it belongs, and the things that follow from it."""
     if value == "-":
         _set(cfg, "webprofile." + step.key, "-")
+        for path in step.where:
+            if path.startswith("brand_kit."):               # also read by the desktop's own reels
+                _set(cfg, path, "")
         return
     for path in step.where:
         if path not in ("weblists", "inquiry.accounts"):
             _set(cfg, path, value)
+    if step.key == "brand_colour" and value == "logo":
+        _set(cfg, "brand_kit.accent", "")
+        _set(cfg, "webprofile.brand_colour", "logo")
     inquiry = cfg.setdefault("inquiry", {})
     if step.key == "gstin":
         try:

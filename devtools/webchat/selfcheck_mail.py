@@ -178,7 +178,7 @@ assert ask("sent")["total"] == 1 and "asha@x.test" in ask("sent_export")["csv"]
 assert ask("sent_one", id=0)["sent"] == ["asha@x.test", "ravi@x.test"]
 rest = ask("job", do="rest")["letter"]
 assert [r["email"] for r in rest["list"]] == ["bad@x.test"] and rest["files"]
-assert chat.notes and "count as enquiries" in chat.notes[-1]["text"]
+assert chat.notes and "always count as enquiries" in chat.notes[-1]["text"]
 
 # stop, and one send at a time
 hold.clear()

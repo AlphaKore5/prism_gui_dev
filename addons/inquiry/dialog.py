@@ -2398,8 +2398,9 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
             return
         self.status.setText(i18n.t("Ready. Press Check my mail now."))
 
-    def open_setup(self):
+    def open_setup(self, tab: int = 0):
         dialog = InquirySetupDialog(self.cfg, self)
+        dialog.tabs.setCurrentIndex(int(tab))       # a button's own "checked" arrives here as False: the first tab
         if dialog.exec() == QDialog.Accepted:
             self.cfg = dialog.cfg
             # A changed interval takes effect now rather than next time the

@@ -63,7 +63,7 @@ PAGES.contacts = {
     const next = btn("Next", () => { CT.offset += PAGE_SIZE; load(); }, "ghost small");
     const left = h("div", { class: "icard ccard" },
       h("div", { class: "row", style: "flex-wrap:nowrap" }, search, filterBtn, btn("Segments", openSegments, "small"), colsBtn),
-      h("div", { class: "row" }, chipBox, btn("+ Add contact", addContact, "small"), btn("⇪ Import", () => importContacts(() => load()), "small"), btn("More", e => moreMenu(e.currentTarget), "small")),
+      h("div", { class: "row" }, chipBox, btn("+ Add contact", addContact, "small"), btn("⇪ Import", () => importContacts(() => load()), "small"), btn("＋ From Leads", () => leadsIn(() => load()), "small"), btn("More", e => moreMenu(e.currentTarget), "small")),
       viewBox, summary, bulk, phoneHead, tableBox, h("div", { class: "row" }, status, prev, next));
     const right = h("div", { class: "railin" });
     const railCard = h("div", { class: "icard railcard" }, h("button", { type: "button", class: "ghost small pclose", onclick: () => page.classList.remove("drawer") }, iconed("✕ Close")), right);
@@ -253,7 +253,15 @@ async function decodeFile(f) {
   if ((raw[0] === 0xff && raw[1] === 0xfe) || (raw[0] === 0xfe && raw[1] === 0xff)) return new TextDecoder("utf-16" + (raw[0] === 0xfe ? "be" : "le")).decode(raw);
   try { return new TextDecoder("utf-8", { fatal: true }).decode(raw).replace(/^\ufeff/, ""); } catch (e) { return new TextDecoder("windows-1252").decode(raw); }
 }
-importContacts = async function (done, presetTags) {
+async function leadsIn(done) {
+  const pick = h("select", { "aria-label": "Which leads" }, h("option", { value: "search" }, "My last search"), h("option", { value: "all" }, "All my leads"));
+  const who = await modal("Bring people from Leads", h("div", null, h("p", { class: "mute" }, "Only people with a mobile number come. Next you see them, choose tags and say if they agreed to get messages."), pick),
+    [["Cancel", null], ["Next", async () => pick.value, "primary"]]);
+  if (!who) return;
+  try { const r = await api("local/leads_csv", { who }); await importContacts(done, "leads", new File([r.csv], "leads.csv")); }
+  catch (e) { toast(e.message, true); }
+}
+importContacts = async function (done, presetTags, ready) {
   let text = "", fileName = "";
   const SAMPLE = "Name,Mobile,Email,Tags,City\nAsha Patel,9812345678,asha@example.com,vip|builder,Vadodara\nRavi Shah,9898989898,,architect,Surat\n";
   const fileIn = h("input", { type: "file", accept: ".csv,.txt,text/csv", hidden: true });
@@ -295,6 +303,7 @@ importContacts = async function (done, presetTags) {
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
   drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); const f = [...e.dataTransfer.files].find(x => /\.(csv|txt)$/i.test(x.name)); if (f) load(f); });
   let finished = false;
+  if (ready) load(ready);
   await modal("Import contacts", h("div", null, h("p", { class: "mute" }, "From a spreadsheet saved as CSV. It needs a Mobile column; Name, Email and Tags are used when present, and any other column becomes a detail you can put in a message."), formBox, result, err),
     [["Cancel", null], ["Import", async d => {
       if (finished) return true;
