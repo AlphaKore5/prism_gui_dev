@@ -86,6 +86,12 @@ def day_label(dt: datetime) -> str:
     return "%s, %d %s" % (dt.strftime("%a"), dt.day, dt.strftime("%b %Y" if gap > 300 else "%b"))
 
 
+def human_agent_left(messages: list) -> timedelta | None:
+    """How long a PERSON may still reply on Instagram or Messenger: 7 days from the customer's last message (Meta's Human Agent tag). None if they never wrote."""
+    standard = window_left(messages)
+    return None if standard is None else standard + timedelta(days=6)
+
+
 def window_left(messages: list) -> timedelta | None:
     """How long WhatsApp will still let a plain reply through.
 

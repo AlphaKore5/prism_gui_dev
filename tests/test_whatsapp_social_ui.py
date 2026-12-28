@@ -204,17 +204,45 @@ def test_a_whatsapp_chat_still_has_its_file_button(inbox):
     page.deactivate()
 
 
-def test_after_24_hours_a_social_chat_cannot_be_replied_to_and_says_why_without_offering_a_template(inbox):
+def _age(hours: float):
+    old = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for m in demo._s()["threads"]["cs2"]:
+        m["created_at"] = old
+
+
+def test_after_24_hours_a_person_may_still_reply_for_7_days_and_is_told_so(inbox, calls):
     _connect()
     page = inbox()
-    s = demo._s()
-    old = (datetime.now(timezone.utc) - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    for m in s["threads"]["cs2"]:
-        m["created_at"] = old
-    page.view_chips.changed.emit("history")                      # a quiet chat with a closed window lives under History
+    _age(30)
+    page.view_chips.changed.emit("history")                      # a quiet chat with a closed 24-hour window lives under History
+    row = _open(page, "Dhruv Vyas")
+    assert page.composer.edit.isEnabled() and "reply by hand" in page.banner.text() and "Automatic replies stay off" in page.banner.text()
+    assert "A person can reply" in page.head_window.text() and page.template_btn.isHidden()
+    page._send("A day and a half later")
+    assert [d for r, d in calls if r == "messages/send_text"][-1]["conversation_id"] == row["id"]
+    page.deactivate()
+
+
+def test_after_7_days_a_social_chat_is_closed_in_words_and_offers_no_template(inbox):
+    _connect()
+    page = inbox()
+    _age(24 * 8)
+    page.view_chips.changed.emit("history")
     _open(page, "Dhruv Vyas")
-    assert not page.composer.edit.isEnabled() and "Instagram only lets you reply within 24 hours" in page.banner.text()
+    assert not page.composer.edit.isEnabled() and "more than 7 days" in page.banner.text() and "Instagram" in page.banner.text()
     assert page.template_btn.isHidden()
+    page.deactivate()
+
+
+def test_without_the_human_agent_feature_it_is_24_hours_like_whatsapp(inbox, calls, monkeypatch):
+    _connect()
+    monkeypatch.setattr(demo_social, "handle", lambda route, d, p, s, _real=demo_social.handle: (dict(_real(route, d, p, s), human_agent=False) if route == "social/status" else _real(route, d, p, s)))
+    page = inbox()
+    assert page._human_agent is False
+    _age(30)
+    page.view_chips.changed.emit("history")
+    _open(page, "Dhruv Vyas")
+    assert not page.composer.edit.isEnabled() and "more than 24 hours" in page.banner.text()
     page.deactivate()
 
 
@@ -227,4 +255,14 @@ def test_disconnecting_takes_the_chips_and_the_chats_away_again(inbox):
     page.deactivate()
     page = inbox()
     assert page.channel_chips.isHidden() and all(r["channel"] == "whatsapp" for r in page._rows)
+    page.deactivate()
+
+
+def test_the_demo_has_a_three_day_old_chat_a_person_can_still_answer(inbox):
+    _connect()
+    page = inbox()
+    assert "Jiya Parekh" not in [r["contact_name"] for r in page._rows]                  # not under Live
+    page.view_chips.changed.emit("history")
+    row = _open(page, "Jiya Parekh")
+    assert row["channel"] == "instagram" and page.composer.edit.isEnabled() and "A person can reply" in page.head_window.text()
     page.deactivate()

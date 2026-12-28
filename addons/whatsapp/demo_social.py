@@ -5,7 +5,7 @@ nothing is connected until the person goes through the sign-in and chooses, as i
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from addons.whatsapp.license_client import PlatformError
 
@@ -18,13 +18,73 @@ def _state(p: dict) -> dict:
     return p.setdefault("social", {"accounts": [], "states": {}, "seq": 0})
 
 
+def _comments(st: dict) -> dict:
+    if "comments" not in st:
+        ago = lambda **k: (datetime.now(timezone.utc) - timedelta(**k)).strftime("%Y-%m-%dT%H:%M:%SZ")                 # noqa: E731
+        st["comments"] = {"seq": 0, "rules": [], "log": [
+            {"at": ago(minutes=12), "channel": "instagram", "commenter": "ravi.s", "text": "What is the price of the gift box?", "status": "sent", "reason": "", "rule": "Price enquiries"},
+            {"at": ago(hours=3), "channel": "instagram", "commenter": "meera.j", "text": "price??", "status": "skipped", "reason": "this person already got a message for this post", "rule": "Price enquiries"},
+            {"at": ago(hours=5), "channel": "messenger", "commenter": "Kunal Desai", "text": "rate for 20 pcs", "status": "replied", "reason": "private message: needs the Human Agent feature", "rule": "Price enquiries"}]}
+    return st["comments"]
+
+
+def _clean_rule(r: dict) -> dict:
+    name = " ".join(str(r.get("name") or "").split())
+    if not name:
+        raise PlatformError("Give the rule a name of up to 80 characters.", "bad_name", {})
+    mode = r.get("match_mode") or "keywords"
+    words = [w.strip().lower() for w in r.get("keywords") or [] if str(w).strip()]
+    if mode == "keywords" and not words:
+        raise PlatformError("Write the words a comment must contain, or choose every comment.", "no_words", {})
+    dm = (r.get("dm_text") or "").strip()
+    replies = [x.strip() for x in r.get("reply_texts") or [] if str(x).strip()]
+    if not dm and not replies:
+        raise PlatformError("Write the private message, a public answer, or both.", "nothing_to_send", {})
+    return {"name": name, "enabled": r.get("enabled") is not False, "channel": r.get("channel") or "instagram", "account_id": r.get("account_id") or None, "match_mode": mode,
+            "keywords": words, "exclude_words": [w.strip().lower() for w in r.get("exclude_words") or [] if str(w).strip()], "dm_text": dm, "reply_texts": replies,
+            "once_per_post": r.get("once_per_post") is not False, "max_per_hour": int(r.get("max_per_hour") or 100)}
+
+
 def handle(route: str, d: dict, p: dict, s: dict):
     if not route.startswith("social/"):
         return None
     st = _state(p)
     action = route.split("/", 1)[1]
+    if action.startswith("comments/"):
+        cm = _comments(st)
+        sub = action.split("/", 1)[1]
+        if sub == "rules":
+            return {"rules": [dict(r) for r in cm["rules"]]}
+        if sub == "save":
+            rule = _clean_rule(d.get("rule") or {})
+            if d.get("rule_id"):
+                cur = next((r for r in cm["rules"] if r["id"] == d["rule_id"]), None)
+                if cur is None:
+                    raise PlatformError("That rule is not in this workspace.", "unknown_rule", {})
+                cur.update(rule)
+                return {"rule": dict(cur)}
+            cm["seq"] += 1
+            rule.update(id="rule%d" % cm["seq"], created_at=ISO())
+            cm["rules"].append(rule)
+            return {"rule": dict(rule)}
+        if sub == "delete":
+            cm["rules"] = [r for r in cm["rules"] if r["id"] != d.get("rule_id")]
+            return {}
+        if sub == "set_enabled":
+            for r in cm["rules"]:
+                if r["id"] == d.get("rule_id"):
+                    r["enabled"] = d.get("enabled") is True
+            return {}
+        if sub == "test":
+            rule = _clean_rule(d.get("rule") or {})
+            low = str(d.get("text") or "").lower()
+            hit = (rule["match_mode"] == "any" or any(w in low for w in rule["keywords"])) and not any(w in low for w in rule["exclude_words"])
+            return {"matches": bool(hit)}
+        if sub == "log":
+            return {"log": [dict(x) for x in cm["log"]][: int(d.get("limit") or 50)]}
+        return None
     if action == "status":
-        return {"accounts": [dict(a) for a in st["accounts"]], "configured": True, "app_ready": True}
+        return {"accounts": [dict(a) for a in st["accounts"]], "configured": True, "app_ready": True, "human_agent": True}
     if action == "connect_start":
         st["seq"] += 1
         state = "demo-state-%d" % st["seq"]

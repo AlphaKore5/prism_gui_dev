@@ -40,18 +40,19 @@ def _last_in(thread: list):
     return max(stamps) if stamps else None
 
 
-_SOCIAL_CHATS = (("messenger", "cs1", "Hetal Mehta", "", "Do you deliver to Surat?"), ("instagram", "cs2", "Dhruv Vyas", "dhruv.v", "Price of the gift box?"))
+_SOCIAL_CHATS = (("messenger", "cs1", "Hetal Mehta", "", "Do you deliver to Surat?", 5), ("instagram", "cs2", "Dhruv Vyas", "dhruv.v", "Price of the gift box?", 5),
+                 ("instagram", "cs3", "Jiya Parekh", "jiya.p", "Is the gift box still available?", 72 * 60))      # three days old: under History, a person can still reply (Human Agent)
 
 
 def _social(p: dict, s: dict) -> None:
-    """Once the demo has Messenger or Instagram connected (Settings, Channels), a chat of each connected kind appears in the Inbox. Disconnecting takes them away again."""
+    """Once the demo has Messenger or Instagram connected (Settings, Instagram and Messenger), the chats of each connected kind appear in the Inbox. Disconnecting takes them away."""
     kinds = {a["kind"] for a in ((p.get("social") or {}).get("accounts") or [])}
-    for kind, cid, name, handle, text in _SOCIAL_CHATS:
+    for kind, cid, name, handle, text, minutes in _SOCIAL_CHATS:
         have = any(c["id"] == cid for c in s["conversations"])
         if kind in kinds and not have:
             s["contacts"].append({"id": "k-" + cid, "name": name, "phone": "", "handle": handle, "tags": [], "opt_out": False})
             s["conversations"].append({"id": cid, "contact_id": "k-" + cid, "channel": kind})
-            s["threads"][cid] = [{"direction": "in", "sender": "customer", "text": text, "created_at": ISO(NOW() - timedelta(minutes=5)), "status": None, "msg_type": "text"}]
+            s["threads"][cid] = [{"direction": "in", "sender": "customer", "text": text, "created_at": ISO(NOW() - timedelta(minutes=minutes)), "status": None, "msg_type": "text"}]
         elif kind not in kinds and have:
             s["conversations"] = [c for c in s["conversations"] if c["id"] != cid]
             s["contacts"] = [k for k in s["contacts"] if k["id"] != "k-" + cid]

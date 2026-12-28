@@ -28,7 +28,7 @@ from widgets.loader import Skeleton
 import theme
 from addons.whatsapp import filter_model as FM
 from addons.whatsapp import notify, readstate, ui
-from addons.whatsapp.chat import CONVO_ROW_H, ConversationDelegate, avatar_colour, human_delta, window_left
+from addons.whatsapp.chat import human_agent_left, CONVO_ROW_H, ConversationDelegate, avatar_colour, human_delta, window_left
 from addons.whatsapp.inbox_actions import ConversationBar, QuickReplyButton
 from addons.whatsapp.profile_panel import ProfilePanel
 from addons.whatsapp.inbox_assist import AssistButton, SummaryDialog
@@ -545,6 +545,7 @@ class InboxPage(QWidget):
     def _load_channels(self):
         """Show the channel chips only when Instagram or Messenger is connected. A server that does not have them leaves the Inbox as it was."""
         def shown(reply: dict):
+            self._human_agent = reply.get("human_agent", True) is not False       # the 7-day reply for people, when Meta has approved it for Prism's app
             on = bool(reply.get("accounts"))
             self.channel_chips.setVisible(on)
             if not on and self._channel:
@@ -666,10 +667,19 @@ class InboxPage(QWidget):
         self.head_window.show()
         open_now = left is not None and left.total_seconds() > 0
         self.template_btn.setVisible(not opted and not open_now and not social)
-        if social and not open_now:
+        person_left = human_agent_left(messages) if social and not open_now and getattr(self, "_human_agent", True) else None
+        if social and not open_now and person_left is not None and person_left.total_seconds() > 0:
+            # 24 hours to 7 days: only a person, by hand (Meta's Human Agent tag). Bots and automatic messages stay silent.
+            self.head_window.setText(i18n.t("A person can reply · {t} left").format(t=human_delta(person_left)))
+            self.head_window.set_tone("warn")
+            self.banner.show_note(i18n.t("It's been over 24 hours since they wrote. You can still reply by hand for {t}; Meta marks it as a reply from a person. "
+                                         "Automatic replies stay off.").format(t=human_delta(person_left)), "info")
+            self.composer.set_active(True, i18n.t("Reply as a person"))
+        elif social and not open_now:
             name = i18n.t("Instagram") if row.get("channel") == "instagram" else i18n.t("Messenger")
-            self.banner.show_note(i18n.t("It's been over 24 hours since they wrote, and {n} only lets you reply within 24 hours. "
-                                         "When they write again you can reply.").format(n=name), "warn")
+            days = i18n.t("7 days") if getattr(self, "_human_agent", True) else i18n.t("24 hours")
+            self.banner.show_note(i18n.t("It's been more than {d} since they wrote, and {n} does not let you reply after that. "
+                                         "When they write again you can reply.").format(d=days, n=name), "warn")
             self.composer.set_active(False, i18n.t("Window closed — you can reply when they write again"))
         elif opted:
             self.banner.show_note(i18n.t("This contact opted out. Replies are turned off — you can change that in the contact details."), "err")
