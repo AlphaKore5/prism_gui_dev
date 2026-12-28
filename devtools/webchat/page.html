@@ -14,6 +14,7 @@
   body { margin:0; font:14px/1.5 Geist, system-ui, -apple-system, "Segoe UI", "Nirmala UI", sans-serif; color:var(--ink);
          background:var(--stone) radial-gradient(rgba(0,0,0,.07) 1px, transparent 1.2px) 0 0/18px 18px; height:100dvh; display:flex; flex-direction:column;
          padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }          /* clear of an iPhone's home line and camera */
+  body.typing { position:fixed; left:0; right:0; top:var(--vt); height:var(--vh); padding-bottom:0; }          /* phone keyboard open in a WhatsApp chat (chatkit.js): only as tall as what is left */
   #frame { flex:1; display:flex; min-height:0; }
   button { font:inherit; color:inherit; cursor:pointer; border:1px solid var(--line); background:var(--well); border-radius:999px; padding:6px 15px; }
   button:hover { border-color:var(--edge); background:#fff; }

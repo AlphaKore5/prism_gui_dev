@@ -265,6 +265,13 @@ def part_wide(page, js, wait, shot, dialog, click, where, calls):
     js("openWA({tab: 'inbox'})"); wait(1800); assert page.title().startswith("("), page.title()
     page.set_viewport_size({"width": 390, "height": 844}); wait(500); shot("9_inside_phone")
     assert js("(() => { const f = document.querySelector('#waFrame').getBoundingClientRect(), w = document.querySelector('#wa').getBoundingClientRect(); return f.top === w.top && f.bottom === w.bottom; })()"), "the page does not fill its place in Prism"
+    # a phone keyboard over an open chat (only the outer page is told of it): both pages shrink, so the name and the typing box stay in view
+    inside.locator(".crow").first.click(); inside.locator("#cedit").click(); wait(300)
+    js("Object.defineProperty(visualViewport, 'height', {configurable: true, get: () => 480}); visualViewport.dispatchEvent(new Event('resize'))"); wait(400); shot("9_inside_typing")
+    name, box = inside.locator(".thead").bounding_box(), inside.locator(".composer").bounding_box()
+    assert name["y"] >= 0 and box["y"] + box["height"] <= 480, (name, box)
+    js("delete visualViewport.height; visualViewport.dispatchEvent(new Event('resize'))"); wait(300)
+    assert not js("document.body.classList.contains('typing')") and page.locator("#waFrame").bounding_box()["height"] > 700
 
 
 def part_phone(page, js, wait, shot, dialog, click, where, calls):

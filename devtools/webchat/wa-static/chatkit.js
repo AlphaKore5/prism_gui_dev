@@ -123,15 +123,17 @@ function installCard() {
   return card("Put it on your phone", h("p", { class: "mute small" }, "It gets its own icon and opens full screen, like WhatsApp. " + how), btn("Install", async () => { if (!INSTALL) return toast(how); INSTALL.prompt(); INSTALL = null; }, "small"));
 }
 
-/* A phone slides the whole page up for its keyboard, and the customer's name goes with it. Fit the chat to what is left of the screen. */
+/* A phone slides the whole page up for its keyboard, and the customer's name goes with it. Fit the chat to what is left of the screen.
+   Inside Prism Today only the page around this one is told about the keyboard, so that page is fitted and this one fills it. */
 if (window.visualViewport) {
-  const vv = window.visualViewport, body = document.body;
+  const outer = EMBEDDED ? parent : window, vv = outer.visualViewport, page = outer.document, body = document.body;
   const fit = () => {
     const box = document.getElementById("tmsgs"), was = body.classList.contains("typing");
-    const now = !!document.querySelector(".inbox3.showing") && !!document.activeElement?.closest(".composer") && vv.scale < 1.05 && document.documentElement.clientHeight - vv.height > 120;
+    const now = !!document.querySelector(".inbox3.showing") && !!document.activeElement?.closest(".composer") && vv.scale < 1.05 && page.documentElement.clientHeight - vv.height > 120;
     const low = box && box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-    body.style.setProperty("--vh", vv.height + "px"); body.style.setProperty("--vt", vv.offsetTop + "px");
-    body.classList.toggle("typing", now);
+    if (EMBEDDED) { body.style.setProperty("--vh", "100vh"); body.style.setProperty("--vt", "0px"); }
+    page.body.style.setProperty("--vh", vv.height + "px"); page.body.style.setProperty("--vt", vv.offsetTop + "px");
+    body.classList.toggle("typing", now); page.body.classList.toggle("typing", now);
     if (now !== was && low) box.scrollTop = box.scrollHeight;          // the last message stays in view
   };
   vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit); body.addEventListener("focusout", () => setTimeout(fit, 50));
