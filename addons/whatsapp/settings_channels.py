@@ -87,6 +87,7 @@ class ChannelsSection(QWidget):
                 warn.setStyleSheet("color: %s; font-weight: 600;" % theme.ERR_INK)
                 warn.setToolTip(a.get("last_error") or "")
                 h.addWidget(warn)
+            h.addWidget(C.button(i18n.t("Ice breakers"), "secondary", small=True, on_click=lambda _=False, x=a: self.ice_breakers(x)))
             h.addWidget(C.button(i18n.t("Disconnect"), "tertiary", small=True, on_click=lambda _=False, x=a: self.disconnect(x)))
             self.list_box.addWidget(row)
         self.empty.setVisible(not self._accounts)
@@ -96,6 +97,12 @@ class ChannelsSection(QWidget):
         dlg = SocialConnectDialog(parent=self)
         dlg.connected.connect(self._set)
         dlg.exec()
+
+    def ice_breakers(self, account: dict):
+        from addons.whatsapp.settings_icebreakers import IceBreakersDialog
+        dlg = IceBreakersDialog(account, parent=self)
+        if dlg.exec() and dlg.saved is not None:
+            self.note.ok(i18n.t("Saved. Instagram and Messenger can take a few minutes to show them.") if dlg.saved else i18n.t("Removed."))
 
     def disconnect(self, account: dict):
         if not ui.confirm(self, i18n.t("Disconnect {a}?").format(a=account_line(account)),

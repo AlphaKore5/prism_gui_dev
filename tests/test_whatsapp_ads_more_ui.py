@@ -128,7 +128,7 @@ def test_where_an_ad_stands_is_put_in_words_and_metas_word_wins(ad, words, state
 def test_the_budget_is_put_in_words():
     from addons.whatsapp import ads_page as AP
     assert AP.budget_words({"daily": 75000}) == "Rs 750 a day" and AP.budget_words({"lifetime": 500000}) == "Rs 5,000 in all" and AP.budget_words({}) == ""
-    assert [k for k, _n, _h in AP.kind_choices()] == ["ctwa", "website", "leadform"] and AP.kind_name("leadform") == "Leads on Facebook"
+    assert [k for k, _n, _h in AP.kind_choices()] == ["ctwa", "instagram_dm", "messenger_dm", "website", "leadform"] and AP.kind_name("leadform") == "Leads on Facebook"
     assert [k for k, _l in AP.cta_choices("website")][0] == "LEARN_MORE" and [k for k, _l in AP.cta_choices("leadform")][0] == "SIGN_UP"
 
 
@@ -197,6 +197,24 @@ def test_the_fields_follow_what_the_ad_should_do(dialog):
     assert dialog.wa_box.isHidden() and not dialog.web_box.isHidden() and not dialog.cta_box.isHidden() and dialog.cta.currentData() == "LEARN_MORE"
     dialog.kind_buttons["leadform"].setChecked(True)
     assert not dialog.lead_box.isHidden() and dialog.web_box.isHidden() and dialog.cta.currentData() == "SIGN_UP"
+
+
+def test_a_chat_on_instagram_or_messenger_asks_for_no_number_button_or_address(dialog):
+    for kind, name in (("instagram_dm", "A chat on Instagram"), ("messenger_dm", "A chat on Messenger")):
+        dialog.kind_buttons[kind].setChecked(True)
+        assert dialog.kind() == kind and AP_name(kind) == name
+        assert dialog.wa_box.isHidden() and dialog.web_box.isHidden() and dialog.lead_box.isHidden() and dialog.cta_box.isHidden() and dialog.description_box.isHidden()
+        dialog.name.setText("Gift box")
+        dialog.message.setPlainText("Ask us about our gift boxes")
+        dialog.headline.setText("Chat with us")
+        data = dialog.payload()
+        assert data["kind"] == kind and data["message"] == "Ask us about our gift boxes" and data["headline"] == "Chat with us" and data["daily_budget"] > 0
+        assert not {"whatsapp_number", "link", "cta", "form", "ice_breakers", "welcome_text"} & set(data)
+
+
+def AP_name(kind):
+    from addons.whatsapp import ads_page as AP
+    return AP.kind_name(kind)
 
 
 def test_a_website_ad_is_asked_for_with_its_address_button_and_pixel(dialog):
