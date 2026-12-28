@@ -456,6 +456,32 @@ def test_an_action_is_added_changed_switched_off_and_deleted(editor):
     assert editor.draft["actions"] == []
 
 
+def test_ready_made_actions_are_ordinary_actions_with_the_places_to_fill_in_marked(editor):
+    from addons.whatsapp import agent_actions as AC
+    got = {key: a for key, _label, a in AC.presets()}
+    assert set(got) == {"cal_slots", "cal_book"}
+    slots, book = got["cal_slots"], got["cal_book"]
+    assert slots["method"] == "GET" and slots["url"].startswith("https://api.cal.com/v2/slots?") and "{{from_date}}" in slots["url"] and "{{to_date}}" in slots["url"]
+    assert book["method"] == "POST" and book["url"] == "https://api.cal.com/v2/bookings" and '"start": "{{start}}"' in book["body"]
+    for a in got.values():
+        assert "PASTE-YOUR-CAL-API-KEY" in a["headers"]["Authorization"] and a["headers"]["cal-api-version"]
+        names = {p["name"] for p in a["parameters"]}
+        assert names == set(AC.details_in(a["url"], a["body"])) - {"mobile", "name"} and all(p["required"] for p in a["parameters"])
+    assert [p["name"] for p in book["parameters"]] == ["start", "customer_name", "email"]
+
+
+def test_the_ready_made_button_offers_them_and_starting_from_one_fills_the_window(editor):
+    from addons.whatsapp import agent_actions as AC
+    shown = []
+    editor.actions.show_menu = lambda menu: shown.append([a.text() for a in menu.actions()])
+    editor.actions.pick_preset()
+    assert shown == [["Cal.com: free times", "Cal.com: book a time"]]
+    with mock.patch.object(AC.ActionDialog, "exec", return_value=1), mock.patch.object(AC.ActionDialog, "value", lambda self: self.action):
+        editor.actions.add_from(AC.presets()[0][2])
+    assert editor.draft["actions"][0]["name"] == "Find free times" and editor.draft["actions"][0]["url"].startswith("https://api.cal.com/v2/slots")
+    assert AC.presets()[0][2]["name"] == "Find free times"                                     # the list of presets itself is never changed by using one
+
+
 def test_an_action_that_changes_something_says_it_is_not_run_in_a_test(editor):
     editor.draft["actions"] = [action(method="POST")]
     editor.actions.render()

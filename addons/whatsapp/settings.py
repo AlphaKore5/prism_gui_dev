@@ -483,7 +483,7 @@ def _sections() -> list:
             ("replies", i18n.t("Quick replies")), ("media", i18n.t("Media library")), ("tags", i18n.t("Tags and attributes")), ("compliance", i18n.t("Opt-in and opt-out")), ("cod", i18n.t("Cash on delivery")),
             ("notifications", i18n.t("Notifications")), ("profile", i18n.t("Business profile")), ("plan", i18n.t("Plan and usage")),
             ("acquire", i18n.t("Links and QR")), ("bluetick", i18n.t("Blue tick")),
-            ("stores", i18n.t("Stores")), ("developers", i18n.t("Developers")),
+            ("stores", i18n.t("Stores")), ("crm", i18n.t("CRM")), ("developers", i18n.t("Developers")),
             ("audit", i18n.t("Audit log")), ("sso", i18n.t("Single sign-on")), ("partner", i18n.t("Branding and resellers"))]
 
 
@@ -583,6 +583,9 @@ class SettingsPage(QWidget):
         elif key == "calling":
             from addons.whatsapp.settings_calls import CallingSection
             w = CallingSection()
+        elif key == "crm":
+            from addons.whatsapp.settings_crm import CrmSection
+            w = CrmSection()
         elif key == "cod":
             from addons.whatsapp.settings_cod import CodSection
             w = CodSection()

@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
 
 import i18n
 import theme
@@ -54,6 +54,38 @@ def widget_snippet(link: str, *, label: str = "Chat with us", colour: str = "#25
             'border-radius:999px;font:600 15px/1 system-ui,sans-serif;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.25)">\n'
             ' <svg width="22" height="22" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="%s"/></svg>\n'
             ' <span>%s</span>\n</a>\n' % (safe_link, safe_label, side, colour, WIDGET_ICON, safe_label))
+
+
+def social_links(accounts: list) -> dict:
+    """The addresses that open a chat with the business on Messenger and on Instagram, from the connected accounts: {"messenger": url, "instagram": url} (only those that exist)."""
+    out = {}
+    for a in accounts or []:
+        if a.get("kind") == "messenger" and re.match(r"^[0-9]{5,25}$", str(a.get("external_id") or "")):
+            out.setdefault("messenger", "https://m.me/%s" % a["external_id"])
+        if a.get("kind") == "instagram" and re.match(r"^[A-Za-z0-9._]{1,30}$", str(a.get("username") or "")):
+            out.setdefault("instagram", "https://ig.me/m/%s" % a["username"])
+    return out
+
+
+def bubble_snippet(choices: list, *, label: str = "Chat with us", colour: str = "#25D366", side: str = "right") -> str:
+    """A floating button that opens a small menu of the chats a visitor can start (WhatsApp, Messenger, Instagram). `choices` is [(name, address)]. Paste once, before </body>. No outside files:
+    the menu opens with a few characters of inline script. With one choice it is the plain button (widget_snippet)."""
+    choices = [(str(n)[:30], str(u)) for n, u in choices if str(u).startswith("https://")]
+    if len(choices) <= 1:
+        return widget_snippet(choices[0][1] if choices else "https://wa.me/", label=label, colour=colour, side=side)
+    colour = colour if COLOUR.match(colour or "") else "#25D366"
+    side = "left" if side == "left" else "right"
+    esc = lambda t: t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")                       # noqa: E731
+    safe_label = esc(label or "Chat with us")[:40]
+    items = "\n".join(' <a href="%s" target="_blank" rel="noopener" style="display:block;padding:10px 16px;color:#111;text-decoration:none;font:500 15px/1.2 system-ui,sans-serif">%s</a>'
+                      % (u.replace('"', "%22"), esc(n)) for n, u in choices)
+    return ('<!-- Chat button with a choice of apps: paste before </body> -->\n'
+            '<div style="position:fixed;bottom:20px;%s:20px;z-index:9999;font-family:system-ui,sans-serif">\n'
+            ' <div style="display:none;margin-bottom:10px;background:#fff;border-radius:12px;box-shadow:0 4px 18px rgba(0,0,0,.25);overflow:hidden;min-width:180px">\n%s\n </div>\n'
+            ' <button type="button" aria-label="%s" onclick="var m=this.previousElementSibling;m.style.display=m.style.display===\'block\'?\'none\':\'block\'"\n'
+            '  style="display:flex;align-items:center;gap:8px;margin-%s:auto;background:%s;color:#fff;padding:12px 18px;border:0;border-radius:999px;cursor:pointer;font:600 15px/1 system-ui,sans-serif;'
+            'box-shadow:0 4px 14px rgba(0,0,0,.25)">\n  <svg width="22" height="22" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="%s"/></svg>\n  <span>%s</span>\n </button>\n</div>\n'
+            % (side, items, safe_label, "left" if side == "right" else "right", colour, WIDGET_ICON, safe_label))
 
 
 def qr_pixmap(link: str, size: int = 220) -> QPixmap:
@@ -137,6 +169,17 @@ class AcquireSection(QWidget):
         self.side.currentIndexChanged.connect(lambda _i: self._snippet())
         opts.addWidget(ui.field(i18n.t("Position"), self.side), stretch=1)
         wc.addLayout(opts)
+        self._socials: dict = {}
+        picks = QHBoxLayout()
+        self.pick_wa = QCheckBox(i18n.t("WhatsApp"))
+        self.pick_wa.setChecked(True)
+        self.pick_msgr = QCheckBox(i18n.t("Messenger"))
+        self.pick_ig = QCheckBox(i18n.t("Instagram"))
+        for b in (self.pick_wa, self.pick_msgr, self.pick_ig):
+            b.toggled.connect(lambda _on: self._snippet())
+            picks.addWidget(b)
+        picks.addStretch(1)
+        wc.addWidget(ui.field(i18n.t("Let visitors chat on"), picks, i18n.t("Ticking more than one makes the button open a small menu. Messenger and Instagram need the account connected in Instagram and Messenger.")))
         self.code = QPlainTextEdit()
         self.code.setReadOnly(True)
         self.code.setFixedHeight(170)
@@ -153,6 +196,7 @@ class AcquireSection(QWidget):
         (self.note.error if error else self.note.ok)(message)
 
     def activate(self):
+        ui.call(self, "social/status", {}, done=self._socials_loaded, failed=lambda m, _d: None)
         ui.call(self, "numbers/list", {}, done=self._loaded, failed=lambda m, _d: self.note.error(m))
 
     def deactivate(self):
@@ -198,8 +242,27 @@ class AcquireSection(QWidget):
             self.note.error(str(exc))
         self._snippet()
 
+    def _choices(self) -> list:
+        out = []
+        if self.pick_wa.isChecked() and self._link:
+            out.append((i18n.t("WhatsApp"), self._link))
+        if self.pick_msgr.isChecked() and self._socials.get("messenger"):
+            out.append((i18n.t("Messenger"), self._socials["messenger"]))
+        if self.pick_ig.isChecked() and self._socials.get("instagram"):
+            out.append((i18n.t("Instagram"), self._socials["instagram"]))
+        return out
+
+    def _socials_loaded(self, reply: dict):
+        self._socials = social_links(reply.get("accounts") or [])
+        self.pick_msgr.setEnabled("messenger" in self._socials)
+        self.pick_ig.setEnabled("instagram" in self._socials)
+        self._snippet()
+
     def _snippet(self):
-        if self._link:
+        choices = self._choices()
+        if choices:
+            self.code.setPlainText(bubble_snippet(choices, label=self.label.text(), colour=self.colour.text(), side=self.side.currentData()))
+        elif self._link:
             self.code.setPlainText(widget_snippet(self._link, label=self.label.text(), colour=self.colour.text(), side=self.side.currentData()))
 
     def _save(self, kind: str):

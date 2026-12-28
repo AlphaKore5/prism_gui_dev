@@ -213,7 +213,35 @@ def _lead_ads(route: str, d: dict, st: dict) -> dict:
     return None
 
 
+def _posts(route: str, d: dict, st: dict) -> dict:
+    """Scheduled Instagram posts (prism-wa social_posts.py): one published and one scheduled to start with."""
+    posts = st.setdefault("posts", [
+        {"id": "sp1", "account_id": "sa-i-104455667788", "kind": "image", "caption": "Diwali gift boxes are here #diwali", "scheduled_at": "2026-12-27T04:30:00Z", "state": "published",
+         "permalink": "https://www.instagram.com/p/ABC123/", "error": None, "username": "asha_sweets", "name": "Asha Sweets"},
+        {"id": "sp2", "account_id": "sa-i-104455667788", "kind": "reel", "caption": "Behind the scenes in our kitchen", "scheduled_at": "2026-12-30T04:30:00Z", "state": "scheduled",
+         "permalink": None, "error": None, "username": "asha_sweets", "name": "Asha Sweets"}])
+    from addons.whatsapp.license_client import PlatformError
+    if route == "posts/list":
+        return {"posts": [dict(x) for x in posts]}
+    if route == "posts/schedule":
+        if not d.get("asset_id"):
+            raise PlatformError("Choose a picture or video from your Media Library.", "unknown_asset", {})
+        post = {"id": "sp%d" % (len(posts) + 1), "account_id": d.get("account_id"), "kind": d.get("kind") or "image", "caption": d.get("caption") or "", "scheduled_at": d.get("at"),
+                "state": "scheduled", "permalink": None, "error": None, "username": "asha_sweets", "name": "Asha Sweets"}
+        posts.append(post)
+        return {"post": dict(post)}
+    if route == "posts/cancel":
+        post = next((x for x in posts if x["id"] == d.get("post_id") and x["state"] == "scheduled"), None)
+        if post is None:
+            raise PlatformError("Only a post that has not started publishing can be cancelled.", "not_scheduled", {})
+        post["state"] = "cancelled"
+        return {"post": dict(post)}
+    return None
+
+
 def handle(route: str, d: dict, p: dict, s: dict, a: dict):
+    if route.startswith("posts/"):
+        return _posts(route, d, _st(a))
     if route.startswith("lead_ads/"):
         return _lead_ads(route, d, _st(a))
     if not (route.startswith("ads/") or route.startswith("audiences/")):

@@ -745,7 +745,7 @@ class AdsPage(QWidget):
         root.addLayout(head)
         self.note = ui.note()
         root.addWidget(self.note)
-        self.chips = C.FilterChips([("ads", i18n.t("Ads")), ("audiences", i18n.t("Audiences")), ("suggestions", i18n.t("Suggestions"))], "ads")
+        self.chips = C.FilterChips([("ads", i18n.t("Ads")), ("audiences", i18n.t("Audiences")), ("suggestions", i18n.t("Suggestions")), ("posts", i18n.t("Posts"))], "ads")
         self.chips.setMinimumWidth(330)
         self.chips.changed.connect(self.show_section)
         root.addWidget(self.chips)
@@ -768,7 +768,9 @@ class AdsPage(QWidget):
         self.stack.addWidget(self.state)
         self.audiences = AudiencesView(self)
         self.suggestions = SuggestionsView(self)
-        for w in (self.audiences, self.suggestions):
+        from addons.whatsapp.posts_ui import PostsView
+        self.posts = PostsView(self)
+        for w in (self.audiences, self.suggestions, self.posts):
             holder = QScrollArea()
             holder.setWidgetResizable(True)
             holder.setFrameShape(QFrame.NoFrame)
@@ -857,6 +859,9 @@ class AdsPage(QWidget):
         elif key == "audiences":
             self.stack.setCurrentIndex(2)
             self.audiences.load()
+        elif key == "posts":
+            self.stack.setCurrentIndex(4)
+            self.posts.load()
         else:
             self.stack.setCurrentIndex(3)
             self.suggestions.load()

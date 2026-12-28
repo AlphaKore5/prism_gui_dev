@@ -585,7 +585,7 @@ def test_a_problem_asking_meta_is_shown_and_the_button_comes_back(served, calls,
 def test_the_settings_rail_scrolls_so_every_section_stays_reachable(served):
     from addons.whatsapp import settings as S
     page = S.SettingsPage({})
-    assert len(page._buttons) == 22
+    assert len(page._buttons) == 23
     for key in ("profile", "plan", "acquire", "bluetick"):
         page.show_section(key)
         assert type(page._sections[key]).__name__ in ("ProfileSection", "PlanSection", "AcquireSection", "BlueTickSection")
