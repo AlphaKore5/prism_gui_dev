@@ -48,6 +48,7 @@ from widgets import controls as C
 from prospector import gateway
 from prospector.filters import MAX_FACET_VALUES, SearchSpec
 from addons.leads import pool as P
+from addons.leads import plan_gate
 from addons.leads.month_usage import usage_line
 from addons.leads import saved_searches
 from addons.leads.filter_panel import (
@@ -551,6 +552,8 @@ class LeadsWorkbench(QWidget):
         if self._pooled() and not getattr(self, "_source_picked", False):
             self._set_source(self._default_source())
         self._sync_credits()
+        self._cockpit.apply_plan()          # the server names the plan along with the balance
+        self._filters.apply_plan()
         self._refresh_prepare()             # the cost under Find new people uses the price list
 
     def _on_credits_failed(self, why: str) -> None:
@@ -2193,7 +2196,8 @@ class LeadsWorkbench(QWidget):
                 "Wait for the current job to finish, then import."))
             return
         if kind == "check":
-            self._check_list()
+            if not self._outside_plan("list_check"):
+                self._check_list()
             return
         from PySide6.QtWidgets import QDialog
         from addons.leads.import_wizard import ImportWizard
@@ -2503,6 +2507,8 @@ class LeadsWorkbench(QWidget):
         search actually starts. A sheet is never read here any more: that is
         Import ▾, and what it brought in is a filter."""
         if self._jobs:
+            return
+        if not leads_only and self._outside_plan("research"):
             return
         from prospector import reach
         self._save_keys()
@@ -3327,8 +3333,15 @@ class LeadsWorkbench(QWidget):
             return i18n.t("Checking who has moved needs Prism's credits or your own Exa key.")
         return ""
 
+    def _outside_plan(self, part: str) -> bool:
+        """True, with the reason in the status line, when the customer's plan leaves `part` out."""
+        if plan_gate.allows(part):
+            return False
+        self._status.setText(plan_gate.locked_message(part))
+        return True
+
     def _check_moved(self, dossiers):
-        if not dossiers or self._jobs:
+        if not dossiers or self._jobs or self._outside_plan("list_check"):
             return
         from prospector import moved
         picked = [d.lead for d in dossiers if moved.can_check(d.lead)]
@@ -3507,7 +3520,7 @@ class LeadsWorkbench(QWidget):
     def _remind_moved(self) -> None:
         """Once a session, when saved contacts have not been checked for 30 days: say how many, with
         a link that asks (and prices) before anything is checked. Never spends on its own."""
-        if self._moved_reminded or self._jobs:
+        if self._moved_reminded or self._jobs or not plan_gate.allows("list_check"):
             return
         from prospector import moved
         due = moved.due([c.lead for c in self._contacts])
@@ -3541,7 +3554,7 @@ class LeadsWorkbench(QWidget):
         """Qualify & draft the checked people the run sourced but never
         qualified — a leads-sheet-only run's whole list, or everyone past a full
         run's Qualify count — right here, instead of re-importing a sheet."""
-        if not dossiers or self._jobs:
+        if not dossiers or self._jobs or self._outside_plan("research"):
             return
         from addons.leads.cockpit import RETRYABLE
         # Never qualified, or a pass that failed (no key, a Groq error) — a lead
@@ -3732,7 +3745,7 @@ class LeadsWorkbench(QWidget):
                 w.writerow([safe_cell(v) for v in (
                     lead.name, lead.company, lead.title, lead.email, number, kind,
                     (lead.extra or {}).get("location", ""),
-                    f"{getattr(lead, 'fit_score', 0) or 0:g}",
+                    f"{getattr(lead, 'fit_score', 0) or 0:g}" if plan_gate.allows("research") else "",
                     "" if status == "No email" or status in QUIET_STATUSES else status, d.verdict)])
         return len(dossiers)
 
@@ -3741,7 +3754,7 @@ class LeadsWorkbench(QWidget):
         draft) now. The later touches are drafted in the Sequences tab and
         listed in Due today when they fall due, for the owner to send; nothing
         sends them by itself. Only leads that were drafted can be enrolled."""
-        if not dossiers or self._jobs:
+        if not dossiers or self._jobs or self._outside_plan("sequences"):
             return
         drafts = [dr for dr in (self._draft_for(d) for d in dossiers) if dr is not None]
         if not drafts:
@@ -3902,7 +3915,7 @@ class LeadsWorkbench(QWidget):
         except that it is a FOLLOW-UP: someone this address already wrote to is not refused for that, while an
         opt-out or a bounce still stops it (prospector.reach.send). Whatever is no longer due, has no address or
         has been taken off the list is left out."""
-        if self._jobs:
+        if self._jobs or self._outside_plan("sequences"):
             return
         from addons.leads import sequences as SQ
         from prospector import reach

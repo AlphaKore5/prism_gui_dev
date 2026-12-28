@@ -40,6 +40,7 @@ import i18n
 import paths
 import theme
 from addons.leads import evidence
+from addons.leads import plan_gate
 from addons.leads import result_rows as RR
 from widgets import controls as C
 from widgets import icons
@@ -1495,6 +1496,13 @@ class LeadsCockpit(QWidget):
             act.triggered.connect(lambda _=False, v=view: self._set_view(v))
             self._layout_acts[view] = act
 
+    def apply_plan(self) -> None:
+        """Take away what the plan leaves out: AI research with its fit score, sequences, the list check."""
+        research = plan_gate.allows("research")
+        self._research_btn.setVisible(research)
+        self._table.setColumnHidden(_C_FIT, not research)
+        self._fit_bulk()
+
     def set_find_prepare_ready(self, check) -> None:
         """How Research with AI ▸ "Find new people and qualify them" knows it
         can run: check() -> (ok, why) — the workbench's own Find new people,
@@ -2085,7 +2093,11 @@ class LeadsCockpit(QWidget):
         """An action the run can still use. Qualify, Find e-mails and Find phones
         are about work not yet done, so they leave the bar once it is."""
         if button is self._b_qualify:
-            return self._qualify_wanted
+            return self._qualify_wanted and plan_gate.allows("research")
+        if button is self._b_seq:
+            return plan_gate.allows("sequences")
+        if button is self._b_moved:
+            return plan_gate.allows("list_check")
         if button is self._b_emails:
             return self._emails_wanted
         if button is self._b_phones:
@@ -3161,7 +3173,7 @@ class LeadsCockpit(QWidget):
         pills = [] if status == "No email" or status in QUIET_STATUSES else [
             (status, {"Verified": "ok", "Invalid": "err", "Mailed": "quiet", "Not qualified": "quiet"}.get(status, "warn"))]
         fit = getattr(lead, "fit_score", 0) or 0
-        if fit:
+        if fit and plan_gate.allows("research"):
             pills.append(("Fit %g" % fit, "ok" if fit >= 75 else ("warn" if fit >= 50 else "quiet")))
         # No "Not qualified" pill on a row: every person Apollo or a sheet brings is unqualified until the owner
         # asks (Qualify & draft), so it sat on every row and read as a failure. The table's Status column says it.
@@ -3829,7 +3841,8 @@ class _AnalyticsTab(QWidget):
             self._mix.addWidget(_muted(
                 "Verify statuses appear here once a list is prepared."))
 
-        # Fit & verdict.
+        # Fit & verdict — AI research's own card, so it goes with it.
+        self._verdict_card.setVisible(plan_gate.allows("research"))
         _clear(self._verdict)
         self._verdict.addWidget(_section_head("Fit & verdict"))
         if n:
@@ -4045,6 +4058,8 @@ _TABS = ("People", "Companies", "Find buyers", "Sessions", "Lists", "Saved searc
 # Eleven tabs in one row left a new user nowhere to start (21-Dec-2026, the team). These five stay live and in
 # _TABS — every index, test and walkthrough step is unchanged — but sit behind "More" on the strip.
 _MORE_TABS = ("Sessions", "Saved searches", "Analytics", "Deals", "Stats")
+# The tabs a Lead Generation plan may leave out (addons/leads/plan_gate.py): the tab stays, its page says why.
+_TAB_PARTS = {"Find buyers": "buyers", "Sequences": "sequences", "Deals": "sequences"}
 
 
 class LeadsWorkspace(QWidget):
@@ -4153,6 +4168,11 @@ class LeadsWorkspace(QWidget):
                   self._sequences, self._analytics, self.deals, self.due, self.stats):
             self._stack.addWidget(w)
         root.addWidget(self._stack, 1)
+        self._locked_page = _muted("", 14)          # shown instead of the stack for a tab outside the plan
+        self._locked_page.setAlignment(Qt.AlignCenter)
+        self._locked_page.setWordWrap(True)
+        self._locked_page.hide()
+        root.addWidget(self._locked_page, 1)
         self._select(0)
 
     def _tabstrip(self) -> QWidget:
@@ -4223,8 +4243,19 @@ class LeadsWorkspace(QWidget):
                 f"QPushButton:hover{{color:{theme.TEXT};}}")
         b.update()
 
+    def apply_plan(self) -> None:
+        """Lock or unlock to the plan the server last named (plan_gate)."""
+        self.leads.apply_plan()
+        self._select(self._stack.currentIndex())
+
     def _select(self, i: int) -> None:
         self._stack.setCurrentIndex(i)
+        part = _TAB_PARTS.get(_TABS[i])
+        locked = bool(part) and not plan_gate.allows(part)
+        if locked:
+            self._locked_page.setText(plan_gate.locked_message(part))
+        self._stack.setVisible(not locked)
+        self._locked_page.setVisible(locked)
         for k, b in enumerate(self._tabs):
             self._style_tab(b, k == i)
         # A tab behind More is shown AS More: its name on the button, underlined, so the strip still says where you are.
