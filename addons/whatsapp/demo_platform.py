@@ -97,7 +97,7 @@ def handle(route: str, data: dict) -> dict:
     from addons.whatsapp import demo_book                            # the contact book answers its own routes first
     answer = demo_book.handle(route, data, p, s)
     if answer is None:
-        from addons.whatsapp import demo_campaigns, demo_enterprise, demo_forms, demo_calls, demo_voice, demo_inbox, demo_media, demo_shop, demo_social, demo_templates, demo_usage
+        from addons.whatsapp import demo_campaigns, demo_enterprise, demo_forms, demo_calls, demo_voice, demo_cod, demo_inbox, demo_media, demo_shop, demo_social, demo_templates, demo_usage
         answer = demo_media.handle(route, data, p, s)
         if answer is None:
             answer = demo_templates.handle(route, data, p, s)
@@ -115,6 +115,8 @@ def handle(route: str, data: dict) -> dict:
             answer = demo_enterprise.handle(route, data, p, s)
         if answer is None:
             answer = demo_social.handle(route, data, p, s)
+        if answer is None:
+            answer = demo_cod.handle(route, data, p, s)
         if answer is None:
             answer = demo_voice.handle(route, data, p, s)
         if answer is None:

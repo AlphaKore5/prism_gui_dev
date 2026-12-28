@@ -57,6 +57,10 @@ SEND_MAIL = "send.mail"
 # Offered by: leads.  Wanted by: whatsapp.
 TRACK_DEAL = "track.deal"
 
+# Save people (name, e-mail, phone, company) as contacts in Leads & Outreach: someone who filled in a Facebook or Instagram lead form on an ad becomes a lead there.
+# Offered by: leads.  Wanted by: whatsapp (its Ads screen reads the forms people filled in).
+ADD_LEADS = "add.leads"
+
 # Every intent this build knows about. The contract test checks that each
 # one is offered by at most one add-on, and that nothing `wants` a name that
 # does not appear here -- a typo'd intent is otherwise indistinguishable
@@ -68,4 +72,5 @@ ALL = (
     LIST_PARTS,
     SEND_MAIL,
     TRACK_DEAL,
+    ADD_LEADS,
 )

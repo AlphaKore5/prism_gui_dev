@@ -68,7 +68,7 @@ def _err(message: str, reason: str, detail: dict = None):
 def handle(route: str, data: dict, p: dict, s: dict) -> dict:
     a = _auto(p)
     area = route.split("/", 1)[0]
-    return {"inbox": _inbox, "api_keys": _keys, "integrations": _integrations, "ads": _ads, "flows": _flows, "ai": _ai, "autos": _autos_route, "audiences": _ads,
+    return {"inbox": _inbox, "api_keys": _keys, "integrations": _integrations, "ads": _ads, "lead_ads": _ads, "flows": _flows, "ai": _ai, "autos": _autos_route, "audiences": _ads,
             "schedules": _schedules, "campaigns": _campaign_extras, "onboarding": _onboarding, "numbers": _numbers}[area](route, data, a, s, p)
 
 

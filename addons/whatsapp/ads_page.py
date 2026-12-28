@@ -738,6 +738,8 @@ class AdsPage(QWidget):
         head.addLayout(titles, stretch=1)
         self.connect_btn = C.button(i18n.t("Connect ad account"), "secondary", on_click=self._connect_menu)
         head.addWidget(self.connect_btn)
+        self.leads_btn = C.button(i18n.t("Leads from ads"), "secondary", on_click=self._leads)
+        head.addWidget(self.leads_btn)
         self.new_btn = C.button(i18n.t("New ad"), "primary", icon_name="plus", on_click=self._new)
         head.addWidget(self.new_btn)
         root.addLayout(head)
@@ -792,8 +794,27 @@ class AdsPage(QWidget):
         ui.call(self, "numbers/list", done=lambda r: setattr(self, "_number", re.sub(r"\D", "", str(((r.get("numbers") or [{}])[0]).get("display") or ""))),
                 failed=lambda m, _d: None)
         ui.call(self, "ads/accounts", done=self._accounts_loaded, failed=self._load_failed)
+        from addons.whatsapp import lead_ads_ui
+        if lead_ads_ui.available():                                  # people who filled in a lead form since last time are saved in Leads & Outreach
+            ui.call(self, "lead_ads/list", {"state": "new", "limit": 200}, done=self._new_leads, failed=lambda m, _d: None)
 
     activate_ads = activate
+
+    def _new_leads(self, reply: dict):
+        from addons.whatsapp import demo, lead_ads_ui
+        fresh = list(reply.get("leads") or [])
+        if not fresh or demo.enabled():                              # the demo's made-up leads are never written into a real Leads folder on their own
+            return
+        try:
+            result = lead_ads_ui.save_to_leads(getattr(self, "cfg", {}) or {}, fresh)
+        except (ValueError, RuntimeError):
+            return                                                   # nothing is lost: they stay new, and the Leads from ads window shows them
+        ui.call(self, "lead_ads/mark", {"ids": [l["id"] for l in fresh], "state": "imported"},
+                done=lambda _r: self.say(i18n.t("{n} people filled in a lead form. {r}").format(n=len(fresh), r=lead_ads_ui.summary(result))), failed=lambda m, _d: None)
+
+    def _leads(self):
+        from addons.whatsapp.lead_ads_ui import LeadAdsDialog
+        LeadAdsDialog(getattr(self, "cfg", {}) or {}, parent=self).exec()
 
     def deactivate(self):
         pass

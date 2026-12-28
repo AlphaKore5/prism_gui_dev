@@ -193,7 +193,29 @@ def _totals(days: list) -> dict:
 
 # ── the router ───────────────────────────────────────────────────────────────
 
+def _lead_ads(route: str, d: dict, st: dict) -> dict:
+    """People who filled in a lead form (prism-wa lead_ads.py): two new ones to start with."""
+    leads = st.setdefault("lead_ads", [
+        {"id": "ld1", "leadgen_id": "444555666701", "form_id": "99887766", "ad_id": "601", "ad_name": "Gift box", "campaign_name": "Diwali", "name": "Meera Joshi", "email": "meera@example.in",
+         "phone": "+919800000009", "company": "Joshi Traders", "title": "", "city": "Surat", "fields": {"how_many_boxes": "50"}, "created_at": "2026-12-28T05:30:00Z", "state": "new"},
+        {"id": "ld2", "leadgen_id": "444555666702", "form_id": "99887766", "ad_id": "601", "ad_name": "Gift box", "campaign_name": "Diwali", "name": "Kunal Desai", "email": "",
+         "phone": "+919800000010", "company": "", "title": "", "city": "Vadodara", "fields": {}, "created_at": "2026-12-28T06:10:00Z", "state": "new"}])
+    if route == "lead_ads/list":
+        want = d.get("state") or "new"
+        return {"leads": [dict(l) for l in leads if want == "all" or l["state"] == want][: int(d.get("limit") or 100)]}
+    if route == "lead_ads/mark":
+        ids = set(d.get("ids") or [])
+        changed = 0
+        for l in leads:
+            if l["id"] in ids:
+                l["state"], changed = d["state"], changed + 1
+        return {"changed": changed}
+    return None
+
+
 def handle(route: str, d: dict, p: dict, s: dict, a: dict):
+    if route.startswith("lead_ads/"):
+        return _lead_ads(route, d, _st(a))
     if not (route.startswith("ads/") or route.startswith("audiences/")):
         return None
     area, action = route.split("/", 1)
