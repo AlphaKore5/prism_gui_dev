@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import date
 
 from PySide6.QtCore import (
     QEasingCurve, QPoint, QPropertyAnimation, QRect, QRectF, QTimer, Qt,
@@ -38,6 +39,7 @@ import inquiry_config
 from widgets import controls as C
 from widgets import icons
 from addons.inquiry import board as B
+from addons.inquiry import team
 
 _SHADOW = 18          # px of painted shadow to the drawer's left
 _MS = 160
@@ -677,10 +679,60 @@ class InquiryDrawer(QWidget):
             ph_lbl = QLabel(f"📞 {ph}")
             ph_lbl.setStyleSheet(f"color: {theme.NEUTRAL[600]}; font-size: 13px;")
             info.addWidget(ph_lbl)
+            last = self._last_call(ph)
+            if last:
+                last_lbl = C.label(last, "meta", wrap=True)
+                info.addWidget(last_lbl)
 
         who.addLayout(info, 1)
+        if ph:
+            call_btn = C.button(i18n.t("Call"), "secondary", icon_name="phone", small=True,
+                                on_click=lambda: self.call_customer(row))
+            call_btn.setObjectName("smallBtn")
+            who.addWidget(call_btn, 0, Qt.AlignTop)
         lay.addLayout(who)
+        if team.on(self.host.cfg):
+            lay.addLayout(self._handled_by(row))
         return box
+
+    # ── calling (call_log.py; the windows are dialogs/call_dialog.py) ──
+    def call_customer(self, row: dict) -> None:
+        from dialogs.call_dialog import start_call
+        start_call(self.host, number=row.get("Phone"), name=row.get("Contact person") or row.get("Customer") or "",
+                   company=row.get("Customer") or "", source="inquiry", on_saved=lambda _entry: self.render())
+
+    def _last_call(self, phone: str) -> str:
+        """What happened the last time this number was called, from the shared history. "" when it never was."""
+        import call_log
+        from dialogs.call_dialog import day_word, outcome_word
+        number = call_log.dial_number(phone)
+        for entry in call_log.load():
+            if call_log.same_number(entry["number"], number):
+                return i18n.t("Last call {day}: {outcome}").format(day=day_word(entry.get("at", ""), date.today()),
+                                                                  outcome=outcome_word(entry.get("outcome", "")))
+        return ""
+
+    def _handled_by(self, row: dict) -> QHBoxLayout:
+        """"Handled by": the person this enquiry is given to (team.py). Picked by the owner, never by Prism."""
+        line = QHBoxLayout()
+        line.setSpacing(theme.SPACE_2)
+        line.addWidget(C.label(i18n.t("Handled by"), "meta"))
+        pick = QComboBox()
+        pick.setAccessibleName(i18n.t("Who handles this enquiry"))
+        pick.addItem(i18n.t("Nobody yet"), "")
+        for name in team.members(self.host.cfg):
+            pick.addItem(name, name)
+        current = team.of(row)
+        i = pick.findData(current)
+        if current and i < 0:                         # given to someone since removed from the team: shown, kept
+            pick.addItem(current, current)
+            i = pick.count() - 1
+        pick.setCurrentIndex(max(0, i))
+        # activated, not currentIndexChanged: only the owner picking counts, never the drawer being drawn.
+        pick.activated.connect(lambda _i, box=pick: self._act("assign", name=box.currentData() or ""))
+        self.handled_by = pick
+        line.addWidget(pick, 1)
+        return line
 
     def _details_section(self, row: dict, p: dict) -> QWidget:
         register = CB.get_register()

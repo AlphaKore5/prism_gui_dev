@@ -232,9 +232,9 @@ class LeadsSendWorker(_Worker):
     done = Signal(list, list)               # sent emails, [(email, error), …]
     failed = Signal(str)
 
-    def __init__(self, drafts: list, cfg: dict):
+    def __init__(self, drafts: list, cfg: dict, followup: bool = False):
         super().__init__()
-        self.drafts, self.cfg = drafts, cfg
+        self.drafts, self.cfg, self.followup = drafts, cfg, followup
         self._stop = False
 
     def stop(self):
@@ -246,7 +246,7 @@ class LeadsSendWorker(_Worker):
             sent, failed = reach.send(
                 self.drafts, self.cfg,
                 on_progress=lambda i, n, d: self.progress.emit(i, n, d),
-                should_stop=lambda: self._stop)
+                should_stop=lambda: self._stop, followup=self.followup)
             self.done.emit(sent, failed)
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e))
@@ -474,7 +474,14 @@ class LeadsRevealWorker(_Worker):
 
     def run(self):
         try:
-            from prospector import apollo, gateway, monid_run
+            from prospector import apollo, gateway, hunter, monid_run
+            total = len(self.leads)
+            done = hunter.reveal(self.leads, on_progress=lambda i, n: self.progress.emit(i, total))
+            rest = [l for l in self.leads if apollo.is_preview(l) and not hunter.is_hunter(l)
+                    and (l.extra or {}).get("apollo_id")]
+            if not rest:
+                self.done.emit(done)
+                return
             key = apollo.api_key(self.cfg)
             transport = None
             if not key and gateway.pooled():
@@ -486,8 +493,9 @@ class LeadsRevealWorker(_Worker):
             elif not key and monid_run.available(self.cfg):
                 transport = apollo.monid_transport(monid_run.api_key(self.cfg))
             at_once = 3 if not key and gateway.pooled() else 1
-            self.done.emit(apollo.reveal_leads(self.leads, key, transport=transport, at_once=at_once,
-                                               on_progress=lambda i, n: self.progress.emit(i, n)))
+            got = apollo.reveal_leads(rest, key, transport=transport, at_once=at_once,
+                                      on_progress=lambda i, n: self.progress.emit(done["asked"] + i, total))
+            self.done.emit({k: (done.get(k, 0) + got.get(k, 0)) for k in set(done) | set(got)})
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e))
 
@@ -744,6 +752,10 @@ class LeadsAccountEnrichWorker(_Worker):
             self.failed.emit(str(e))
 
 
+# Exa searches added to an Apollo run that came up short (each up to 50 people, about $0.047 to Alphakore).
+_EXA_TOP_UP = 8
+
+
 class SourceWorker(_Worker):
     """The full from-scratch pipeline off the UI thread: find people who match
     the lead FILTERS (every person checked against the filters before they take
@@ -783,6 +795,8 @@ class SourceWorker(_Worker):
     # after each group — the workbench counts an import's companies as
     # searched only once they really were.
     companiesAsked = Signal(int)
+    # The people found so far, while the other searches are still running.
+    partial = Signal(object)
 
     def __init__(self, industries: list, roles: list, offer: str, cfg: dict, *,
                  location: str = "India", target: int = 300, limit: int = 25,
@@ -818,7 +832,9 @@ class SourceWorker(_Worker):
         if stage == "reveal":
             self.progress.emit(f"Revealing {done} of {total or self.target}…")
         else:
-            self.progress.emit(f"Searching Apollo — page {done} · {found} found")
+            from prospector import gateway
+            self.progress.emit(f"Searching… page {done}" if gateway.pooled() else      # a customer is told no tool
+                               f"Searching Apollo — page {done} · {found} found")
 
     def _asked(self, part, asked: int) -> int:
         """After one group of an import's companies: how many are asked now,
@@ -828,6 +844,77 @@ class SourceWorker(_Worker):
         asked += len(part.companies.include)
         self.companiesAsked.emit(asked)
         return asked
+
+    def _publish(self, side: dict) -> None:
+        """Show what has been found so far; called from whichever search has just brought something."""
+        from prospector import merge
+        with side["lock"]:
+            got, hunting = side["got"], side["jobs"].get("hunter")
+            rows = merge.compose(got.get("hunter", []), got.get("exa", []) + got.get("free", []),
+                                 got.get("apollo", []), self.target,
+                                 waiting=hunting is not None and not hunting.done())
+            if rows:
+                self.partial.emit(rows)
+                self.progress.emit(f"Searching… {len(rows)} found so far")
+
+    def _start_side_searches(self, spec, roles: list, exa_key: str, skip) -> dict:
+        """Hunter (free, the main source), Exa (full names, a few paid searches) and the two free searches, asked
+        while Apollo is (the owner, 28-Dec-2026). Each one that fails simply adds nobody."""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        from prospector import gateway, hunter, merge, source as people_search
+        pool = ThreadPoolExecutor(max_workers=3)
+        side: dict = {"pool": pool, "jobs": {}, "got": {}, "lock": threading.Lock()}
+        got = side["got"]
+
+        def page(rows):
+            got["hunter"] = rows
+            self._publish(side)
+
+        def free(queries):
+            found: list = []
+            with ThreadPoolExecutor(max_workers=len(queries)) as each:
+                for done in as_completed([each.submit(gateway.free_people, **q) for q in queries]):
+                    found += [l for l in merge.free_leads(done.result(), spec) if skip is None or l not in skip]
+                    got["free"] = list(found)
+                    self._publish(side)
+            return found
+
+        jobs = side["jobs"]
+        if gateway.ready("hunter") and hunter.countries(spec):
+            jobs["hunter"] = pool.submit(hunter.search, spec, self.target, skip, on_page=page)
+        if exa_key and gateway.ready("people"):
+            jobs["exa"] = pool.submit(
+                people_search.source, self.industries, roles, exa_key, location=self.location, target=self.target,
+                skip=skip, max_queries=_EXA_TOP_UP, max_extra_queries=0, spec=spec)
+        queries = merge.free_queries(spec) if gateway.ready("people_free") else []
+        if queries:
+            jobs["free"] = pool.submit(free, queries)
+
+        def landed(name, job):
+            if job.exception() is None:
+                got[name] = list(job.result() or [])
+                self._publish(side)
+        for name, job in jobs.items():
+            job.add_done_callback(lambda done, name=name: landed(name, done))
+        return side
+
+    def _add_side(self, leads: list, side: dict) -> list:
+        """Wait for the other searches, then make the one list."""
+        from prospector import merge
+        side["got"]["apollo"] = list(leads)
+        self._publish(side)
+        got: dict = {}
+        for name, job in side["jobs"].items():
+            try:
+                got[name] = list(job.result() or [])
+            except Exception:                           # noqa: BLE001 - one source never costs the run
+                got[name] = list(side["got"].get(name, []))
+        side["pool"].shutdown(wait=True)
+        out = merge.compose(got.get("hunter", []), got.get("exa", []) + got.get("free", []), leads, self.target)
+        self.progress.emit(f"{len(out)} people found.")
+        return out
 
     def run(self):
         try:
@@ -864,7 +951,7 @@ class SourceWorker(_Worker):
                     # On the pool an Exa search is never started in Apollo's place: it costs credits the owner
                     # did not approve (the question before the run priced Apollo). PR #18 review, 25-Nov-2026.
                     if gateway.pooled():
-                        self.failed.emit("Searching Apollo isn't switched on for your account yet — "
+                        self.failed.emit("Finding people isn't switched on for your account yet — "
                                          "contact Alphakore.")
                         return
                     else:
@@ -873,9 +960,9 @@ class SourceWorker(_Worker):
                                          "try again.")
                         return
             if apollo_run:
-                self.progress.emit("Searching Apollo for people who match your filters…"
+                self.progress.emit("Searching for people who match your filters…"
                                    if skip is None else
-                                   "Searching Apollo — skipping anyone already pulled…")
+                                   "Searching — skipping anyone already found…")
                 # An ApolloError (a bad key, a plan that cannot search, a rate
                 # limit that outlasted its retries) is already written for the
                 # owner; run()'s own handler emits it as the failure. The one
@@ -886,17 +973,26 @@ class SourceWorker(_Worker):
                 # the filters drop was still paid for, so without this each group got a fresh ceiling and an
                 # import of 200 companies could reveal 4x the "Reveal up to" the owner approved (PR #18 review).
                 spent = 0
+                side = (self._start_side_searches(spec, roles, exa_key, skip)
+                        if gateway.pooled() and spec is not None and not self.companies else None)
                 for part in parts:
                     room = self.target - len(leads)     # people still wanted
                     left = self.target - spent          # reveals still allowed
                     if room <= 0 or left <= 0:
                         break
                     got: dict = {}
+                    live: dict = {}
+                    if side is not None:            # pages show as they land
+                        def rows_in(rows):
+                            side["got"]["apollo"] = list(rows)
+                            self._publish(side)
+                        live["on_rows"] = rows_in
                     try:
                         leads += apollo.search_people(
                             part if part is not None else (self.spec or {}), key,
                             target=room, budget=left, skip=skip, stats=got,
-                            on_progress=self._apollo_progress, transport=transport, reveal=False)
+                            on_progress=None if side is not None else self._apollo_progress,
+                            transport=transport, reveal=False, **live)
                     except apollo.ApolloError as exc:
                         if transport is None and monid_run.available(self.cfg) and (
                                 str(exc) == apollo.BAD_KEY or _plan_refusal(exc, apollo)):
@@ -927,16 +1023,19 @@ class SourceWorker(_Worker):
                     spent += int(got.get("revealed") or 0)
                     _add_stats(stats, got)
                     asked = self._asked(part, asked)
+                if side is not None:
+                    leads = self._add_side(leads, side)
                 if transport is not None and not leads:
                     # On the pool the Exa backup is approved with the run: the question before it names
                     # its cost (workbench._exa_backup_cost; the owner, 25-Nov-2026).
-                    if not exa_key or (gateway.pooled() and not gateway.ready("people")):
+                    asked_exa = side is not None and "exa" in side["jobs"]      # the question priced one Exa pass
+                    if not exa_key or asked_exa or (gateway.pooled() and not gateway.ready("people")):
                         if lost is not None:
                             raise lost          # nothing to fall back on: say why
                     else:
                         self.progress.emit(
-                            "Apollo came back empty — searching with Exa instead…"
-                            if lost is None else
+                            "Searching further…" if gateway.pooled() else
+                            "Apollo came back empty — searching with Exa instead…" if lost is None else
                             "Apollo could not be searched — searching with Exa instead…")
                         apollo_run, asked, self.source = False, 0, "exa"
             if not apollo_run:
@@ -1052,6 +1151,46 @@ class SourceWorker(_Worker):
             self.done.emit(res, drafts)
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e))
+
+
+class NameFillWorker(_Worker):
+    """Full names for the half-named rows of a finished search, top of the list first, from the free search
+    (the owner, 28-Dec-2026: "simultaneously find the names"). `named` carries (lead, name, LinkedIn link),
+    both empty when nobody fitted. It stops by itself once the search stops answering (the day's free limit)."""
+    named = Signal(object, str, str)
+    AT_ONCE = 6
+    GIVE_UP = 3             # unanswered in a row
+
+    def __init__(self, leads: list):
+        super().__init__()
+        self.leads = list(leads or [])
+        self._stopped = False
+        self._unanswered = 0
+
+    def stop(self) -> None:
+        self._stopped = True
+
+    def _one(self, lead) -> None:
+        from prospector import fullnames
+        if self._stopped:
+            return
+        try:
+            got = fullnames.find(lead)
+        except Exception:                               # noqa: BLE001 - a background nicety never raises
+            got = fullnames.FAILED
+        if got == fullnames.FAILED:
+            self._unanswered += 1
+            if self._unanswered >= self.GIVE_UP:
+                self._stopped = True
+            return
+        self._unanswered = 0
+        if not self._stopped:
+            self.named.emit(lead, *(got or ("", "")))
+
+    def run(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=self.AT_ONCE) as pool:
+            list(pool.map(self._one, self.leads))       # taken up in list order
 
 
 class BuyerOfferWorker(_Worker):

@@ -34,8 +34,8 @@ import re
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout,
+    QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
+    QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollBar, QSpinBox, QVBoxLayout,
     QWidget,
 )
 
@@ -48,13 +48,14 @@ from widgets import controls as C
 from prospector import gateway
 from prospector.filters import MAX_FACET_VALUES, SearchSpec
 from addons.leads import pool as P
+from addons.leads import plan_gate
 from addons.leads.month_usage import usage_line
 from addons.leads import saved_searches
 from addons.leads.filter_panel import (
     HELP_KEYS as _FILTER_HELP_KEYS, FilterPanel, reveal_in_scroll, static_suggest,
 )
 from addons.leads.credits_page import CreditPopover, CreditUsageDialog, UpgradeDialog
-from addons.leads.workers import (CreditsCallWorker, CreditsWorker, LeadsEmailWorker,
+from addons.leads.workers import (CreditsCallWorker, CreditsWorker, LeadsEmailWorker, NameFillWorker,
                                   LeadsExportWorker, LeadsListCheckWorker, LeadsMobileWorker, LeadsMovedWorker, LeadsPhoneWorker, LeadsRevealWorker,
                                   LeadsQualifyWorker,
                                   LeadsSendWorker, LeadsSessionLoadWorker,
@@ -345,10 +346,29 @@ class _Line(QLabel):
         self._on_change = on_change
 
     def setText(self, text: str):
+        self.setTextFormat(Qt.PlainText)
         super().setText(text or "")
         self.setVisible(bool((text or "").strip()))
         if self._on_change is not None:
             self._on_change()
+
+    def set_folder_text(self, before: str, folder: str, on_open) -> None:
+        """`before` + the folder's path as a link that opens it. Everything is escaped: a path can hold
+        anything, and the line is plain text the moment the next setText comes."""
+        import html
+        self.setTextFormat(Qt.RichText)
+        self.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        try:
+            self.linkActivated.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        self.linkActivated.connect(lambda _href: on_open())
+        link = "<a href=\"open\">%s</a>" % html.escape(folder)
+        QLabel.setText(self, html.escape(before) + " " + link)
+        self.setVisible(True)
+        if self._on_change is not None:
+            self._on_change()
+
 
 
 class _SearchSettings(PrismDialog):
@@ -533,6 +553,8 @@ class LeadsWorkbench(QWidget):
         if self._pooled() and not getattr(self, "_source_picked", False):
             self._set_source(self._default_source())
         self._sync_credits()
+        self._cockpit.apply_plan()          # the server names the plan along with the balance
+        self._filters.apply_plan()
         self._refresh_prepare()             # the cost under Find new people uses the price list
 
     def _on_credits_failed(self, why: str) -> None:
@@ -696,9 +718,8 @@ class LeadsWorkbench(QWidget):
             i18n.t("Find new people"), "primary", icon_name="search",
             on_click=lambda: self._on_prepare(leads_only=True, emails="later"))
         self._prepare.setToolTip(i18n.t(
-            "Search for NEW people who match these filters — this spends "
-            "searches (Exa) or credits (Apollo). No e-mail lookups and no Groq: "
-            "tick rows afterwards and press Find e-mails when you want addresses."))
+            "Search for NEW people who match these filters. Tick rows afterwards "
+            "and press Find e-mails when you want addresses."))
         fp.addWidget(self._prepare)
         self._find_meta = C.label("", level="META", wrap=True)
         fp.addWidget(self._find_meta)
@@ -762,6 +783,11 @@ class LeadsWorkbench(QWidget):
         self._limit.setToolTip(i18n.t("How many leads to qualify this run."))
         self._qualify_row = _setting(i18n.t("Qualify"), self._limit)
         body.addWidget(self._qualify_row)
+        # What the number means, in words: a bare "Qualify 25" told nobody it is a count of people scored by AI.
+        self._qualify_meta = C.label(i18n.t(
+            "How many of them Prism scores as hot, warm or cold against “What you sell” below. "
+            "The rest stay unscored."), level="META", wrap=True)
+        body.addWidget(self._qualify_meta)
         self._verify_limit = QSpinBox()
         self._verify_limit.setRange(0, 200)
         self._verify_limit.setValue(25)
@@ -929,14 +955,19 @@ class LeadsWorkbench(QWidget):
         from prospector import phone_waterfall as W
         usd = 96                                                    # rupees to the dollar, as everywhere in Leads
         out = {"source": "", "target": "", "verify": "", "mobiles": ""}
+        zero = " " + i18n.t("0 skips this step.")
         apollo, n = self._source == "apollo", self._target.value()
         if self._pooled():
             reveal = gateway.rate("apollo_reveal", 2)
             if apollo:
+                # Exa is asked alongside the free sources, so what that can cost is said, never assumed to be nil.
+                from addons.leads.workers import _EXA_TOP_UP
+                a_search = gateway.rate("people_search", 3)
                 out["source"] = " ".join((
-                    i18n.t("Searching Apollo is free. Find e-mails gets a person's e-mail and full name for "
-                           "{p}, only for the people you pick.").format(p=self._cr(reveal)),
-                    i18n.t("If Apollo finds nobody, Exa takes over.")))
+                    i18n.t("A search can use up to {c}.").format(c=self._cr(_EXA_TOP_UP * a_search))
+                    if a_search else i18n.t("Searching is free."),
+                    i18n.t("Several sources are searched at once and put in one list. Find e-mails gets a person's "
+                           "e-mail and full name for {p}, only for the people you pick.").format(p=self._cr(reveal))))
             else:
                 out["source"] = i18n.t("Each Exa search costs {p}. A search that finds nobody is not charged.").format(
                     p=self._cr(gateway.rate("people_search", 3)))
@@ -945,7 +976,7 @@ class LeadsWorkbench(QWidget):
                     out["source"] = i18n.t("Apollo isn't switched on for your account yet, so people are found "
                                            "with Exa.") + " " + out["source"]
             out["verify"] = i18n.t("Hot and warm leads. {c} for each address found.").format(
-                c=self._cr(gateway.rate("email_find", 2)))
+                c=self._cr(gateway.rate("email_find", 2))) + zero
             out["mobiles"] = i18n.t("Find mobiles: up to {n} people a press, {c} for each number found.").format(
                 n=mobiles.LIMIT, c=self._cr(gateway.rate("phone_mobile", 4)))
             return out
@@ -1031,6 +1062,7 @@ class LeadsWorkbench(QWidget):
         refusal is enough: the rail goes back to Exa, the Apollo half is
         switched off carrying Apollo's own words, and the config remembers — a
         flag, never the key — so the next launch does not offer the same wall."""
+        self._end_live()
         if self._job_done():
             self._set_running(False)
         self._apollo_blocked = why or _apollo_blocked_text()
@@ -1244,6 +1276,11 @@ class LeadsWorkbench(QWidget):
         if key == "notice":
             return                                  # over the tabs, not in the rail
         self._cockpit.leads.set_filters_shown(True)  # Hide filters folds it away
+        # Find new people sits in the rail's footer, which does not scroll: lay the rail out now, so its box is where it
+        # will be drawn (a window not yet on screen has not placed it, and the step would be skipped).
+        for box in (self._cockpit.leads._rail, self._find_panel.parentWidget(), self._find_panel):
+            if box is not None and box.layout() is not None:
+                box.layout().activate()
         widget = self.help_targets().get(key)
         if widget is not None:
             reveal_in_scroll(widget)
@@ -1276,6 +1313,13 @@ class LeadsWorkbench(QWidget):
                                    on_click=self.clear_scope)
         self._scope_btn.hide()
         nl.addWidget(self._scope_btn)
+        # Right after Find new people: the page shows everyone Prism holds, so what the search just added is
+        # not told apart. This narrows People to those people, and Show everyone (above) widens it again
+        # (21-Dec-2026, the team: "I cannot tell what the search found").
+        self._new_btn = C.button("", "link", on_click=self._show_new_only)
+        self._new_btn.hide()
+        self._new_n = 0
+        nl.addWidget(self._new_btn)
         # Right after a Remove: put them straight back.
         self._undo_btn = C.button(i18n.t("Undo"), "link", on_click=self._undo_remove)
         self._undo_btn.hide()
@@ -1300,6 +1344,7 @@ class LeadsWorkbench(QWidget):
         self._cockpit.deleteSavedSearchRequested.connect(self._delete_saved_search)
         self._cockpit.verifyRequested.connect(self._verify_selected)
         self._cockpit.emailsRequested.connect(self._find_emails)
+        self._cockpit.callHistoryRequested.connect(self._call_history)
         self._cockpit.phonesRequested.connect(self._find_phones)
         self._cockpit.mobilesRequested.connect(self._find_mobiles)
         self._cockpit.movedRequested.connect(self._check_moved)
@@ -1311,6 +1356,7 @@ class LeadsWorkbench(QWidget):
         self._cockpit.stageRequested.connect(self._set_stage_selected)
         self._cockpit.removeRequested.connect(self._remove_selected)
         self._cockpit.removedRequested.connect(self._open_removed)
+        self._cockpit.dncRequested.connect(self._open_dnc)
         self._cockpit.importRequested.connect(self._import)
         self._cockpit.tabChanged.connect(self._on_tab)
         self._cockpit.pageRequested.connect(self._on_page)
@@ -1338,6 +1384,7 @@ class LeadsWorkbench(QWidget):
         pp.taskRequested.connect(self._panel_task)
         pp.taskDoneRequested.connect(self._panel_task_done)
         pp.logRequested.connect(self._panel_log)
+        pp.callRequested.connect(self._panel_call)
         pp.editRequested.connect(self._panel_edit)
         pp.flagRequested.connect(self._panel_flag)
         pp.deleteRequested.connect(self._panel_delete)
@@ -1356,6 +1403,8 @@ class LeadsWorkbench(QWidget):
         self._cockpit.buyersShown.connect(self._buyers.on_shown)
         self._cockpit.dueOpenRequested.connect(self._due_open)
         self._cockpit.dueTaskDoneRequested.connect(self._due_task_done)
+        self._cockpit.sendTouchesRequested.connect(self._send_touches)
+        self._cockpit.sendTestRequested.connect(self._send_test_touch)
         frame = QFrame()
         frame.setObjectName("leadsFrame")
         frame.setAttribute(Qt.WA_StyledBackground, True)
@@ -1509,14 +1558,19 @@ class LeadsWorkbench(QWidget):
         counts = {k: len(v) for k, v in tabs.items()}
         rows = P.sort_people(tabs.get(self._tab, tabs["total"]), self._sort)
         info = P.page(rows, self._page)
-        # A new search starts with nobody selected, as Apollo's does; another
-        # page, another sort or the pool re-read keeps whoever was.
+        # Another page, another sort or the pool re-read keeps whoever was ticked. So does a changed filter, tab
+        # or search box, for whoever is still in the result (21-Dec-2026, the team: a filter tweak un-ticked
+        # everyone); a changed scope (an opened session) is a different list, and starts with nobody.
         import json
         signature = (json.dumps(spec.to_dict(), sort_keys=True), self._tab,
                      self._query, self._scope)
         if signature != self._result_sig:
+            changed_scope = self._result_sig is not None and signature[3] != self._result_sig[3]
             self._result_sig = signature
-            self._cockpit.leads.clear_selection()
+            if changed_scope:
+                self._cockpit.leads.clear_selection()
+            else:
+                self._cockpit.leads.keep_selection_in(rows)
         self._page = info["page"]
         if not self._people:
             empty = None                    # the cockpit's own "No people yet"
@@ -1527,7 +1581,7 @@ class LeadsWorkbench(QWidget):
             empty = None
         self._cockpit.leads.set_empty_text()
         self._cockpit.set_people(info["rows"], info, counts, empty, universe=rows)
-        self._cockpit.leads.set_filter_count(spec.active_count())
+        self._cockpit.leads.set_filter_count(spec.active_count() + (1 if self._scope else 0))   # a scope narrows too
 
     def _on_filters_changed(self):
         self._refresh_prepare()
@@ -1549,8 +1603,29 @@ class LeadsWorkbench(QWidget):
         self._query = (text or "").strip()
         self._refilter()
 
+    def _offer_new_only(self, n: int) -> None:
+        """"Show only the N people this search found" — offered after Find new people, until it is used or the
+        next search."""
+        self._new_n = int(n or 0)
+        if self._new_n and self._session_id:
+            self._new_btn.setText(i18n.t("Show only the {n} found").format(n=self._new_n))
+            self._new_btn.show()
+        else:
+            self._new_btn.hide()
+
+    def _show_new_only(self) -> None:
+        """Narrow People to the run on screen — the same scope an opened session sets."""
+        if not self._session_id:
+            return
+        self._scope = self._session_id
+        self._new_btn.hide()
+        self._scope_btn.show()
+        self._status.setText(i18n.t("Showing only the {n} people this search found.").format(n=self._new_n))
+        self._refilter()
+
     def clear_scope(self) -> None:
         """Back to everyone, from one run's people (an opened session)."""
+        self._new_btn.hide()
         self._scope_btn.hide()
         if self._scope:
             self._scope = ""
@@ -1657,6 +1732,8 @@ class LeadsWorkbench(QWidget):
         for contact in self._contacts:
             if not wanted.isdisjoint(keys_of(contact.lead)):
                 contact.stage = stage
+        if stage == "Do Not Contact":
+            self._opt_out(leads, "marked Do Not Contact")
         self._rebuild_pool_keep_page()
         self._status.setText(
             i18n.t("Moved {n} to {stage}.").format(n=moved, stage=stage) if moved
@@ -1685,6 +1762,7 @@ class LeadsWorkbench(QWidget):
         self._removed = list(records or ())
         self._removed_keys = RM.keys(self._removed)
         self._cockpit.leads.set_removed_count(len(self._removed))
+        self._sync_dnc_count()
 
     def _reload_removed(self) -> None:
         from addons.leads import removed as RM
@@ -1760,6 +1838,30 @@ class LeadsWorkbench(QWidget):
         from addons.leads.removed_dialog import RemovedDialog
         dlg = RemovedDialog(records, parent=self)
         return dlg.chosen_ids() if dlg.exec() == QDialog.Accepted else []
+
+    # ── Do not contact (suppression.py) ──────────────────────────────────────
+    def _dnc_dialog(self) -> None:
+        """The do-not-contact window. Tests patch this."""
+        from addons.leads.dnc_dialog import DncDialog
+        DncDialog(parent=self).exec()
+
+    def _open_dnc(self) -> None:
+        """The rail's "Do not contact": see, add, import, remove."""
+        self._dnc_dialog()
+        self._sync_dnc_count()
+        self._refresh_send()                # a person added there is no longer sendable
+
+    def _sync_dnc_count(self) -> None:
+        import suppression
+        self._cockpit.leads.set_dnc_count(len(suppression.load()))
+
+    def _opt_out(self, leads, why: str) -> int:
+        """Put these people's addresses on the do-not-contact list; how many were new."""
+        import suppression
+        emails = [str(getattr(l, "email", "") or "").strip() for l in leads or ()]
+        added = suppression.add([e for e in emails if e], why, "Leads")
+        self._sync_dnc_count()
+        return added
 
     def _open_removed(self) -> None:
         """The rail's "N removed · Restore"."""
@@ -1867,6 +1969,8 @@ class LeadsWorkbench(QWidget):
         saved = CT.find(self._contacts, lead)
         if saved is not None:
             saved.stage = stage
+        if stage == "Do Not Contact":
+            self._opt_out([lead], "marked Do Not Contact")
         self._panel_done(i18n.t("Moved {name} to {stage}.").format(
             name=lead.name or i18n.t("them"), stage=stage), rebuild=True)
 
@@ -1979,6 +2083,46 @@ class LeadsWorkbench(QWidget):
             return
         self._panel_done(i18n.t("Logged."))
 
+    # ── calls (call_log.py; the windows are dialogs/call_dialog.py) ──────────
+    def _panel_call(self, lead) -> None:
+        from dialogs.call_dialog import start_call
+        start_call(self, number=lead.phone, name=lead.name, company=lead.company, source="leads", ref=lead.email or "",
+                   on_saved=lambda entry: self._call_noted(lead, entry))
+
+    def _call_noted(self, lead, entry: dict) -> None:
+        """The call goes in the person's Activities too. A call-back date becomes a task, so Due today shows it; reaching them, or
+        setting a new date, ticks the earlier call-back off."""
+        from addons.leads import contacts as CT
+        from dialogs.call_dialog import summary
+        if not self._ensure_contact(lead):
+            return
+        back = i18n.t("Call back")
+        try:
+            CT.log(self._contacts_dir(), lead, "call", summary(entry))
+            if entry.get("outcome") == "spoke" or entry.get("follow_up"):
+                saved = CT.find(CT.list_contacts(self._contacts_dir()), lead)
+                for task in saved.tasks if saved is not None else ():
+                    if task["text"] == back and not task["done"]:
+                        CT.set_task_done(self._contacts_dir(), lead, task["id"], True)
+            if entry.get("follow_up"):
+                CT.add_task(self._contacts_dir(), lead, back, entry["follow_up"])
+        except CT.StoreError as e:
+            self._status.setText(str(e))
+            return
+        self._panel_done(i18n.t("Logged."))
+
+    def _call_history(self) -> None:
+        from dialogs.call_dialog import CallHistoryDialog
+        CallHistoryDialog(self, on_saved=self._call_again_noted).exec()
+
+    def _call_again_noted(self, entry: dict) -> None:
+        """A call placed from the history window: put it on the saved person with that number, when there is one."""
+        import call_log
+        for contact in self._contacts:
+            if entry.get("source") == "leads" and call_log.same_number(contact.lead.phone or "", entry["number"]):
+                self._call_noted(contact.lead, entry)
+                return
+
     def _panel_edit(self, lead, changes: dict) -> None:
         """Edit contact info — the saved record and the person on the page."""
         from addons.leads import contacts as CT
@@ -2009,8 +2153,16 @@ class LeadsWorkbench(QWidget):
         saved = CT.find(self._contacts, lead)
         if saved is not None:
             saved.stage = "Bad Data"
-        self._panel_done(i18n.t("Flagged {name} as inaccurate — their stage is Bad Data.")
-                         .format(name=lead.name or i18n.t("them")), rebuild=True)
+        said = i18n.t("Flagged {name} as inaccurate — their stage is Bad Data.").format(
+            name=lead.name or i18n.t("them"))
+        ref = str((getattr(lead, "extra", None) or {}).get("charge_ref") or "")
+        if ref and (getattr(lead, "email", "") or "").strip():
+            from prospector import gateway
+            given = gateway.report_bad_data(ref, lead.email, "email")
+            if given:                                   # the address Prism paid for is wrong: its credit comes back
+                said += " " + i18n.t("The credit for their e-mail was given back.")
+                self._refresh_credits()
+        self._panel_done(said, rebuild=True)
 
     def _panel_delete(self, lead) -> None:
         """Delete contact: out of the contacts store — someone a search found
@@ -2129,7 +2281,8 @@ class LeadsWorkbench(QWidget):
                 "Wait for the current job to finish, then import."))
             return
         if kind == "check":
-            self._check_list()
+            if not self._outside_plan("list_check"):
+                self._check_list()
             return
         from PySide6.QtWidgets import QDialog
         from addons.leads.import_wizard import ImportWizard
@@ -2216,10 +2369,18 @@ class LeadsWorkbench(QWidget):
                 if by in ("domain", "name"):
                     companies = [c for c in (AC.from_lead(l, by) for l in leads) if c]
                     if companies:
-                        made = AC.save(self._accounts_dir(), companies, via="contact")
+                        made = AC.save(self._accounts_dir(), companies, via="contact",
+                                       import_id=header["id"])
                         if made["added"]:
                             said += " · " + i18n.t("{n} new accounts").format(
                                 n=made["added"])
+                only = result.get("company_rows") or []
+                if only:
+                    kept = AC.save(self._accounts_dir(), only, via="import", import_id=header["id"],
+                                   update=bool(settings.get("update_existing", True)),
+                                   stage_of=self._stage_of(settings), list_name=list_name)
+                    said += " · " + i18n.t("{n} companies with no named person are in Companies").format(
+                        n=kept["added"] + kept["updated"] + kept["tagged"])
                 facet = "contact_imports"
             else:
                 companies = result.get("companies") or []
@@ -2268,6 +2429,7 @@ class LeadsWorkbench(QWidget):
         self._scope = ""
         self._cockpit.show_people_tab()
         self._filters.set_spec(spec)        # → _on_filters_changed → _refilter
+        self._companies.show_import(header["id"])
         self._status.setText(said)
         if kind == "contacts":
             leads = result.get("leads") or []
@@ -2440,6 +2602,8 @@ class LeadsWorkbench(QWidget):
         Import ▾, and what it brought in is a filter."""
         if self._jobs:
             return
+        if not leads_only and self._outside_plan("research"):
+            return
         from prospector import reach
         self._save_keys()
         missing = self._missing_key()
@@ -2489,19 +2653,107 @@ class LeadsWorkbench(QWidget):
         self._worker.companiesAsked.connect(self._on_companies_asked)
         self._worker.blocked.connect(self._on_source_blocked)
         self._worker.progress.connect(self._status.setText)
+        self._stop_live()
+        self._worker.partial.connect(self._on_partial)
         self._worker.done.connect(self._on_prepared)
         self._worker.failed.connect(self._on_failed)
         self._worker.nothingNew.connect(self._on_nothing_new)
         self._job_started()
         self._worker.start()
 
+    # -- people shown as they are found, and named while you read (the owner, 28-Dec-2026) --------------------
+    _LIVE = "live-search"           # the run on screen before it has finished
+
+    def _on_partial(self, rows) -> None:
+        """What has been found so far: shown one card after another."""
+        if self.sender() is not self._worker or not self._jobs:
+            return
+        self._incoming = list(rows)
+        if getattr(self, "_drip", None) is None:
+            self._drip = QTimer(self)
+            self._drip.setInterval(160)
+            self._drip.timeout.connect(self._drip_step)
+            self._live_since = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+        if not self._drip.isActive():
+            self._drip.start()
+
+    def _drip_step(self) -> None:
+        coming = getattr(self, "_incoming", None) or []
+        shown = len(self._runs[self._LIVE][2]) if self._LIVE in self._runs else 0
+        upto = shown + 1 if shown < P.PAGE_SIZE else len(coming)        # past the first page nobody watches
+        if coming:
+            self._runs[self._LIVE] = (self._LIVE, self._live_since, coming[:upto], [], [], dict(self._next_params))
+            self._rebuild_keeping_place()
+        if upto >= len(coming):
+            self._drip.stop()
+
+    def _rebuild_keeping_place(self) -> None:
+        """Redraw the people without moving what the owner is looking at."""
+        bars = [(b, b.value()) for b in self._cockpit.findChildren(QScrollBar)]
+        self._rebuild_pool_keep_page()
+        for bar, value in bars:
+            try:
+                bar.setValue(value)
+            except RuntimeError:                        # redrawn away
+                pass
+
+    def _end_live(self) -> None:
+        """The search is over (or failed): the rows shown so far give way to what it returned."""
+        if getattr(self, "_drip", None) is not None:
+            self._drip.stop()
+        self._incoming = []
+        if self._runs.pop(self._LIVE, None) is not None:
+            self._rebuild_pool_keep_page()
+
+    def _stop_live(self) -> None:
+        """A new search or another session: stop naming the last one's rows."""
+        worker, self._names_worker = getattr(self, "_names_worker", None), None
+        if worker is not None:
+            worker.stop()
+
+    def _fill_names(self, leads) -> None:
+        """Look up the full names of the half-named rows, quietly, behind whatever the owner does next."""
+        from prospector import fullnames
+        todo = [l for l in leads or () if fullnames.wants_name(l)]
+        if not (todo and self._pooled() and gateway.ready("people_free")):
+            return
+        self._names_session = self._session_id
+        self._names_worker = NameFillWorker(todo)
+        self._names_worker.named.connect(self._on_named)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._names_worker.stop)
+        self._names_worker.start()
+
+    def _on_named(self, lead, name: str, linkedin: str) -> None:
+        if self.sender() is not self._names_worker or self._names_session != self._session_id:
+            return
+        from prospector import merge
+        lead.extra["name_tried"] = True
+        if name and merge.is_preview(lead):             # opened meanwhile: the reveal's name stands
+            merge.name_row(lead, name, linkedin)
+            if getattr(self, "_named_redraw", None) is None:
+                self._named_redraw = QTimer(self)
+                self._named_redraw.setSingleShot(True)
+                self._named_redraw.setInterval(900)
+                self._named_redraw.timeout.connect(self._keep_named)
+            if not self._named_redraw.isActive():
+                self._named_redraw.start()
+
+    def _keep_named(self) -> None:
+        self._rebuild_keeping_place()
+        self._save_session()
+
     def _on_nothing_new(self, msg: str) -> None:
         """The search ran and everyone it found was outside the filters or already pulled: said plainly, as a
         notice -- nothing went wrong (5-Dec-2026)."""
+        self._end_live()
         if self._job_done():
             self._set_running(False)
+        # In the bar, not in a box: it is news, not a question, and a box made every empty search a click
+        # (21-Dec-2026, the team).
         self._status.setText(i18n.t(msg))
-        QMessageBox.information(self, i18n.t("Find new people"), i18n.t(msg))
+        self._new_btn.hide()
 
     def _on_companies_asked(self, asked: int) -> None:
         """The worker has asked the first `asked` companies of this press:
@@ -2671,6 +2923,7 @@ class LeadsWorkbench(QWidget):
 
     def _on_prepared(self, res, drafts):
         idle = self._job_done()
+        self._end_live()
         # A finished run is a new session: kept on disk, reopenable, and the
         # people it pulled are skipped by the next run.
         try:
@@ -2681,11 +2934,16 @@ class LeadsWorkbench(QWidget):
         self._session_mode = self._next_mode
         self._run_params = dict(self._next_params)
         self._page = 0                      # a new search starts at its first page
+        # An opened session left People narrowed to its people: the new run's would then be hidden.
+        self._scope = ""
+        self._scope_btn.hide()
         self._show_result(res, drafts)
         if idle:
             self._set_running(False)
         self._save_session()
         self._record_search_run(res)
+        self._fill_names(getattr(res, "all_leads", None))
+        self._offer_new_only(len(getattr(res, "all_leads", None) or ()) or len(res.dossiers or ()))
         # No sheet is written here any more (11-Dec-2026, a customer: "a new Excel for every search; only when
         # I press Save, and only the people I selected"). The people are on the People page; Export sheets writes
         # a sheet when it is pressed.
@@ -2712,16 +2970,16 @@ class LeadsWorkbench(QWidget):
             # addresses (an older run, or a sheet that came with them) must not
             # claim nothing was looked up.
             blank = not any((l.email or "").strip() for l in res.all_leads)
-            text = (i18n.t("Found {n} people · no e-mail lookups, "
-                           "no Groq.") if blank else
-                    i18n.t("Found {n} people · no Groq used.")
-                    ).format(n=len(res.all_leads))
+            said = (i18n.t("Found {n} people.") if self._pooled() else       # a customer is told no tool's name
+                    i18n.t("Found {n} people · no e-mail lookups, no Groq.") if blank else
+                    i18n.t("Found {n} people · no Groq used."))
+            text = said.format(n=len(res.all_leads))
             if skipped:
                 text += "   ·   " + i18n.t("{n} already pulled, skipped").format(n=skipped)
             outside = self._outside_bit(res)
             if outside:
                 text += "   ·   " + outside
-            apollo = self._apollo_bit(res)
+            apollo = "" if self._pooled() else self._apollo_bit(res)     # customers are told no source
             if apollo:
                 text += "   ·   " + apollo
             self._summary.setText(text + self._used_note())
@@ -2736,6 +2994,7 @@ class LeadsWorkbench(QWidget):
         self._send_btn.setEnabled(bool(self._sendable(self._drafts)))
 
     def _on_failed(self, msg):
+        self._end_live()
         if self._job_done():
             self._set_running(False)
         self._save_session()                # a failed send can leave drafts half-sent
@@ -3035,10 +3294,12 @@ class LeadsWorkbench(QWidget):
         if given:
             self._save_after_lookup()
 
-    def _reveal_selected(self, dossiers):
+    def _reveal_selected(self, dossiers, then_mobiles=None):
         """Reveal: Apollo's full name and e-mail for the ticked preview rows, and only them (the owner, 25-Nov-2026:
         "do it the apollo way" — search free, pay for the people you pick). Asks first, in what it costs on this
-        machine's route; the rows fill in place."""
+        machine's route; the rows fill in place.
+
+        `then_mobiles`: the people whose mobile was asked for; the question already named this cost."""
         if not dossiers or self._jobs:
             return
         from addons.leads.cockpit import needs_reveal
@@ -3053,11 +3314,17 @@ class LeadsWorkbench(QWidget):
                 self._status.setText(blocked)
                 return
         from prospector import apollo
-        if not self._confirm_reveal(len(leads), sum(1 for l in leads if apollo.no_email_here(l))):
+        if not then_mobiles and not self._confirm_reveal(
+                len(leads), sum(1 for l in leads if apollo.no_email_here(l))):
             return
+        # Set by every reveal that starts, so a lookup left over from an earlier one can never run by itself.
+        self._mobiles_after_reveal = list(then_mobiles or [])
+        if then_mobiles:
+            self._after_reveal = []
         self._set_running(True)
         self._acted = list(leads)
-        self._status.setText(i18n.t("Finding e-mails for {n} people…").format(n=len(leads)))
+        self._status.setText((i18n.t("Opening {n} names first…") if then_mobiles
+                              else i18n.t("Finding e-mails for {n} people…")).format(n=len(leads)))
         self._reveal_worker = LeadsRevealWorker(leads, self.cfg)
         self._reveal_worker.progress.connect(lambda i, n: self._status.setText(
             i18n.t("Found {i} of {n}…").format(i=i, n=n)))
@@ -3068,15 +3335,15 @@ class LeadsWorkbench(QWidget):
 
     def _confirm_reveal(self, n: int, without: int = 0) -> bool:
         """The question before a reveal, in this route's money: Prism's credits, the owner's Monid wallet (rupees),
-        or their own Apollo account. `without` of the n have no e-mail at Apollo, and that is said before anything
-        is spent."""
-        warning = (i18n.t("{n} of them have no e-mail at Apollo: for those you get the name only.").format(n=without)
+        or their own Apollo account. `without` of the n have no address ready, and that is said before anything is
+        spent (no source is named: the owner, 28-Dec-2026)."""
+        warning = (i18n.t("For {n} of them no address is ready: you get the name only.").format(n=without)
                    if without else "")
         if self._pooled():
             price = gateway.rate("apollo_reveal", 2)
-            lines = [i18n.t("Find the e-mail and full name of {n} people from Apollo — {p} each, up to {c}.").format(
+            lines = [i18n.t("Find the e-mail and full name of {n} people — {p} each, up to {c}.").format(
                          n=n, p=self._cr(price), c=self._cr(price * n)),
-                     i18n.t("A person Apollo does not find is not charged.")]
+                     i18n.t("A person who is not found is not charged.")]
             if warning:
                 lines.insert(1, warning)
             balance = self._balance()
@@ -3115,17 +3382,30 @@ class LeadsWorkbench(QWidget):
         if counts.get("stopped"):
             parts.append(i18n.t("It stopped before the rest: Apollo was refused part-way."))
         self._status.setText("   ·   ".join(parts) + self._used_note())
+        then, self._mobiles_after_reveal = getattr(self, "_mobiles_after_reveal", None) or [], []
+        if then:
+            from prospector import mobiles
+            ready = [d for d in then if mobiles.can_ask(d.lead, self.cfg)]
+            if ready:
+                self._find_mobiles(ready, asked=True)
+            else:
+                self._status.setText(self._status.text() + "   ·   "
+                                     + i18n.t("No mobile number could be looked up for them."))
+            return
         rest, self._after_reveal = getattr(self, "_after_reveal", None) or [], []
         if rest and not counts.get("stopped"):
             self._find_emails(rest)             # the others ticked with them: found the usual way
 
-    def _find_mobiles(self, dossiers, confirmed: bool = False):
+    def _find_mobiles(self, dossiers, confirmed: bool = False, asked: bool = False):
         """"Find their mobile" — one PERSON's own mobile number from Apollo, through the
         licence server (prospector/mobiles.py). Apollo answers in minutes, so the worker
         starts every lookup and then reads them together; a credit is used only for a
         number found, and once. Prism's credits only: there is no mobile source behind a
         developer's own keys. `confirmed`: the question was already asked -- Find phones
-        carrying on to the mobile after an office line (its question named this cost too)."""
+        carrying on to the mobile after an office line (its question named this cost too).
+
+        A person the free search showed by half a name is opened first (one question for both costs), and
+        `asked` is the second half of that: the names are in, look the numbers up."""
         if not dossiers or self._jobs:
             return
         from prospector import mobiles
@@ -3133,8 +3413,9 @@ class LeadsWorkbench(QWidget):
         # Exa is asked first (3-Dec-2026: right for 50% of people); it needs only a name and a company,
         # so a person with no company website can still be looked up when Exa is there to ask.
         exa = mobiles.exa_on(self.cfg)
-        leads = [d.lead for d in dossiers if mobiles.can_ask(d.lead, self.cfg)]
-        if not leads:
+        people = [d for d in dossiers
+                  if mobiles.can_ask(d.lead, self.cfg) or mobiles.needs_name_first(d.lead)]
+        if not people:
             self._status.setText(i18n.t(
                 "Those people already have a mobile number, or Prism has no company website "
                 "to look one up with."))
@@ -3149,13 +3430,25 @@ class LeadsWorkbench(QWidget):
             if blocked:
                 self._status.setText(blocked)
                 return
-        leads = leads[:mobiles.LIMIT]
+        people = people[:mobiles.LIMIT]
         left = gateway.mobiles_left() if pooled else None
         if left is not None:
-            leads = leads[:left]            # never more than this month's promise has left
-        if not confirmed and not (self._confirm_mobiles(len(leads)) if pooled
-                                  else self._confirm_mobiles_direct(len(leads))):
+            people = people[:left]          # never more than this month's promise has left
+        half = [d for d in people if mobiles.needs_name_first(d.lead)]
+        if half and pooled:
+            # Opening a name is a reveal, so it stops where a reveal stops.
+            blocked = self._pool_blocker("apollo") or i18n.t(gateway.emails_why_not())
+            if blocked:
+                self._status.setText(blocked)
+                return
+        counts = (len(people), len(half)) if half else (len(people),)
+        if not (confirmed or asked) and not (self._confirm_mobiles(*counts) if pooled
+                                             else self._confirm_mobiles_direct(*counts)):
             return
+        if half:
+            self._reveal_selected(half, then_mobiles=people)
+            return
+        leads = [d.lead for d in people]
         self._set_running(True)
         self._acted = list(leads)
         self._status.setText(i18n.t(
@@ -3170,7 +3463,7 @@ class LeadsWorkbench(QWidget):
         self._job_started()
         self._mobile_worker.start()
 
-    def _confirm_mobiles(self, n: int) -> bool:
+    def _confirm_mobiles(self, n: int, names: int = 0) -> bool:
         """Every lookup asks first, in credits. Priced per number FOUND, so the figure is a
         ceiling. Tests patch this."""
         price = gateway.rate("phone_mobile", 4)
@@ -3180,6 +3473,14 @@ class LeadsWorkbench(QWidget):
         quota = self._mobile_quota_line(n)
         if quota:
             lines.insert(1, quota)
+        if names:
+            each = gateway.rate("apollo_reveal", 2)
+            lines.insert(1, i18n.t("First the full name of {h} of them is opened — {p} each, up to {c}. That is "
+                                   "charged even if no number turns up.").format(
+                                       h=names, p=self._cr(each), c=self._cr(names * each)))
+            balance = self._balance()
+            if balance is not None and names * each + n * price > balance:
+                lines.append(i18n.t("That is more than you have — it stops when your credits run out."))
         return self._confirm_pool(i18n.t("Find mobiles"), lines)
 
     def _mobile_quota_line(self, n: int) -> str:
@@ -3193,16 +3494,21 @@ class LeadsWorkbench(QWidget):
                       "({left} left). Only numbers found count.").format(
             n=n, limit=limit, left=max(0, limit - used))
 
-    def _confirm_mobiles_direct(self, n: int) -> bool:
+    def _confirm_mobiles_direct(self, n: int, names: int = 0) -> bool:
         """The same question in rupees, for the owner's own Monid wallet: three sources are
         asked in turn, each charging only for a number it returns. Tests patch this."""
         from prospector import phone_waterfall as W
         usd = 96                                            # rupees to the dollar, as everywhere in Leads
-        answer = QMessageBox.question(
-            self, i18n.t("Find mobiles"),
-            i18n.t("Look up the mobile number for {n} people through your Monid wallet? About "
-                   "₹{typ} for each number found, at most ₹{worst} for one person.").format(
-                n=n, typ=round(W.TYPICAL_PER_NUMBER * usd), worst=round(W.WORST_PER_PERSON * usd)))
+        text = i18n.t("Look up the mobile number for {n} people through your Monid wallet? About "
+                      "₹{typ} for each number found, at most ₹{worst} for one person.").format(
+            n=n, typ=round(W.TYPICAL_PER_NUMBER * usd), worst=round(W.WORST_PER_PERSON * usd))
+        if names:
+            first = (i18n.t("First the full name of {h} of them is opened, about ₹{p} each, even if no number "
+                            "turns up.").format(h=names, p=f"{_REVEAL_RS:g}") if self._apollo_via_monid()
+                     else i18n.t("First the full name of {h} of them is opened, about one Apollo credit each, "
+                                 "even if no number turns up.").format(h=names))
+            text = first + "\n\n" + text
+        answer = QMessageBox.question(self, i18n.t("Find mobiles"), text)
         return answer == QMessageBox.StandardButton.Yes
 
     def _on_mobiles_found(self, counts) -> None:
@@ -3257,8 +3563,15 @@ class LeadsWorkbench(QWidget):
             return i18n.t("Checking who has moved needs Prism's credits or your own Exa key.")
         return ""
 
+    def _outside_plan(self, part: str) -> bool:
+        """True, with the reason in the status line, when the customer's plan leaves `part` out."""
+        if plan_gate.allows(part):
+            return False
+        self._status.setText(plan_gate.locked_message(part))
+        return True
+
     def _check_moved(self, dossiers):
-        if not dossiers or self._jobs:
+        if not dossiers or self._jobs or self._outside_plan("list_check"):
             return
         from prospector import moved
         picked = [d.lead for d in dossiers if moved.can_check(d.lead)]
@@ -3437,7 +3750,7 @@ class LeadsWorkbench(QWidget):
     def _remind_moved(self) -> None:
         """Once a session, when saved contacts have not been checked for 30 days: say how many, with
         a link that asks (and prices) before anything is checked. Never spends on its own."""
-        if self._moved_reminded or self._jobs:
+        if self._moved_reminded or self._jobs or not plan_gate.allows("list_check"):
             return
         from prospector import moved
         due = moved.due([c.lead for c in self._contacts])
@@ -3471,7 +3784,7 @@ class LeadsWorkbench(QWidget):
         """Qualify & draft the checked people the run sourced but never
         qualified — a leads-sheet-only run's whole list, or everyone past a full
         run's Qualify count — right here, instead of re-importing a sheet."""
-        if not dossiers or self._jobs:
+        if not dossiers or self._jobs or self._outside_plan("research"):
             return
         from addons.leads.cockpit import RETRYABLE
         # Never qualified, or a pass that failed (no key, a Groq error) — a lead
@@ -3614,9 +3927,7 @@ class LeadsWorkbench(QWidget):
             return
         self._cockpit.refresh_lists()      # show it on the Lists tab at once
         self._keep_as_contacts([d.lead for d in dossiers], "list", list_name=safe)
-        QMessageBox.information(
-            self, i18n.t("Save to list"),
-            i18n.t("Saved {n} lead(s) to:\n{path}").format(n=n, path=path))
+        self._status.setText(i18n.t("Saved {n} lead(s) to {path}.").format(n=n, path=path))
 
     def _export_selected(self, dossiers):
         """The cockpit's Export — the checked leads to a CSV wherever the user
@@ -3638,9 +3949,7 @@ class LeadsWorkbench(QWidget):
             return
         # Apollo: "When you export prospects, Apollo also saves them as contacts."
         self._keep_as_contacts([d.lead for d in dossiers], "export")
-        QMessageBox.information(
-            self, i18n.t("Export"),
-            i18n.t("Exported {n} lead(s) to:\n{path}").format(n=n, path=path))
+        self._status.setText(i18n.t("Exported {n} lead(s) to {path}.").format(n=n, path=path))
 
     def _draft_for(self, dos):
         """A row's draft: the current run's, else the one the People page
@@ -3666,7 +3975,7 @@ class LeadsWorkbench(QWidget):
                 w.writerow([safe_cell(v) for v in (
                     lead.name, lead.company, lead.title, lead.email, number, kind,
                     (lead.extra or {}).get("location", ""),
-                    f"{getattr(lead, 'fit_score', 0) or 0:g}",
+                    f"{getattr(lead, 'fit_score', 0) or 0:g}" if plan_gate.allows("research") else "",
                     "" if status == "No email" or status in QUIET_STATUSES else status, d.verdict)])
         return len(dossiers)
 
@@ -3675,7 +3984,7 @@ class LeadsWorkbench(QWidget):
         draft) now. The later touches are drafted in the Sequences tab and
         listed in Due today when they fall due, for the owner to send; nothing
         sends them by itself. Only leads that were drafted can be enrolled."""
-        if not dossiers or self._jobs:
+        if not dossiers or self._jobs or self._outside_plan("sequences"):
             return
         drafts = [dr for dr in (self._draft_for(d) for d in dossiers) if dr is not None]
         if not drafts:
@@ -3790,7 +4099,75 @@ class LeadsWorkbench(QWidget):
             return
         self._run_send(pending)
 
-    def _run_send(self, drafts):
+    def _send_test_touch(self, step) -> None:
+        """Send me a test: the first touch, filled in for a sample person, to the owner's own address — nobody else, and
+        nothing saved as a contact or logged as a send."""
+        if self._jobs:
+            return
+        from addons.leads import sequences as SQ
+        from prospector import reach
+        from prospector.models import Dossier, Lead
+        own = ((self.cfg.get("email") or {}).get("address") or "").strip()
+        if not own or not CB.mailer.is_configured(self.cfg):
+            self._need_account()
+            return
+        subject, body = SQ.render(step, Lead(name="Alex Sample", title="Purchase Manager", company="Sample Co", email=own))
+        draft = reach.Draft(dossier=Dossier(lead=Lead(name="Alex Sample", email=own)),
+                            subject="[Test] " + subject, body=body)
+        self._set_running(True, sending=True)
+        self._status.setText(i18n.t("Sending a test to {to}…").format(to=own))
+        self._send_worker = LeadsSendWorker([draft], self.cfg, followup=True)
+
+        def done(sent, failed):
+            if self._job_done():
+                self._set_running(False)
+            self._status.setText(i18n.t("Test sent to {to}.").format(to=own) if sent else
+                                 i18n.t("The test did not go: {why}").format(
+                                     why=(failed[0][1] if failed else draft.note or i18n.t("no reason given"))))
+        self._send_worker.done.connect(done)
+        self._send_worker.failed.connect(self._on_failed)
+        self._job_started()
+        self._send_worker.start()
+
+    def _confirm_send_touches(self, n: int) -> bool:
+        """Real mail leaves the PC: asked first, in numbers. Tests patch this."""
+        answer = QMessageBox.question(
+            self, i18n.t("Send due touches"),
+            (i18n.t("Send 1 follow-up e-mail now, from your own account?") if n == 1 else
+             i18n.t("Send {n} follow-up e-mails now, from your own account?").format(n=n)),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _send_touches(self, enrolments) -> None:
+        """Due today's Send touch / Send due touches (21-Dec-2026, the team: later touches were drafts to copy and
+        paste). Each goes out as its own message from the owner's account, through the same send floor as Send all,
+        except that it is a FOLLOW-UP: someone this address already wrote to is not refused for that, while an
+        opt-out or a bounce still stops it (prospector.reach.send). Whatever is no longer due, has no address or
+        has been taken off the list is left out."""
+        if self._jobs or self._outside_plan("sequences"):
+            return
+        from addons.leads import sequences as SQ
+        from prospector import reach
+        from prospector.models import Dossier
+        drafts = []
+        for e in enrolments or ():
+            step, lead = e.next_step, e.contact.lead
+            if step is None or not e.is_due() or self._is_removed(lead) or not (lead.email or "").strip():
+                continue
+            subject, body = SQ.render(step, lead)
+            drafts.append(reach.Draft(dossier=Dossier(lead=lead), subject=subject, body=body))
+        if not drafts:
+            self._status.setText(i18n.t("Nothing to send: those touches are no longer due, or have no address."))
+            return
+        if not CB.mailer.is_configured(self.cfg):
+            self._need_account()
+            return
+        if not self._confirm_send_touches(len(drafts)):
+            return
+        self._run_send(drafts, followup=True)
+
+    def _run_send(self, drafts, followup: bool = False):
         """Shared sender for 'Send all' and 'Add to sequence' (selected).
         Apollo: "Adding prospects to a sequence saves them as contacts" — so
         everyone about to be written to is saved first, and _on_sent moves
@@ -3798,7 +4175,8 @@ class LeadsWorkbench(QWidget):
         self._keep_as_contacts([dr.dossier.lead for dr in drafts], "sequence")
         self._set_running(True, sending=True)
         self._status.setText(i18n.t("Sending…"))
-        self._send_worker = LeadsSendWorker(drafts, self.cfg)
+        self._send_worker = (LeadsSendWorker(drafts, self.cfg, followup=True) if followup
+                             else LeadsSendWorker(drafts, self.cfg))
         self._send_worker.progress.connect(self._on_send_progress)
         self._send_worker.done.connect(self._on_sent)
         self._send_worker.failed.connect(self._on_failed)
@@ -3826,6 +4204,9 @@ class LeadsWorkbench(QWidget):
             try:
                 CT.log_sent(self._contacts_dir(),
                             [(dr.dossier.lead, dr.subject) for dr in sent_drafts])
+                # The contacts in memory must carry the new "sent" lines, or Due today still lists the touch as due
+                # and a second press mails it again (a sequence counts its touches from those lines).
+                self._contacts = CT.list_contacts(self._contacts_dir())
             except CT.StoreError as e:
                 self._status.setText(str(e))
         moved = self._advance_stage(mailed, "Approaching", ("Cold",)) if mailed else 0
@@ -3835,12 +4216,13 @@ class LeadsWorkbench(QWidget):
         if moved or getattr(self, "_res", None) is not None:
             self._rebuild_pool_keep_page()      # …and a new stage under Stage
         self._save_session()
+        back = sum(1 for dr in getattr(worker, "drafts", None) or ()
+                   if "given back" in (getattr(dr, "note", "") or ""))
+        extra = (" " + i18n.t("{n} bounced for good, and its credit was given back.").format(n=back)
+                 if back == 1 else
+                 " " + i18n.t("{n} bounced for good, and their credits were given back.").format(n=back)) if back else ""
         self._status.setText(i18n.t("Sent {s}, failed {f}.").format(
-            s=len(sent), f=len(failed)))
-        QMessageBox.information(
-            self, i18n.t("Leads & Outreach"),
-            i18n.t("Sent {s} email(s). {f} failed.").format(
-                s=len(sent), f=len(failed)))
+            s=len(sent), f=len(failed)) + extra)
 
     # ── shared ───────────────────────────────────────────────────────────────
     def _autosave_dir(self) -> str:
@@ -3966,9 +4348,13 @@ class LeadsWorkbench(QWidget):
         if len(paths) == 1:                 # the people a lookup ran on, in their own file
             self._status.setText(i18n.t("The people looked up are saved in {f}").format(f=paths[0]))
             return
-        self._status.setText(
-            i18n.t("Leads sheet + hot list saved to {f}").format(f=folder)
-            if folder else i18n.t("Sheets written."))
+        if folder:
+            import paths as _paths
+            self._status.set_folder_text(
+                i18n.t("Leads sheet + hot list saved to {f}").format(f="").rstrip(), folder,
+                lambda: _paths.open_file(folder, self))      # click the path: the folder opens
+        else:
+            self._status.setText(i18n.t("Sheets written."))
         # The folder opens only when the owner pressed Export. A search saves its sheets by itself (the status
         # line says where, and they are on Lists); throwing a file-browser window over the page after the first
         # search of a session was a dialog nobody asked for (the owner, 24-Nov-2026: "we don't need this").
@@ -3976,10 +4362,8 @@ class LeadsWorkbench(QWidget):
             import paths
             paths.open_file(folder, self)
         if self._announce_export:
-            QMessageBox.information(
-                self, i18n.t("Leads & Outreach"),
-                i18n.t("Wrote the leads sheet and the hot list (xlsx), plus "
-                       "outreach.csv, to that folder."))
+            self._status.setText(i18n.t("Wrote the leads sheet and the hot list (xlsx), plus "
+                                        "outreach.csv, to that folder."))
 
     def _sender(self) -> str:
         try:
@@ -4068,12 +4452,16 @@ class LeadsWorkbench(QWidget):
         for. A guessed one is set aside when a lead is read back (24-Sep-2026),
         and reach.send skips a draft with no address — so the count says the
         same."""
+        import suppression
+        blocked = suppression.load()          # the do-not-contact list: Send all would skip them anyway
         out = []
         for d in self._pending(drafts):
             lead = getattr(getattr(d, "dossier", None), "lead", None)
             if lead is None or self._is_removed(lead):
                 continue
             if not (getattr(lead, "email", "") or "").strip():
+                continue
+            if suppression.matches(lead.email, blocked):
                 continue
             out.append(d)
         return out
@@ -4128,6 +4516,7 @@ class LeadsWorkbench(QWidget):
             self._status.setText(i18n.t(
                 "Wait for the current job to finish, then open the session."))
             return
+        self._stop_live()
         self._load_session(session_id)
 
     def _load_session(self, session_id: str):
@@ -4183,6 +4572,7 @@ class LeadsWorkbench(QWidget):
             i18n.t("Showing the people from the session of {when}.").format(when=when)
             if scope else i18n.t("Opened the session from {when}.").format(when=when))
         self._scope_btn.setVisible(bool(self._scope))
+        self._new_btn.hide()
         if scope:
             self._cockpit.show_people_tab()
         refresh = getattr(self._cockpit, "refresh_sessions", None)

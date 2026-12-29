@@ -21,7 +21,7 @@ sys.path.insert(0, ROOT)
 import flavour  # noqa: E402
 
 COMMON_HEAD = [
-    "HTTPS trust store", "stylesheet", "fonts", "logo",
+    "HTTPS trust store", "certificates read once", "stylesheet", "fonts", "logo",
     "line icons (sliders, top+bottom rows)", "engine", "engine notes",
     "config path", "mailer", "browser automation", "licence verification"]
 COMMON_TAIL = [

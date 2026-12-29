@@ -200,9 +200,13 @@ class PaymentsPage(QWidget):
         bar.addWidget(self.import_btn)
         bar.addWidget(self.add_btn)
         bar.addWidget(self.settings_btn)
+        self.calls_btn = C.button(i18n.t("Call history"), "secondary", icon_name="phone", on_click=self.call_history)
         col.addLayout(bar)
         self.server_line = C.label("", role="meta", wrap=True)
-        col.addWidget(self.server_line)
+        under = QHBoxLayout()                            # not in the bar above: at 1366 a sixth button crushes the search box
+        under.addWidget(self.server_line, stretch=1)
+        under.addWidget(self.calls_btn, 0, Qt.AlignTop)
+        col.addLayout(under)
         self.chips = None
         self._worker = None
         self._sync_again = False
@@ -271,6 +275,8 @@ class PaymentsPage(QWidget):
         phone_row.setSpacing(theme.SPACE_2)
         self.p_phone = C.label("", role="meta", wrap=True)
         phone_row.addWidget(self.p_phone, 1)
+        self.p_call_btn = C.button(i18n.t("Call"), "secondary", icon_name="phone", small=True, on_click=self.call_customer)
+        phone_row.addWidget(self.p_call_btn)
         self.p_phone_btn = C.button(i18n.t("Change…"), "tertiary", small=True, on_click=self.change_phone)
         phone_row.addWidget(self.p_phone_btn)
         for w in (self.p_title, self.p_meta, self.p_money, self.p_status):
@@ -608,6 +614,7 @@ class PaymentsPage(QWidget):
         number = inv.phone or R.phone_for(self.book, inv.party, self._register_rows())
         self.p_phone.setText(i18n.t("WhatsApp: {number}").replace("{number}", R.shown_phone(number)) if number
                              else i18n.t("No WhatsApp number yet."))
+        self.p_call_btn.setVisible(bool(number))
         self.btn["link"].setEnabled(inv.is_open and bool(inv.pay_url or PS.upi_ok(ps["upi_vpa"])))
         self.btn["link"].setToolTip(i18n.t("Copies the invoice's pay page (the UPI QR) to paste in a chat or a mail.")
                                     if inv.pay_url else i18n.t("Copies a UPI link for the amount pending."))
@@ -766,6 +773,39 @@ class PaymentsPage(QWidget):
             i18n.t("Note:"), ok_text=i18n.t("Log it"), parent=self)
         if self._run(dialog):
             self._with_current(lambda i: R.log_call(i, dialog.value.text().strip(), self.today))
+
+    # ── calling (call_log.py; the windows are dialogs/call_dialog.py) ──
+    def call_customer(self) -> None:
+        from dialogs.call_dialog import start_call
+        inv = self.current()
+        if inv is None:
+            return
+        number = inv.phone or R.phone_for(self.book, inv.party, self._register_rows())
+        start_call(self, number=R.shown_phone(number), name=inv.party, source="inquiry", ref=inv.id,
+                   on_saved=lambda entry: self._call_noted(inv.id, entry))
+
+    def _call_noted(self, invoice_id: str, entry: dict) -> None:
+        """The call goes in the invoice's history too. Only reaching them takes it off Call today, as Log a call does."""
+        from dialogs.call_dialog import summary
+        inv = next((i for i in self.book.invoices if i.id == invoice_id), None)
+        if inv is None:
+            return
+        if entry.get("outcome") == "spoke":
+            R.log_call(inv, summary(entry), self.today)
+        else:
+            inv.log("Tried to call", summary(entry), self.today)
+        if self._save():
+            self._fill()
+            self.select(inv.id)
+
+    def call_history(self) -> None:
+        from dialogs.call_dialog import CallHistoryDialog
+        CallHistoryDialog(self, on_saved=self._call_again_noted).exec()
+
+    def _call_again_noted(self, entry: dict) -> None:
+        """A call placed from the history window: put it on the invoice it was about, when it was about one."""
+        if entry.get("source") == "inquiry" and entry.get("ref"):
+            self._call_noted(entry["ref"], entry)
 
     def toggle_pause(self) -> None:
         """Pause / resume; after a reply, restart (the server carries on with the ladder only when told to)."""

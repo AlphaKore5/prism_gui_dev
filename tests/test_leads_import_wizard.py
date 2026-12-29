@@ -124,7 +124,8 @@ class ContactsImport(unittest.TestCase):
     def test_the_result_is_the_people_with_their_stage_and_custom_columns(self):
         result = self.w.result()
         self.assertEqual([l.name for l in result["leads"]], ["Pratik Mungra", "Johan Gidstedt"])
-        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(result["skipped"], 0)          # the row with a company and no person is kept as one
+        self.assertEqual(len(result["company_rows"]), 1)
         self.assertEqual(result["leads"][0].extra["stage"], "Interested")
         self.assertEqual(result["leads"][0].extra["custom"], {"Lead Quality": "A"})
         self.assertEqual(result["mapping"]["Person Linkedin Url"], "linkedin")

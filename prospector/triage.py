@@ -22,6 +22,8 @@ _SENIORITY = {
     "general manager": 20, "gm ": 20, "agm": 16, "principal": 14, "lead": 14,
     "manager": 12, "senior": 6,
 }
+_LEVEL_WORDS = {"cxo": "CXO", "ceo": "CEO", "cto": "CTO", "cio": "CIO", "coo": "COO", "svp": "SVP", "evp": "EVP", "vp": "VP", "gm": "GM", "agm": "AGM",
+                "vice president": "Vice president", "general manager": "General manager"}
 _STOP = {"the", "and", "for", "of", "at", "to", "in", "on", "with", "our",
          "your", "their", "services", "service", "large", "company", "companies",
          "manufacturers", "manufacturer", "industry", "industries", "solutions",
@@ -34,12 +36,22 @@ def _tokens(text: str) -> set:
 
 
 def _seniority(title: str) -> tuple[int, str]:
-    t = f" {(title or '').lower()} "
+    t = (title or "").lower()
     best, word = 0, ""
     for k, v in _SENIORITY.items():
-        if k in t and v > best:
+        if v > best and re.search(r"\b%s\b" % re.escape(k.strip()), t):
             best, word = v, k.strip()
     return best, word
+
+
+def tidy_reason(reason: str, title: str) -> str:
+    """A saved score's reason with its level read again from the title: runs saved before 29-Dec-2026 say "Cto-level" for a "Factory Manager"."""
+    first, sep, rest = (reason or "").partition(" · ")
+    if not first.endswith("-level"):
+        return reason or ""
+    word = _seniority(title)[1]
+    level = f"{_LEVEL_WORDS.get(word, word.title())}-level" if word else ""
+    return " · ".join(p for p in (level, rest) if p)
 
 
 def score_lead(lead, offer: str, roles: list | None = None,
@@ -54,7 +66,7 @@ def score_lead(lead, offer: str, roles: list | None = None,
     sen, word = _seniority(lead.title)
     if sen:
         score += sen
-        reasons.append(f"{word.title()}-level")
+        reasons.append(f"{_LEVEL_WORDS.get(word, word.title())}-level")
 
     # 2) Fit — overlap of title+industry with what the seller sells + the ICP
     #    roles. (max ~45)

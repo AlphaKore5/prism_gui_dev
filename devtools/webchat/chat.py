@@ -27,8 +27,8 @@ import leads_web
 from leads_web import place as leads_place
 from more import COMMAND, FIND_EMAIL, PAGES, More, locked, lock_to_plan, mail_place, wa_place
 from addons.email import versions
-from addons.inquiry import autoquote, documents, jobs
-from addons.inquiry.service import followup
+from addons.inquiry import autoquote, customer_prices, documents, jobs
+from addons.inquiry.service import followup, quote_by_code
 from reach import Reach
 from reports import Reports
 from routine import DAILY, Routine
@@ -595,7 +595,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         if not items:
             return say("I need your price list first.", B("Upload price list", "upload", kind="rates"))
         message = self._message(row)
-        plan = autoquote.plan(row, items, message)
+        plan = autoquote.plan(row, items, message, customer_prices.load(self.folder))
         asked = (message.body if message else "") or row.get("Product asked", "")
         doubts, lines = [], list(plan.lines)
         if lines:
@@ -608,7 +608,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         if not lines:
             return say("I could not match this to your price list. Tell me like this: add <item> qty 100 rate 250",
                        view="inquiries")
-        self.draft = {"row": row["Inquiry no"], "lines": lines, "doubts": doubts, "terms": {}}
+        self.draft = {"row": row["Inquiry no"], "lines": lines, "doubts": doubts, "terms": {},
+                      "asked": [r.item for r in plan.requests]}
         if doubts:
             self.asking = "qty"
             listed = "\n".join(f"{n}. {l.description}" for n, l in enumerate(lines, 1))
@@ -646,7 +647,11 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
     def _quote(self, cfg, rows, row):
         cfg = dict(cfg, inquiry=dict(cfg["inquiry"]))
         cfg["inquiry"]["terms"] = {**(cfg["inquiry"].get("terms") or {}), **self.draft["terms"]}
-        return autoquote.build_quotation(cfg, row, rows, list(self.draft["lines"]), autoquote.numbers_in_use(self.folder))
+        quote = autoquote.build_quotation(cfg, row, rows, list(self.draft["lines"]), autoquote.numbers_in_use(self.folder))
+        quote_by_code.dress(cfg, row, quote, self.draft.get("asked", []), self.folder)
+        quote.terms.payment = self.draft["terms"].get("payment") or quote.terms.payment          # what the owner just said wins
+        quote.terms.delivery = self.draft["terms"].get("delivery") or quote.terms.delivery
+        return quote
 
     def preview(self) -> dict:
         cfg = self.cfg()
@@ -705,6 +710,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         for n in sorted({int(x) for x in edits.get("remove") or []}, reverse=True):
             if 0 < n <= len(lines) and len(lines) > 1:
                 del lines[n - 1]
+                del self.draft["asked"][n - 1:n]          # it runs in step with the lines
         for a in edits.get("add") or []:
             if a.get("item") and num(a.get("qty")) and num(a.get("rate")):
                 lines.append(quoting.QuoteLine(str(a["item"])[:120], num(a["qty"]), "nos", num(a["rate"]), "", basis="your price"))

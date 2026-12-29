@@ -12,6 +12,8 @@ import sys
 import tempfile
 import types
 import unittest
+from datetime import datetime
+from decimal import Decimal
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -24,7 +26,9 @@ from PySide6.QtWidgets import QApplication  # noqa: E402  (the PDF writer needs 
 import core_bridge as CB  # noqa: E402
 import email_config  # noqa: E402
 from core import register  # noqa: E402
+from addons.inquiry import customer_prices, jobs  # noqa: E402
 from addons.inquiry.service import followup, letters, quote_by_code  # noqa: E402
+from agentkit.contracts import Action  # noqa: E402
 from test_inquiry_ui import ready_cfg  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
@@ -75,6 +79,24 @@ class QuotingByCode(unittest.TestCase):
 
         quote_by_code.mark_sent(row, quote)
         self.assertEqual(row["Quotation no"], quote.number)
+
+    def test_a_customers_own_price_and_the_amount_to_check_are_kept(self):
+        rows = [_row(**{"Inquiry no": "INQ-1"})]
+        plain = quote_by_code.pick(self.cfg, self.settings, self.arrived[:1], self.rows)[0][1].lines[0].rate
+        with open(customer_prices.path_in(self.folder), "w", encoding="utf-8") as f:
+            f.write("Customer,Code,Rate,Discount %\npurchase@mehta.example,,,10\n")
+        self.rows[0]["Notes"] = ""
+        row, plan = quote_by_code.pick(self.cfg, self.settings, self.arrived[:1], self.rows, self.folder)[0]
+        self.assertLess(plan.lines[0].rate, plain)
+        self.settings["guardrails"] = {"approve_above": 1}
+        before = set(os.listdir(self.folder))
+        with self.assertRaises(quote_by_code.Held):
+            quote_by_code.write(self.cfg, self.settings, row, plan, rows, self.folder, self.folder)
+        self.assertEqual(set(os.listdir(self.folder)), before)      # nothing written
+        with mock.patch.object(CB.config, "save_artifact"):
+            quote, _written, _pdf = quote_by_code.write(self.cfg, self.settings, row, plan, rows, self.folder, self.folder, approved=True)
+        action = Action(jobs.SEND_QUOTE, "quote:INQ-1", "Send", amount=Decimal(str(quote.total)))
+        self.assertTrue(jobs.hold(self.cfg, mock.Mock(action=action), datetime.now()))      # never by itself
 
     def test_switched_off_it_changes_nothing(self):
         self.settings["auto_quote"] = False

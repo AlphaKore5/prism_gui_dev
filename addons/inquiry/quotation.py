@@ -39,7 +39,7 @@ import i18n
 from widgets.loader import busy_button
 import theme
 from dialogs.base import PrismDialog
-from addons.inquiry import autoquote, documents, own_sheet, profile, spec_box, spec_packs
+from addons.inquiry import autoquote, availability, buyer_details, customer_prices, documents, guardrail, match_memory, own_sheet, price_source, product_terms, profile, quote_blocks, spec_box, spec_packs
 from addons.inquiry.workers import AIMatchWorker
 from addons.inquiry.setup import (
     InquirySetupDialog, accounts_of, is_ready, settings_of,
@@ -65,6 +65,16 @@ def _warning_css() -> str:
             f" border: 1px solid {theme.WARN};"
             f" border-radius: {theme.R_CONTROL}px;"
             f" padding: {theme.SPACE_2}px {theme.SPACE_3}px;")
+
+
+#: Words that say how big or how many, never what the thing is.
+_SIZE_WORDS = frozenset("mm cm mtr meter metre inch ft kg gm mg ltr ml nos no pcs pc piece pieces unit units set sets qty od id".split())
+
+
+def only_sizes(words: list) -> bool:
+    """A rate-list row that shares nothing but sizes with what they wrote is not a match: "do you laser-cut 3mm steel?" priced a
+    tension spring because both said mm (28-Dec-2026)."""
+    return all(w.replace(".", "").isdigit() or w.lower() in _SIZE_WORDS for w in words)
 
 
 def confident_match(matches: list) -> bool:
@@ -185,6 +195,51 @@ class _AttachmentsDialog(PrismDialog):
         if on_attach is not None:
             on_attach(path)
         self.accept()
+
+
+class _ItemPickerDialog(PrismDialog):
+    """Choose the rate-list row a line of the mail really meant. A filter box narrows the list as the owner types."""
+
+    def __init__(self, items: list, current=None, parent=None, *, wording: str = ""):
+        super().__init__(
+            i18n.t("Change the item"),
+            (i18n.t("Pick the row of your rate list that \"{words}\" means.").replace("{words}", wording[:80])
+             if wording else i18n.t("Pick the row of your rate list this line means.")),
+            icon="file", parent=parent, closable=True)
+        self.resize(560, 480)
+        self.setMinimumSize(420, 320)
+        self.items = list(items)
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText(i18n.t("Type to narrow the list"))
+        self.filter.setAccessibleName(i18n.t("Filter the rate list"))
+        self.listing = QListWidget()
+        self.listing.setAccessibleName(i18n.t("Rate list"))
+        self.body.addWidget(self.filter)
+        self.body.addWidget(self.listing, 1)
+        self._current = current
+        self.filter.textChanged.connect(self._fill)
+        self.listing.itemDoubleClicked.connect(lambda _i: self.accept())
+        self.footer.add_secondary(self.button(i18n.t("Cancel"), on_click=self.reject))
+        self.footer.set_primary(self.button(i18n.t("Use this item"), "primary", on_click=self.accept))
+        self._fill()
+
+    def _fill(self, *_):
+        words = [w for w in self.filter.text().lower().split() if w]
+        self.listing.clear()
+        for item in self.items:
+            label = f"{item.code} — {item.description}".strip(" —") or item.description
+            if all(w in label.lower() for w in words):
+                entry = QListWidgetItem(label)
+                entry.setData(Qt.UserRole, item)
+                self.listing.addItem(entry)
+                if item is self._current and not words:
+                    self.listing.setCurrentItem(entry)
+        if self.listing.count() and self.listing.currentRow() < 0:
+            self.listing.setCurrentRow(0)
+
+    def chosen(self):
+        entry = self.listing.currentItem()
+        return entry.data(Qt.UserRole) if entry is not None else None
 
 
 class _POReviewDialog(PrismDialog):
@@ -333,6 +388,8 @@ class QuotationDialog(PrismDialog):
     what it will not do is put a price in front of a customer on its own.
     """
 
+    SENTENCE_COLUMNS = {6: 210, 7: 150}        # lines-table column → width (px)
+
     def __init__(self, cfg: dict, row: dict, items: list, parent=None, *,
                  cost_lines: list | None = None):
         super().__init__(
@@ -368,8 +425,12 @@ class QuotationDialog(PrismDialog):
         picture_lines = " ".join(
             ln.strip() for ln in autoquote.picture_text(row).splitlines()
             if ln.strip() and not ln.startswith("["))
-        self.matches = quoting.match_item(
-            f"{row.get('Product asked', '')} {picture_lines}".strip(), items)
+        self.matches = [m for m in quoting.match_item(
+            f"{row.get('Product asked', '')} {picture_lines}".strip(), items) if not only_sizes(m.matched)]
+        # What this wording was sent against before (match_memory.py) comes first.
+        self.matches = match_memory.promote(
+            self.matches, items, self._memory_folder(), row.get("Product asked", ""), self._customer_key(), quoting.Match)
+        self._first_suggestion = self.matches[0].item if self.matches else None
         # Codes are exact: every rate-list code the mail names, with the
         # quantity written beside it. Two or more become a lines table;
         # one prefills the form below; none leaves the fuzzy match to do
@@ -416,6 +477,7 @@ class QuotationDialog(PrismDialog):
                 self.requests = free_requests
                 self._unmatched_free_text = unmatched
                 self._lines_from_free_text = True
+                self._apply_memory()
         if self.requests and not self._lines_from_free_text:
             # Priced from codes: an item the mail asks for WITHOUT a code is not in this quotation -- say so, never
             # leave it quietly short (5-Dec-2026: an RFQ's custom spring, 3000 nos, vanished).
@@ -509,7 +571,10 @@ class QuotationDialog(PrismDialog):
             "ok" if self._confident else "warn")
         quote_head.addWidget(self.verdict)
         quote_col.addLayout(quote_head)
+        # Nothing on the list shares a word with what they wrote: no row is picked for them (see the item box below).
+        self._no_match = not self.matches and not self.requests
         self.verdict_detail = QLabel(i18n.t(
+            "Nothing on your rate list matches what they wrote. Pick the item yourself.") if self._no_match else i18n.t(
             "Two rows on your rate list are close — check the one Prism "
             "picked before this goes out."))
         self.verdict_detail.setWordWrap(True)
@@ -543,16 +608,23 @@ class QuotationDialog(PrismDialog):
         self.source.currentIndexChanged.connect(self._source_changed)
         form.addRow(i18n.t("Price from:"), self.source)
 
-        self.lines_table = QTableWidget(0, 6)
+        self.lines_table = QTableWidget(0, 8)
         self.lines_table.setHorizontalHeaderLabels([
             i18n.t("Code"), i18n.t("Description"), i18n.t("Qty"), i18n.t("Unit"),
-            i18n.t("Rate (₹)"), i18n.t("Amount (₹)")])
+            i18n.t("Rate (₹)"), i18n.t("Amount (₹)"), i18n.t("Price from"), i18n.t("Availability")])
         self.lines_table.verticalHeader().setVisible(False)
+        self.lines_table.setWordWrap(False)             # one line a row: long sentences elide with "…", the whole thing is the tooltip
         self.lines_table.setSelectionBehavior(QAbstractItemView.SelectItems)
         head = self.lines_table.horizontalHeader()
         head.setSectionResizeMode(1, QHeaderView.Stretch)
         for column in (0, 2, 3, 4, 5):
             head.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        # "Price from" and "Availability" are sentences: a fixed, elided width (the full words are the cell's tooltip) so they never squeeze the
+        # Description or push each other off the window.
+        for column, width in self.SENTENCE_COLUMNS.items():
+            head.setSectionResizeMode(column, QHeaderView.Interactive)
+            head.resizeSection(column, width)
+        head.setMinimumSectionSize(48)
         self._filling_lines = False
         self.lines_note = C.label("", level="SUPPORT", wrap=True)
         layout.addWidget(self.lines_note)
@@ -569,6 +641,26 @@ class QuotationDialog(PrismDialog):
         ai_row.addStretch(1)
         layout.addLayout(ai_row)
         layout.addWidget(self.lines_table)
+        # A wrong match is fixed here, not by retyping the whole quotation: pick another row of the rate list, or drop the line.
+        self.line_actions = QWidget()
+        actions = QHBoxLayout(self.line_actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        self.change_item_btn = self.button(
+            i18n.t("Change item…"), "secondary", on_click=self._change_item,
+            tooltip=i18n.t("Pick a different row of your rate list for the selected line."))
+        self.remove_line_btn = self.button(
+            i18n.t("Remove line"), "secondary", on_click=self._remove_line,
+            tooltip=i18n.t("Leave the selected line out of this quotation."))
+        self.optional_btn = self.button(
+            i18n.t("Make optional"), "secondary", on_click=self._toggle_optional,
+            tooltip=i18n.t("An optional or alternative item is priced under the quotation but left out of its total."))
+        actions.addWidget(self.change_item_btn)
+        actions.addWidget(self.optional_btn)
+        actions.addWidget(self.remove_line_btn)
+        actions.addStretch(1)
+        layout.addWidget(self.line_actions)
+        self.line_actions.setVisible(False)
+        self.lines_table.currentCellChanged.connect(lambda *_: self._sync_line_buttons())
         # item 56: while DeepSeek is still reading the mail -- shown in
         # place of the lines table/single-item form, neither of which has
         # anything real to show yet. Plain text, not a spinner widget:
@@ -597,6 +689,12 @@ class QuotationDialog(PrismDialog):
         # __init__ instead (self.preview exists by then too).
 
         self.item_picker = QComboBox()
+        # A long item name must not widen the whole form: it pushed the window into sideways scrolling, its left side cut off.
+        self.item_picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.item_picker.setMinimumContentsLength(24)
+        if self._no_match:
+            # A price for something they never asked for must not appear by itself: the first row of the list used to.
+            self.item_picker.addItem(i18n.t("Pick the item…"), None)
         for match in self.matches:
             self.item_picker.addItem(
                 f"{match.item.label}   ·   ₹{quoting.indian_currency(match.item.rate)}"
@@ -654,9 +752,9 @@ class QuotationDialog(PrismDialog):
                 self._sheet = spec_packs.read_formula_sheet(settings.get("cost_sheet", ""), CB.get_quoting(), pack)
             except Exception:                                    # noqa: BLE001 — a plain cost sheet still prices; only the materials are missing
                 self._sheet = None
-            readings = spec_packs.read_specs(
-                autoquote.inquiry_text(row) + "\n" + autoquote.picture_text(row), pack)
-            self.spec_box = spec_box.SpecBox(pack, readings, self._sheet.materials if self._sheet else None)
+            variants = spec_packs.read_many(autoquote.inquiry_text(row) + "\n" + autoquote.picture_text(row), pack)
+            readings = variants[0]
+            self.spec_box = spec_box.SpecBox(pack, readings, self._sheet.materials if self._sheet else None, variants=variants)
             self.spec_box.changed.connect(self._spec_changed)
             form.addRow(self.spec_box)
             if "quantity" in readings and not (row.get("Quantity") or "").strip():    # the register had none: the enquiry's own
@@ -675,7 +773,30 @@ class QuotationDialog(PrismDialog):
             self.buyer_state.currentIndexChanged.connect(self._recalculate)
             form.addRow(i18n.t("Buyer's state:"), self.buyer_state)
 
+        # Who the quotation is to, in full (buyer_details.py): typed once, remembered for this buyer.
+        known = buyer_details.recall(self._memory_folder(), row)
+        self.buyer_address = QPlainTextEdit(known["address"])
+        self.buyer_address.setFixedHeight(52)
+        self.buyer_address.setPlaceholderText(i18n.t("Buyer's address, as it should print"))
+        self.buyer_gstin = QLineEdit(known["gstin"])
+        self.buyer_gstin.setPlaceholderText(i18n.t("15-character GSTIN, if they have one"))
+        self.buyer_gstin_note = C.label("", "meta", wrap=True)
+        self.ship_to = QPlainTextEdit(known["ship_to"])
+        self.ship_to.setFixedHeight(52)
+        self.ship_to.setPlaceholderText(i18n.t("Only if the goods go to a different address"))
+        self.other_ref = QLineEdit(known["other_ref"])
+        self.other_ref.setPlaceholderText(i18n.t("Their own reference or PO request number"))
+        self.destination = QLineEdit(known["destination"])
+        self.destination.setPlaceholderText(i18n.t("Where the goods go"))
+        for label, widget in (("Buyer's address:", self.buyer_address), ("Buyer's GSTIN:", self.buyer_gstin), ("", self.buyer_gstin_note),
+                              ("Ship to:", self.ship_to), ("Their reference:", self.other_ref), ("Destination:", self.destination)):
+            form.addRow(i18n.t(label) if label else "", widget)
+        for widget in (self.buyer_address, self.buyer_gstin, self.ship_to, self.other_ref, self.destination):
+            widget.textChanged.connect(self._buyer_changed)
+
         self.quantity = QLineEdit(getattr(self, "_spec_quantity", "") or _quantity_of(row))
+        if self.spec_box is not None:
+            self.spec_box.picked.connect(self._spring_picked)
         if len(self.requests) == 1:
             only = self.requests[0]
             for index in range(self.item_picker.count()):
@@ -714,6 +835,23 @@ class QuotationDialog(PrismDialog):
         recalc = QPushButton(i18n.t("Work out the price"))
         recalc.clicked.connect(self._recalculate)
         layout.addWidget(recalc)
+        # More than one item priced one at a time (several springs in one enquiry): each is added to the quotation, then the next is priced.
+        self._added: list = []                          # [(QuoteLine, rate-list item or None)] already in the quotation, in order
+        self.added_note = C.label("", "meta", wrap=True)
+        self.added_note.setVisible(False)
+        layout.addWidget(self.added_note)
+        add_row = QHBoxLayout()
+        self.add_item_btn = self.button(i18n.t("Add to the quotation, price another"), "secondary", on_click=self._add_this_item,
+                                        tooltip=i18n.t("Keeps this item in the quotation and clears the boxes for the next one."))
+        self.undo_add_btn = self.button(i18n.t("Take the last one back out"), "secondary", on_click=self._undo_add)
+        add_row.addWidget(self.add_item_btn)
+        add_row.addWidget(self.undo_add_btn)
+        add_row.addStretch(1)
+        self.add_actions = QWidget()
+        self.add_actions.setLayout(add_row)
+        layout.addWidget(self.add_actions)
+        self.add_actions.setVisible(not self._lines_mode)
+        self.undo_add_btn.setVisible(False)
 
         preview_title = QLabel(i18n.t("The quotation document:"))
         preview_title.setObjectName("h6")
@@ -773,6 +911,7 @@ class QuotationDialog(PrismDialog):
                                     icon_name="mail",
                                     on_click=lambda: self._finish(send=True))
         self.footer.set_primary(self.send_btn)
+        self._sync_buttons()
 
         # Safe now: every widget _finalise_lines()/_finalise() can reach
         # (self.preview included) exists at this point.
@@ -810,18 +949,27 @@ class QuotationDialog(PrismDialog):
             self.ai_loading_label.setVisible(True)
             self.lines_note.setVisible(False)
             self.lines_table.setVisible(False)
+            self.line_actions.setVisible(False)
             self.unmatched_note.setVisible(False)
             return
         self.ai_loading_label.setVisible(False)
         for r, req in enumerate(self.requests):
             self.lines_table.insertRow(r)
             qty = req.quantity if req.confident else Decimal(1)
+            offered = self._offered(req.item, qty)[0]
             cells = [req.item.code, req.item.description, f"{qty}", req.item.unit,
-                     f"{req.item.rate_for(qty)}", ""]
+                     f"{offered}", "",
+                     self._price_source_text(req.item, qty, offered, req), self._availability_text(req.item, qty)]
             for c, text in enumerate(cells):
                 cell = QTableWidgetItem(text)
-                if c in (0, 1, 5):
+                if c in (0, 1, 5, 6, 7):
                     cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+                if c in (6, 7) and text:
+                    cell.setToolTip(text)               # the column is narrow and elides: the whole sentence is here
+                if c == 4:
+                    breaks = price_source.breaks_text(req.item, lambda v: CB.get_quoting().indian_currency(v).removesuffix(".00"))
+                    if breaks:
+                        cell.setToolTip(i18n.t("Price breaks") + ": " + breaks)
                 if c == 2 and not req.confident:
                     cell.setBackground(theme.qcolor(theme.WARN_BG))
                     cell.setToolTip(i18n.t("No quantity was written next to "
@@ -848,6 +996,8 @@ class QuotationDialog(PrismDialog):
         self.lines_table.setFixedHeight(
             head.sizeHint().height() + row_h * max(2, min(8, len(self.requests))) + 4)
         self.lines_table.setVisible(self._lines_mode)
+        self.line_actions.setVisible(self._lines_mode)
+        self._sync_line_buttons()
         if self._lines_from_ai:
             note = i18n.t(
                 "Every item Prism could read from the mail, matched to your "
@@ -902,8 +1052,10 @@ class QuotationDialog(PrismDialog):
             self.requests = free_requests
             self._unmatched_free_text = unmatched
             self._lines_from_free_text = True
+            self._apply_memory()
         self._lines_mode = len(self.requests) >= 2
         self.single_form.setVisible(not self._lines_mode)
+        self.add_actions.setVisible(not self._lines_mode)
         self._populate_lines_table()
         self._recalculate()
 
@@ -914,6 +1066,7 @@ class QuotationDialog(PrismDialog):
             self._unmatched_free_text = unmatched
             self._lines_from_ai = True
             self._lines_mode = True
+            self._apply_memory()
         else:
             # DeepSeek also found fewer than two usable lines -- fall back
             # to the same local matching a missing key would have used,
@@ -921,6 +1074,7 @@ class QuotationDialog(PrismDialog):
             self._fall_back_to_local_matching()
             return
         self.single_form.setVisible(not self._lines_mode)
+        self.add_actions.setVisible(not self._lines_mode)
         self._populate_lines_table()
         self._recalculate()
 
@@ -986,8 +1140,315 @@ class QuotationDialog(PrismDialog):
         if recalculate:
             self._recalculate()
 
+    def _buyer_values_now(self) -> dict:
+        if not hasattr(self, "buyer_address"):
+            return {}
+        return {"address": self.buyer_address.toPlainText(), "gstin": self.buyer_gstin.text(), "ship_to": self.ship_to.toPlainText(),
+                "other_ref": self.other_ref.text(), "destination": self.destination.text()}
+
+    def _apply_buyer_details(self):
+        values = self._buyer_values_now()
+        if values:
+            buyer_details.apply(self.quote, self.row, {k: buyer_details._clean(v) for k, v in values.items()})
+
+    def _buyer_changed(self, *_):
+        """The buyer's details were typed: check the GSTIN, take the state from it (it decides CGST+SGST or IGST), and redraw the quotation."""
+        values = self._buyer_values_now()
+        text = buyer_details.problem(values)
+        self.buyer_gstin_note.setText(i18n.t(text) if text else "")
+        state = buyer_details.gstin_state(values.get("gstin", ""))
+        if state and self.buyer_state is not None:
+            index = self.buyer_state.findData(state)
+            if index >= 0 and index != self.buyer_state.currentIndex():
+                self.buyer_state.setCurrentIndex(index)          # redraws through its own signal
+                return
+        if getattr(self, "quote", None) is not None:
+            self._recalculate()
+
+    def _remember_buyer_details(self):
+        """The quotation is being saved or sent: keep the buyer's details on the inquiry's row and in the buyer book for next time."""
+        values = self._buyer_values_now()
+        if values:
+            try:
+                buyer_details.remember(self._memory_folder(), self.row, {k: buyer_details._clean(v) for k, v in values.items()})
+            except Exception:                           # noqa: BLE001 — never stops a quotation
+                pass
+
     def _buyer_state(self) -> str:
         return (self.buyer_state.currentData() or "") if self.buyer_state is not None else ""
+
+    def _sync_line_buttons(self):
+        row = self.lines_table.currentRow()
+        have = 0 <= row < len(self.requests)
+        self.change_item_btn.setEnabled(have)
+        self.remove_line_btn.setEnabled(have and len(self.requests) > 1)
+        chosen_optional = have and bool(getattr(self.requests[row], "optional", False))
+        self.optional_btn.setText(i18n.t("Include again") if chosen_optional else i18n.t("Make optional"))
+        others = sum(1 for i, req in enumerate(self.requests) if i != row and not getattr(req, "optional", False)) if have else 0
+        self.optional_btn.setEnabled(have and (chosen_optional or others > 0))        # a quotation needs at least one item that counts
+
+    def _ask_item(self, current, wording: str):
+        """The window that asks which rate-list row a line means (a seam: tests answer it)."""
+        dlg = _ItemPickerDialog(self.items, current, self, wording=wording)
+        return dlg.chosen() if dlg.exec() == QDialog.Accepted else None
+
+    def _change_item(self):
+        """Give the selected line another rate-list row. Quantity stays, the rate follows the new row's list rate (a typed rate does not
+        survive a different item), and the line is no longer marked as a guess: the owner chose it."""
+        r = self.lines_table.currentRow()
+        if not 0 <= r < len(self.requests):
+            return
+        req = self.requests[r]
+        item = self._ask_item(req.item, getattr(req, "evidence", "") or req.item.description)
+        if item is None or item is req.item:
+            return
+        quoting = CB.get_quoting()
+        qty_cell = self.lines_table.item(r, 2)
+        quantity = quoting.to_decimal(qty_cell.text() if qty_cell else "") or Decimal(1)
+        req.item, req.match_confident, req.corrected = item, True, True
+        req.remembered = False
+        self._filling_lines = True
+        try:
+            for c, text in ((0, item.code), (1, item.description), (3, item.unit), (4, f"{self._offered(item, quantity)[0]}")):
+                cell = self.lines_table.item(r, c)
+                if cell is not None:
+                    cell.setText(text)
+            for c in (0, 1):
+                cell = self.lines_table.item(r, c)
+                if cell is not None:
+                    cell.setBackground(theme.qcolor("#ffffff"))
+                    cell.setToolTip("")
+        finally:
+            self._filling_lines = False
+        self._finalise_lines()
+
+    def _included_items(self) -> list:
+        return [req.item for req in self.requests if not getattr(req, "optional", False)]
+
+    def _optional_items(self) -> list:
+        return [req.item for req in self.requests if getattr(req, "optional", False)]
+
+    def _toggle_optional(self):
+        """Price the selected line as an optional or alternative item: printed under the quotation, left out of its total, GST and quantity count. Never the
+        last line that counts."""
+        r = self.lines_table.currentRow()
+        if not 0 <= r < len(self.requests):
+            return
+        req = self.requests[r]
+        if not getattr(req, "optional", False) and sum(1 for x in self.requests if not getattr(x, "optional", False)) <= 1:
+            return
+        req.optional = not getattr(req, "optional", False)
+        self._finalise_lines()
+        self._sync_line_buttons()
+
+    def _style_optional_rows(self):
+        """Optional rows are drawn in italics with "optional" beside the amount, so the table says what the total counts."""
+        self._filling_lines = True
+        try:
+            for r, req in enumerate(self.requests):
+                optional = bool(getattr(req, "optional", False))
+                for c in range(self.lines_table.columnCount()):
+                    cell = self.lines_table.item(r, c)
+                    if cell is None:
+                        continue
+                    font = cell.font()
+                    font.setItalic(optional)
+                    cell.setFont(font)
+                amount = self.lines_table.item(r, 5)
+                if amount is not None:
+                    text = amount.text().removesuffix(" · " + i18n.t("optional"))
+                    amount.setText(text + (" · " + i18n.t("optional") if optional else ""))
+        finally:
+            self._filling_lines = False
+
+    def _remove_line(self):
+        """Leave the selected line out. The last line cannot be removed (a quotation needs one); a removed line is not remembered."""
+        r = self.lines_table.currentRow()
+        if not 0 <= r < len(self.requests) or len(self.requests) <= 1:
+            return
+        del self.requests[r]
+        self._filling_lines = True
+        try:
+            self.lines_table.removeRow(r)
+        finally:
+            self._filling_lines = False
+        self._finalise_lines()
+        self._sync_line_buttons()
+
+    def _availability(self) -> dict:
+        if not hasattr(self, "_availability_entries"):
+            try:
+                self._availability_entries = availability.load(self._memory_folder())
+            except Exception:                           # noqa: BLE001
+                self._availability_entries = {}
+        return self._availability_entries
+
+    def _availability_text(self, item, quantity) -> str:
+        found = availability.status(self._availability(), getattr(item, "code", ""), CB.get_quoting().to_decimal(quantity) or Decimal(1))
+        return i18n.t(found.text) if found else ""
+
+    def _single_items(self) -> list:
+        """The rate-list item behind each line of a single-form quotation, in order (None for a line priced from a cost sheet or by hand)."""
+        current = self.item_picker.currentData() if self._mode() == "rates" else None
+        return [item for _line, item in self._added] + [current]
+
+    def _add_this_item(self):
+        """Keep the item on screen in the quotation and clear the boxes for the next one; with a several-item enquiry the next item is loaded."""
+        line = getattr(self, "_current_line", None)
+        if self.quote is None or line is None or getattr(self, "_lines_mode", False):
+            return
+        item = self.item_picker.currentData() if self._mode() == "rates" else None
+        self._added.append((line, item))
+        self._rate_dirty = False
+        if self.spec_box is not None and self.spec_box.which is not None and self.spec_box.which.currentIndex() + 1 < self.spec_box.which.count():
+            self.spec_box.which.setCurrentIndex(self.spec_box.which.currentIndex() + 1)      # its quantity follows through _spring_picked
+        else:
+            self.quantity.setText("1")
+            self.description.setText("")
+        self._sync_added()
+        self._recalculate()
+
+    def _undo_add(self):
+        if not self._added:
+            return
+        self._added.pop()
+        self._sync_added()
+        self._recalculate()
+
+    def _sync_added(self):
+        quoting = CB.get_quoting()
+        self.added_note.setVisible(bool(self._added))
+        self.undo_add_btn.setVisible(bool(self._added))
+        self.added_note.setText(i18n.t("Already in the quotation:") + "\n" + "\n".join(
+            f"{i}. {line.description.partition(chr(10))[0][:70]} — {line.quantity} {line.unit} × ₹{quoting.indian_currency(line.rate)} = "
+            f"₹{quoting.indian_currency(line.amount)}" for i, (line, _item) in enumerate(self._added, 1)))
+
+    def _availability_note(self) -> str:
+        """The quotation's note: what is in stock and what is not, per line (availability.py). "" without an availability file."""
+        quoting = CB.get_quoting()
+        if getattr(self, "_lines_mode", False):
+            pairs = []
+            for r, req in enumerate(self.requests):
+                cell = self.lines_table.item(r, 2)
+                pairs.append((req.item.description or req.item.code, req.item.code,
+                              quoting.to_decimal(cell.text() if cell else "") or Decimal(1)))
+        else:
+            pairs = [(item.description or item.code, item.code, line.quantity) for line, item in self._added if item is not None]
+            if self._mode() == "rates" and self.item_picker.currentData() is not None:
+                item = self.item_picker.currentData()
+                pairs.append((item.description or item.code, item.code, quoting.to_decimal(self.quantity.text()) or Decimal(1)))
+            if not pairs:
+                return ""
+        return availability.note(pairs, self._availability())
+
+    def _apply_product_terms(self):
+        """This product line's payment, delivery, validity, intro and terms (product_terms.py), when the owner wrote one for the first item's group."""
+        if not hasattr(self, "_product_terms"):
+            try:
+                self._product_terms = product_terms.load(self._memory_folder())
+            except Exception:                           # noqa: BLE001
+                self._product_terms = {}
+        if getattr(self, "_lines_mode", False):
+            items = self._included_items()                  # quote.lines holds the lines that count, in this order (optional ones are kept apart)
+        elif (self._mode() == "rates" and self.item_picker.currentData() is not None) or self._added:
+            items = self._single_items()
+        else:
+            items = []
+        product_terms.apply(self.quote, product_terms.for_items(self._product_terms, items[:1] if items and items[0] is not None else []))
+        product_terms.fill_hsn(self.quote.lines, items, self._product_terms)
+        product_terms.fill_hsn(getattr(self.quote, "optional_lines", []) or [], self._optional_items() if getattr(self, "_lines_mode", False) else [],
+                               self._product_terms)
+
+    def _extra_blocks(self) -> list:
+        """Price breaks / foreign-currency equivalent for this quotation (quote_blocks.py), per the owner's switches in Pipeline & wording."""
+        extras = quote_blocks.of(self.cfg)
+        if not extras["price_breaks"] and not extras["currency"]:
+            return []
+        if getattr(self, "_lines_mode", False):
+            items = [req.item for req in self.requests]
+        else:
+            items = [i for i in self._single_items() if i is not None]
+        quoting = CB.get_quoting()
+        return quote_blocks.blocks(extras, items, self.quote.total,
+                                   lambda v: quoting.indian_currency(v).removesuffix(".00"))
+
+    def _preview_text(self) -> str:
+        quoting = CB.get_quoting()
+        text = quoting.render_text(self.quote, settings_of(self.cfg).get("company", ""))
+        for heading, lines in getattr(self.quote, "blocks", None) or []:
+            text += "\n\n" + i18n.t(heading) + ":\n" + "\n".join("  " + x for x in lines)
+        return text
+
+    def _offered(self, item, quantity):
+        """(rate, why): what this customer pays for this item (customer_prices.py) — the list rate with why == "" when they have no price of their own."""
+        quoting = CB.get_quoting()
+        quantity = quoting.to_decimal(quantity) or Decimal(1)
+        listed = item.rate_for(quantity)
+        if not hasattr(self, "_customer_rules"):
+            try:
+                self._customer_rules = customer_prices.load(self._memory_folder())
+            except Exception:                           # noqa: BLE001
+                self._customer_rules = []
+        found = customer_prices.offer(self._customer_rules, self.row.get("Email", ""), self.row.get("Customer", ""),
+                                      getattr(item, "code", ""), listed)
+        return (found.rate, found.why) if found else (listed, "")
+
+    def _spring_picked(self, readings: dict):
+        """Another item of a several-item enquiry was picked in the sizes box: its quantity (when the enquiry gave one) becomes the quotation's."""
+        if "quantity" in readings:
+            text = spec_packs._fmt(readings["quantity"].value)
+            self._spec_quantity = text
+            self.quantity.setText(text)
+            self._ask_qty.setText(i18n.t("Quantity: {n}").replace("{n}", text))
+
+    def _memory_folder(self) -> str:
+        """Where match_memory.json lives: the inquiry folder, beside the register."""
+        try:
+            return self.parent_dialog._root() or ""
+        except Exception:                               # noqa: BLE001
+            return ""
+
+    def _customer_key(self) -> str:
+        return (self.row.get("Email", "") or "").strip().lower()
+
+    def _apply_memory(self):
+        """Rows matched by wording or by AI take what the owner sent this customer's wording against before (match_memory.py)."""
+        if self._lines_from_ai or self._lines_from_free_text:
+            match_memory.apply_to_requests(self._memory_folder(), self.requests, self.items, self._customer_key())
+
+    def _remember_matches(self):
+        """The quotation is going out: keep what the owner just confirmed — wording → rate-list code — for next time. A code-matched row
+        needs no memory (the mail named the code); a failure to write the file never stops a send."""
+        folder, customer = self._memory_folder(), self._customer_key()
+        try:
+            if getattr(self, "_lines_mode", False):
+                for req in self.requests:
+                    corrected = getattr(req, "corrected", False)
+                    if (corrected or self._lines_from_ai or self._lines_from_free_text) \
+                            and getattr(req, "evidence", "") and getattr(req.item, "code", ""):
+                        match_memory.remember(folder, req.evidence, req.item.code, customer,
+                                              "corrected" if corrected else "sent")
+            elif self._mode() == "rates":
+                item = self.item_picker.currentData()
+                picked = item is not None and item is not getattr(self, "_first_suggestion", None)
+                if picked and getattr(item, "code", ""):
+                    match_memory.remember(folder, self.row.get("Product asked", ""), item.code, customer, "picked")
+        except Exception:                               # noqa: BLE001
+            pass
+
+    def _price_source_text(self, item, quantity, rate, req=None) -> str:
+        """The "Price from" cell: rate list / slab / typed over by hand, and how the row was tied to the list (price_source.py)."""
+        quoting = CB.get_quoting()
+        how = (price_source.BY_PICKED if getattr(req, "corrected", False)
+               else price_source.BY_MEMORY if getattr(req, "remembered", False)
+               else price_source.BY_AI if getattr(self, "_lines_from_ai", False)
+               else price_source.BY_WORDS if getattr(self, "_lines_from_free_text", False)
+               else price_source.BY_CODE)
+        def money(value):
+            return quoting.indian_currency(value).removesuffix(".00")
+        offered, why = self._offered(item, quantity)
+        return i18n.t(price_source.source_of(item, quantity, rate, how, money=money,
+                                             offered=offered if why else None, why=why))
 
     def _lines_from_table(self) -> list:
         quoting = CB.get_quoting()
@@ -998,7 +1459,8 @@ class QuotationDialog(PrismDialog):
                 return cell.text().strip() if cell else ""
             quantity = quoting.to_decimal(text(2)) or Decimal(1)
             rate = quoting.to_decimal(text(4))
-            basis = "rate list" if rate == req.item.rate_for(quantity) else "entered by hand"
+            offered, why = self._offered(req.item, quantity)
+            basis = ("customer price" if why else "rate list") if rate == offered else "entered by hand"
             lines.append(quoting.QuoteLine(
                 req.item.description or req.item.code, quantity,
                 text(3) or req.item.unit, rate, req.item.hsn, basis=basis))
@@ -1019,26 +1481,60 @@ class QuotationDialog(PrismDialog):
         quoting = CB.get_quoting()
         settings = settings_of(self.cfg)
         lines = self._lines_from_table()
+        counted = [l for l, req in zip(lines, self.requests) if not getattr(req, "optional", False)]
+        optional = [l for l, req in zip(lines, self.requests) if getattr(req, "optional", False)]
         rows = getattr(self.parent_dialog, "_register_rows", []) or []
-        self.quote = autoquote.build_quotation(self.cfg, self.row, rows, lines,
+        self.quote = autoquote.build_quotation(self.cfg, self.row, rows, counted,
                                                self._numbers_taken())
+        self.quote.optional_lines = optional
         self.quote.buyer_state = self._buyer_state()
+        self.quote.terms.notes = self._availability_note()
+        self._apply_buyer_details()
+        self._apply_product_terms()
+        self.quote.blocks = self._extra_blocks()
         self._filling_lines = True
         for r, line in enumerate(lines):
             cell = self.lines_table.item(r, 5)
             if cell is not None:
                 cell.setText(quoting.indian_currency(line.amount))
+            source = self.lines_table.item(r, 6)
+            if source is not None and r < len(self.requests):
+                words = self._price_source_text(self.requests[r].item, line.quantity, line.rate, self.requests[r])
+                source.setText(words)
+                source.setToolTip(words)
+            stock = self.lines_table.item(r, 7)
+            if stock is not None and r < len(self.requests):
+                words = self._availability_text(self.requests[r].item, line.quantity)
+                stock.setText(words)
+                stock.setToolTip(words)
         self._filling_lines = False
-        self.preview.setPlainText(
-            quoting.render_text(self.quote, settings.get("company", "")))
-        self.quote_line_label.setText(i18n.t("{n} lines").format(n=len(lines)))
+        self.preview.setPlainText(self._preview_text())
+        self._style_optional_rows()
+        self.quote_line_label.setText(i18n.t("{n} lines").format(n=len(counted))
+                                      + (" + " + i18n.t("{n} optional").format(n=len(optional)) if optional else ""))
         self.total_label.setText(f"₹{quoting.indian_currency(self.quote.total)}")
-        first = lines[0].description if lines else ""
+        first = counted[0].description if counted else ""
         if not self.subject.text().strip():
             self.subject.setText(
                 f"{i18n.t('Quotation')} {self.quote.number} — {first[:50]}")
         if not self.mail_body.toPlainText().strip():
             self.mail_body.setPlainText(_default_body(self.quote, settings))
+
+    @property
+    def quote(self):
+        return self._quote
+
+    @quote.setter
+    def quote(self, value):
+        self._quote = value
+        self._sync_buttons()
+
+    def _sync_buttons(self):
+        """Send and Save are live only while there is a quotation: with nothing priced they looked ready and did nothing."""
+        for name in ("save_btn", "send_btn"):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setEnabled(self._quote is not None)
 
     def _recalculate(self, *_):
         if getattr(self, "_lines_mode", False):
@@ -1063,6 +1559,8 @@ class QuotationDialog(PrismDialog):
             self.unit_edit.setText(item.unit)
             self._populating = False
             self._rate_dirty = False
+            if self._no_match:
+                self.verdict_detail.setVisible(False)             # they have picked it now
         self._recalculate()
 
     def _rate_edited(self, *_):
@@ -1084,15 +1582,23 @@ class QuotationDialog(PrismDialog):
         quoting = CB.get_quoting()
         settings = settings_of(self.cfg)
         rows = getattr(self.parent_dialog, "_register_rows", []) or []
-        self.quote = autoquote.build_quotation(self.cfg, self.row, rows, [line],
+        self._current_line = line
+        everything = [added for added, _item in self._added] + [line]
+        self.quote = autoquote.build_quotation(self.cfg, self.row, rows, everything,
                                                self._numbers_taken())
+        self.quote.optional_lines = []
         self.quote.buyer_state = self._buyer_state()
-        self.preview.setPlainText(
-            quoting.render_text(self.quote, settings.get("company", "")))
+        self.quote.terms.notes = self._availability_note()
+        self._apply_buyer_details()
+        self._apply_product_terms()
+        self.quote.blocks = self._extra_blocks()
+        self.preview.setPlainText(self._preview_text())
         self.quote_line_label.setText(
-            f"{description[:80]}\n{line.quantity} {line.unit} × "
+            (i18n.t("{n} items in this quotation").format(n=len(everything)) + "\n" if len(everything) > 1 else "")
+            + f"{description[:80]}\n{line.quantity} {line.unit} × "
             f"₹{quoting.indian_currency(line.rate)} = "
-            f"₹{quoting.indian_currency(line.amount)}")
+            f"₹{quoting.indian_currency(line.amount)}"
+            + (f"\n{i18n.t('Price from')}: {i18n.t(line.basis)}" if line.basis else ""))
         self.total_label.setText(f"₹{quoting.indian_currency(self.quote.total)}")
         if not self.subject.text().strip():
             self.subject.setText(
@@ -1104,16 +1610,19 @@ class QuotationDialog(PrismDialog):
         quoting = CB.get_quoting()
         item = self.item_picker.currentData()
         if item is None:
+            if not self._added:
+                self.quote = None                                 # nothing chosen: nothing to save or send
+                self.preview.setPlainText("")
             self.total_label.setText("")
             self.quote_line_label.setText(i18n.t("Pick an item to see the price."))
             return
         quantity = quoting.to_decimal(self.quantity.text()) or Decimal(1)
-        suggested = item.rate_for(quantity)
+        suggested, why = self._offered(item, quantity)
         if self._rate_dirty:
             rate, basis = quoting.to_decimal(self.rate_edit.text()) or suggested, \
                 "entered by hand"
         else:
-            rate, basis = suggested, "rate list"
+            rate, basis = suggested, ("customer price" if why else "rate list")
             self._set_rate_text(rate)
         description = self.description.text().strip() or item.description
         unit = self.unit_edit.text().strip() or item.unit
@@ -1244,9 +1753,43 @@ class QuotationDialog(PrismDialog):
                               breakdown.per_piece, "", basis="cost sheet"),
             description)
 
+    def _guardrail_findings(self) -> list:
+        """What the owner's price checks (guardrail.py) say about this quotation before it goes out."""
+        quoting = CB.get_quoting()
+        lines = []
+        if getattr(self, "_lines_mode", False):
+            for r, req in enumerate(self.requests):
+                def text(c, r=r):
+                    cell = self.lines_table.item(r, c)
+                    return cell.text().strip() if cell else ""
+                quantity = quoting.to_decimal(text(2)) or Decimal(1)
+                lines.append(guardrail.Line(req.item.description or req.item.code, quantity,
+                                            quoting.to_decimal(text(4)), self._offered(req.item, quantity)[0]))
+        elif self._mode() == "rates":
+            item = self.item_picker.currentData()
+            if item is not None:
+                quantity = quoting.to_decimal(self.quantity.text()) or Decimal(1)
+                rate = self.quote.lines[0].rate if self.quote and self.quote.lines else item.rate_for(quantity)
+                lines.append(guardrail.Line(item.description or item.code, quantity, rate, self._offered(item, quantity)[0]))
+        return guardrail.check(guardrail.of(self.cfg), lines, self.quote.total, money=quoting.indian_currency)
+
+    def _confirm_guardrails(self, findings: list) -> bool:
+        """The owner's own price rules were broken: show which, and let them send anyway. Default is to go back."""
+        box = QMessageBox(QMessageBox.Warning, i18n.t("Check this price"),
+                          i18n.t("This quotation breaks your own price checks:") + "\n\n"
+                          + "\n".join("• " + i18n.t(f.text) for f in findings)
+                          + "\n\n" + i18n.t("Send it anyway?"),
+                          QMessageBox.Yes | QMessageBox.No, self)
+        box.setTextFormat(Qt.PlainText)
+        box.button(QMessageBox.Yes).setText(i18n.t("Send anyway"))
+        box.button(QMessageBox.No).setText(i18n.t("Go back"))
+        box.setDefaultButton(QMessageBox.No)
+        return box.exec() == QMessageBox.Yes
+
     def _finish(self, *, send: bool):
         if self.quote is None:
             return
+        self._remember_buyer_details()
         quoting = CB.get_quoting()
         register = CB.get_register()
         parent = self.parent_dialog
@@ -1295,6 +1838,9 @@ class QuotationDialog(PrismDialog):
                 "{total}", quoting.indian_currency(self.quote.total)
             ).replace("{from}", sender.get("address", "")
                       or i18n.t("your account"))
+            findings = self._guardrail_findings()
+            if findings and not self._confirm_guardrails(findings):
+                return
             if not pdf:
                 # Said before Yes, not after: the customer would otherwise
                 # get a CSV the owner thought was a PDF (review F6).
@@ -1306,6 +1852,7 @@ class QuotationDialog(PrismDialog):
             confirm.setDefaultButton(QMessageBox.No)
             if confirm.exec() != QMessageBox.Yes:
                 return
+            self._remember_matches()
             if not email_config.can_send(self.cfg):
                 QMessageBox.information(
                     self, i18n.t("Quotation"),

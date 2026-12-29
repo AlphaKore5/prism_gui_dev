@@ -81,7 +81,7 @@ def lint(d: dict) -> list:
     variables = re.findall(r"\{\{\s*(\d+)\s*\}\}", text)
     if variables and re.match(r"^\s*\{\{", text):
         issue("error", "variable_at_start", "The body cannot start with a variable.", "BODY")
-    if variables and re.search(r"\}\}\s*$", text):
+    if variables and re.search(r"\}\}[\s.!?,;:'\")\]]*$", text):    # "...{{3}}." too: Meta refused it live, 28-Nov-2026
         issue("error", "variable_at_end", "The body cannot end with a variable.", "BODY")
     samples = ((body or {}).get("example") or {}).get("body_text") or [[]]
     if variables and len(samples[0]) != len(variables):
@@ -97,7 +97,7 @@ def handle(route: str, data: dict) -> dict:
     from addons.whatsapp import demo_book                            # the contact book answers its own routes first
     answer = demo_book.handle(route, data, p, s)
     if answer is None:
-        from addons.whatsapp import demo_campaigns, demo_enterprise, demo_forms, demo_inbox, demo_media, demo_shop, demo_templates, demo_usage
+        from addons.whatsapp import demo_campaigns, demo_enterprise, demo_forms, demo_calls, demo_voice, demo_cod, demo_crm, demo_inbox, demo_media, demo_shop, demo_social, demo_templates, demo_usage
         answer = demo_media.handle(route, data, p, s)
         if answer is None:
             answer = demo_templates.handle(route, data, p, s)
@@ -113,6 +113,16 @@ def handle(route: str, data: dict) -> dict:
             answer = demo_forms.handle(route, data, p, s)
         if answer is None:
             answer = demo_enterprise.handle(route, data, p, s)
+        if answer is None:
+            answer = demo_social.handle(route, data, p, s)
+        if answer is None:
+            answer = demo_crm.handle(route, data, p, s)
+        if answer is None:
+            answer = demo_cod.handle(route, data, p, s)
+        if answer is None:
+            answer = demo_voice.handle(route, data, p, s)
+        if answer is None:
+            answer = demo_calls.handle(route, data, p, s)
     if answer is not None:
         return answer
 
@@ -258,7 +268,9 @@ def _campaign(route, data, p, s, _iso, PlatformError) -> dict:
 def _preflight(c: dict, p: dict, s: dict) -> dict:
     tmpl = next((t for t in p["templates"] if t["name"] == c["template_name"]), None)
     audience = c.get("audience") or {}
-    if audience.get("segment_id"):
+    if audience.get("rows"):
+        n = len(audience["rows"])
+    elif audience.get("segment_id"):
         n = _count({"field": "segment", "op": "in", "value": audience["segment_id"]}, s)
     elif audience.get("filter"):
         n = _count(audience["filter"], s)

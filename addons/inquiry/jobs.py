@@ -23,7 +23,7 @@ import core_bridge as CB
 import email_config
 import i18n
 import inquiry_config
-from addons.inquiry import autoquote, learning, payment_server, receivables
+from addons.inquiry import autoquote, customer_prices, guardrail, learning, payment_server, receivables
 from addons.inquiry.service import followup, quote_by_code
 from agentkit.contracts import Action, JobSpec, NotSent, Outcome, Proposal, Risk
 
@@ -160,7 +160,8 @@ def hold(cfg: dict, proposal: Proposal, now: datetime) -> str:
     """Why this one needs the owner although its job may go by itself."""
     action = proposal.action
     if action.job == SEND_QUOTE:
-        return ""
+        big = guardrail.big_order(guardrail.of(cfg), action.amount)
+        return i18n.t("the total is above the amount you asked to check before sending") if big else ""
     data = CB.get_worklist().load(_folder(cfg))
     heard = [e for kind in ("replies", "orders", "arrived") for e in data.get(kind, [])]
     if action.job == FOLLOW_UP:
@@ -194,7 +195,7 @@ def new_recipients(cfg: dict, action: Action) -> tuple[str, ...]:
 def _quote_for(cfg: dict, row: dict, rows: list, items: list):
     """The quotation the rate list, or a price the owner has told Prism, gives
     this enquiry. None when a person has to work it out."""
-    plan = autoquote.plan(row, items)
+    plan = autoquote.plan(row, items, rules=customer_prices.load(_folder(cfg)))
     if not plan.requests:                       # the rate list says nothing about it
         line = learning.quote_line(cfg, row)
         if line is not None:
@@ -202,6 +203,7 @@ def _quote_for(cfg: dict, row: dict, rows: list, items: list):
     if not plan.ok or not row.get("Email"):
         return None, None
     quote = autoquote.build_quotation(cfg, row, rows, plan.lines, autoquote.numbers_in_use(_folder(cfg)))
+    quote_by_code.dress(cfg, row, quote, [r.item for r in plan.requests], _folder(cfg))
     return plan, quote
 
 
@@ -368,7 +370,8 @@ def _run_quote(cfg: dict, action: Action, today: date) -> Outcome:
     _sending_cfg(cfg)                                       # before any file is written
     settings = _settings(cfg)
     try:
-        quote, written, pdf = quote_by_code.write(cfg, settings, row, plan, rows, _folder(cfg), _folder(cfg))
+        quote, written, pdf = quote_by_code.write(cfg, settings, row, plan, rows, _folder(cfg), _folder(cfg),
+                                                  approved=True)      # hold() keeps a big one for the owner's own yes
         mail = quote_by_code.mail_for(cfg, settings, row, quote, written, pdf)
     except Exception as e:                                  # noqa: BLE001 — nothing has been sent yet
         raise NotSent(str(e)) from e

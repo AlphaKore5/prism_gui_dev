@@ -407,11 +407,11 @@ def worker_patch(calls, monkeypatch):
 def test_the_library_lists_every_industry_and_filters_by_one(worker_patch):
     from addons.whatsapp.template_dialogs import TemplateLibraryDialog
     dlg = TemplateLibraryDialog()
-    assert dlg.list.count() == len(demo_templates.LIBRARY) and set(dlg.chips._buttons) == {""} | set(demo_templates.INDUSTRIES)
-    dlg.chips._pick("Education")
+    assert dlg.list.count() == len(demo_templates.LIBRARY) and {dlg.topics.itemData(i) for i in range(dlg.topics.count())} == {""} | set(demo_templates.INDUSTRIES)
+    dlg.topics.setCurrentIndex(dlg.topics.findData("Education"))
     titles = [dlg.list.item(i).text().split("\n")[0] for i in range(dlg.list.count())]
     assert titles == ["Fee reminder", "Free demo class invite"] and "2 templates" in dlg.count.text()
-    dlg.chips._pick("")
+    dlg.topics.setCurrentIndex(dlg.topics.findData(""))
     dlg.search.setText("diwali")
     assert dlg.list.count() == 0
     dlg.search.setText("brochure")
@@ -451,6 +451,54 @@ def test_the_editor_fills_itself_from_the_library_it_browses(editor, monkeypatch
     monkeypatch.setattr(D, "TemplateLibraryDialog", Fake)
     editor._browse_library()
     assert editor.name_edit.text() == "site_visit_confirmation" and "site visit is confirmed" in editor.body_edit.toPlainText()
+
+
+# ── Meta's pre-approved library and the ready-made pack ──────────────────────
+
+def test_metas_tab_lists_its_templates_and_a_topic_narrows_them(worker_patch):
+    from addons.whatsapp.template_dialogs import TemplateLibraryDialog
+    dlg = TemplateLibraryDialog()
+    dlg.source._pick("meta")
+    assert dlg.list.count() == len(demo_templates.META_LIBRARY) and dlg.use.text() == "Submit to Meta" and dlg.kinds.isHidden()
+    dlg.topics.setCurrentIndex(dlg.topics.findData("PAYMENTS"))
+    assert dlg.list.count() == 2
+    dlg.source._pick("prism")
+    assert dlg.list.count() == len(demo_templates.LIBRARY) and dlg.use.text() == "Use this template"
+
+
+def test_going_back_to_metas_tab_before_it_has_answered_does_not_crash(worker_patch, monkeypatch):
+    from addons.whatsapp.template_dialogs import TemplateLibraryDialog
+    dlg = TemplateLibraryDialog()
+    monkeypatch.setattr(ui, "call", lambda *a, **k: None)                  # Meta's answer is still on its way
+    dlg.source._pick("meta")
+    dlg.source._pick("prism")
+    dlg.source._pick("meta")
+    assert dlg.list.count() == 0
+
+
+def test_a_meta_template_is_submitted_only_once_its_button_is_filled_in(worker_patch, calls):
+    from addons.whatsapp.template_dialogs import MetaLibrarySubmitDialog
+    item = next(i for i in demo_templates.META_LIBRARY if i["name"] == "order_delay_1")
+    dlg = MetaLibrarySubmitDialog(item)
+    assert dlg.name.text() == "order_delay"
+    dlg._submit()                                                          # no phone number yet
+    assert dlg.result_reply is None and dlg.send_btn.isEnabled()
+    dlg.inputs[0][2].setText("+91 98250 00000")
+    dlg._submit()
+    assert dlg.result_reply["status"] == "APPROVED" and last(calls, "templates/create_from_library")["name"] == "order_delay"
+
+
+@pytest.mark.parametrize("pack, expect", [
+    (None, ""),
+    ({"state": "running", "submitted": 90, "left": 65}, "90 sent to Meta, 65 to go"),
+    ({"state": "full", "submitted": 240}, "near Meta's template limit"),
+    ({"state": "done", "submitted": 150, "failed": 3}, "3 Meta refused"),
+    ({"state": "done", "submitted": 155}, ""),
+])
+def test_the_templates_page_says_how_the_ready_made_pack_is_going(pack, expect):
+    from addons.whatsapp.templates_page import pack_words
+    words = pack_words(pack)
+    assert expect in words if expect else words == ""
 
 
 # ── the AI writer ────────────────────────────────────────────────────────────

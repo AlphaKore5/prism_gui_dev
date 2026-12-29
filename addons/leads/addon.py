@@ -3,7 +3,8 @@ own account. The engine is the top-level `prospector/` package; this manifest
 is the one line the registry needs to draw the screen and open the workbench."""
 from __future__ import annotations
 
-from addons.manifest import ACCENT, HOME, RAIL, Addon
+from addons import names
+from addons.manifest import ACCENT, HOME, RAIL, Addon, Offer
 
 MANIFEST = Addon(
     key="leads",
@@ -20,4 +21,7 @@ MANIFEST = Addon(
     panel="addons.leads.panel:LeadsPanel",
     kind="leads",
     agent="addons.leads.agent:AGENT",       # Prism Today
+    # A deal added from a WhatsApp chat lands on this add-on's Deals board (addons/leads/contract.py), asked for by intent.
+    offers=(Offer(names.TRACK_DEAL, "addons.leads.contract:track_deal", "Add to pipeline"),
+            Offer(names.ADD_LEADS, "addons.leads.contract:add_leads", "Save as leads")),
 )

@@ -58,7 +58,7 @@ from widgets import send_to_ai
 from widgets.loader import Loader
 import theme
 from dialogs.base import PrismDialog
-from addons.inquiry import autoquote, documents
+from addons.inquiry import documents, mail_watch, po_scan
 from addons.inquiry import jobs as today_jobs
 from addons.inquiry.service import followup, quote_by_code
 from addons.inquiry.setup import (
@@ -66,6 +66,8 @@ from addons.inquiry.setup import (
 )
 from widgets import controls as C
 from workers import DraftWorker, InboxCheckWorker, POReadWorker, SendWorker
+from addons.inquiry.workers import MailWatchWorker
+import inquiry_config
 from addons.inquiry.pipeline_actions import PipelineActions, PipelineScreen
 
 # What each sorted category is called on screen. The engine's keys are English
@@ -1316,6 +1318,11 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         self._auth_failures: dict[str, int] = {}
         self._auto = QTimer(self)
         self._auto.timeout.connect(self._auto_check)
+        # The new-mail watch (mail_watch.py): one cheap question a minute per mailbox; new mail runs the same check the timer runs.
+        self._watch = mail_watch.Watch()
+        self._watch_worker = None
+        self._watcher = QTimer(self)
+        self._watcher.timeout.connect(self._watch_tick)
         self._apply_auto_interval()
 
         self.enter()
@@ -1329,14 +1336,15 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         "Read the answer" → replies, ...); `auto_check` is set only for the
         front door's "Check my mail now" — see InquiryPanel.check_requested.
         """
-        self._refresh_register()
-        # Draw the three worklist tabs from what is already on disk, before
-        # any check has run this session — returning to this screen tomorrow
-        # must show the same pending replies and orders it showed today,
-        # not a blank screen waiting for a fresh check to repopulate them.
-        self._render_arrived()
-        self._render_replies()
-        self._render_orders()
+        with self._one_board():
+            self._refresh_register()
+            # Draw the three worklist tabs from what is already on disk, before
+            # any check has run this session — returning to this screen tomorrow
+            # must show the same pending replies and orders it showed today,
+            # not a blank screen waiting for a fresh check to repopulate them.
+            self._render_arrived()
+            self._render_replies()
+            self._render_orders()
         self._tabs_quiet = True
         self.tabs.setCurrentIndex(max(0, min(int(tab or 0), len(TABS) - 1)))
         self._tabs_quiet = False
@@ -1434,6 +1442,7 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         """
         self._closed = True
         self._auto.stop()
+        self._watcher.stop()
         # Stop the mailbox walk as well as the workers: a queue with accounts
         # left in it would otherwise start a fresh worker from the done-signal
         # of the one being waited on.
@@ -1527,6 +1536,27 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
             self._auto.start(minutes * 60_000)
         else:
             self._auto.stop()
+        if self._settings().get("watch") and is_ready(self.cfg):
+            self._watcher.start(mail_watch.INTERVAL * 1000)
+        else:
+            self._watcher.stop()
+
+    def _watch_tick(self):
+        """A minute passed: ask the mailboxes whether anything new arrived (off the GUI thread); if so, check as the timer would. Quiet about everything else."""
+        if self._watch_worker is not None and self._watch_worker.isRunning():
+            return
+        if self._worker is not None and self._worker.isRunning():
+            return
+        if not is_ready(self.cfg):
+            return
+        import time
+        self._watch_worker = MailWatchWorker(self._watch, inquiry_config.accounts_of(self.cfg), time.monotonic())
+        self._watch_worker.done.connect(self._watch_done)
+        self._watch_worker.start()
+
+    def _watch_done(self, addresses: list):
+        if addresses:
+            self._auto_check()
 
     def _auto_toggled(self, on: bool):
         settings = self._settings()
@@ -2209,8 +2239,10 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         path = self._po_file(item)
         if path:
             try:
-                text = po.text_from(path)
+                text, scanned = po_scan.read(path)
                 source = os.path.basename(path)
+                if scanned:
+                    source += " (" + i18n.t(po_scan.SCAN_LABEL) + ")"
             except Exception as e:          # noqa: BLE001 — POError carries advice
                 advice = str(e)
         elif getattr(item.message, "body", "").strip():
@@ -2803,6 +2835,7 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         # has not been filed yet.
         self._chase_automatically()
         self._auto_quote(result)
+        self._pull_indiamart_after_check()
 
     # ── quoting by code, without a person ────────────────────────────────
     def _auto_quote(self, result):
@@ -2813,7 +2846,7 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         try:
             chosen = quote_by_code.pick(
                 self.cfg, self._settings(),
-                getattr(result, "new_inquiries", None), self._register_rows)
+                getattr(result, "new_inquiries", None), self._register_rows, self._root())
         except Exception as e:                              # noqa: BLE001
             self._explain(str(e))
             return
@@ -2857,6 +2890,10 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
                 self.cfg, settings, row, plan, self._register_rows,
                 self._root(), self._paths().root)
             mail = quote_by_code.mail_for(self.cfg, settings, row, quote, written, pdf)
+        except quote_by_code.Held as e:                     # it waits in "To quote" with the reason on the row
+            quote_by_code.hold(row, str(e))
+            self._auto_next()
+            return
         except Exception as e:                              # noqa: BLE001
             self._explain(str(e))
             self._auto_next()
@@ -3996,10 +4033,11 @@ class InquiryDialog(PipelineActions, PipelineScreen, QWidget):
         settings["state"] = dict(first.get("state") or {})
         self.cfg["inquiry"] = settings
         CB.config.save(self.cfg)
-        self._refresh_register()
-        self._render_arrived()
-        self._render_replies()
-        self._render_orders()
+        with self._one_board():
+            self._refresh_register()
+            self._render_arrived()
+            self._render_replies()
+            self._render_orders()
         self.status.setText(i18n.t("Everything has been reset."))
 
     def _learn_sender(self, address: str, category: str):

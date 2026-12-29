@@ -42,11 +42,15 @@ from PySide6.QtWidgets import (
 import i18n
 import theme
 from addons.leads import evidence
+from addons.leads import plan_gate
 from addons.leads.pool import RETRYABLE, UNQUALIFIED
+from prospector import triage
 from widgets import controls as C
 from widgets import icons
 
 _WIDE = 640            # at least this wide: the widgets beside the tabs
+_OWN_FIELDS_MAX = 8      # custom fields in Record details; All Fields has the rest
+_OWN_NAME_W = 86         # their names' width, as wide as "Last activity"
 _LEFT_W = 264          # the widgets' column when it sits beside the tabs
 _STICKY_H = 440        # at least this tall: the header stays pinned above the scroll.
                        # Shorter, it scrolls away with the rest — pinned, it took ~150px
@@ -212,8 +216,9 @@ def all_fields(view: PersonView, side: str = "people") -> list:
                            ("email", "E-mail"), ("phone", "Phone"),
                            ("industry", "Industry")):
             rows.append((i18n.t(label), _text(getattr(lead, key, ""))))
-        rows.append((i18n.t("Fit"), f"{getattr(lead, 'fit_score', 0) or 0:g} / 100"))
-        rows.append((i18n.t("Why that fit"), _text(getattr(lead, "fit_reason", ""))))
+        if plan_gate.allows("research"):
+            rows.append((i18n.t("Match score"), f"{getattr(lead, 'fit_score', 0) or 0:g} / 100"))
+            rows.append((i18n.t("Why that score"), _text(_score_reason(lead))))
         contact = view.contact
         if contact is not None:
             rows.append((i18n.t("Stage"), contact.stage))
@@ -292,6 +297,30 @@ def _sheet() -> str:
         f"QToolButton#pMore::menu-indicator{{image:none;width:0px;}}",
         f"QPlainTextEdit#pNote{{font-size:13px;}}",
     ))
+
+
+class _WrapLabel(QLabel):
+    """A wrapped value inside a grid. A grid row does not grow for wrapped text by itself, so the lines were cut off top and bottom."""
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        need = self.heightForWidth(self.width())
+        if need > 0 and need != self.minimumHeight():
+            self.setMinimumHeight(need)
+
+
+def _own_fields(view) -> dict:
+    """The custom fields this person's sheet brought, newest record last."""
+    out = {}
+    for lead in (view.contact.lead if view.contact is not None else None, view.lead):
+        custom = (getattr(lead, "extra", None) or {}).get("custom")
+        if isinstance(custom, dict):
+            out.update({k: v for k, v in custom.items() if str(v or "").strip()})
+    return out
+
+
+def _score_reason(lead) -> str:
+    return triage.tidy_reason(getattr(lead, "fit_reason", ""), getattr(lead, "title", ""))
 
 
 def _label(text: str, name: str = "pVal", wrap: bool = True, select: bool = False) -> QLabel:
@@ -421,6 +450,7 @@ class PersonPanel(QWidget):
     taskRequested = Signal(object, str, str)       # lead, text, due (ISO date or "")
     taskDoneRequested = Signal(object, str, bool)  # lead, task id, done
     logRequested = Signal(object, str, str)        # lead, kind (contacts.LOGGED), text
+    callRequested = Signal(object)                 # lead: dial their number and note the call
     editRequested = Signal(object, dict)           # lead, {field: value}
     flagRequested = Signal(object)                 # lead
     deleteRequested = Signal(object)               # lead
@@ -678,6 +708,7 @@ class PersonPanel(QWidget):
         """Draw one person's profile, or nothing for None. The tab the owner
         was on stays."""
         self.view = view
+        self._seq_btn.setVisible(plan_gate.allows("sequences"))   # here: the plan can arrive after the panel
         for lay in list(self._pages.values()) + [self.left_lay]:
             _clear(lay)
         if view is None:
@@ -804,7 +835,7 @@ class PersonPanel(QWidget):
             self.mobile_checked = _label(i18n.t("No mobile found · checked {when}").format(
                 when=evidence.when(mobiles.checked_on(lead)) or i18n.t("recently")), "pMuted")
             col.addWidget(self.mobile_checked)
-        elif mobiles.needs_mobile(lead):
+        elif mobiles.can_ask(lead) or mobiles.needs_name_first(lead):
             self.find_mobile = _link(i18n.t("Get mobile number…"),
                                      lambda: self.enrichRequested.emit(self.view.row, ["mobile"]))
             col.addWidget(self.find_mobile)
@@ -813,6 +844,10 @@ class PersonPanel(QWidget):
                 self.find_mobile.setEnabled(False)
                 self.find_mobile.setToolTip(why_not)
                 note = _label(why_not, "pMuted")
+                note.setWordWrap(True)
+                col.addWidget(note)
+            elif mobiles.needs_name_first(lead):
+                note = _label(i18n.t("Opens their full name first, then looks up the number."), "pMuted")
                 note.setWordWrap(True)
                 col.addWidget(note)
         # Where they work now, once "Check who's moved" asked (prospector/moved.py, 3-Dec-2026).
@@ -843,7 +878,7 @@ class PersonPanel(QWidget):
             # Asked, and the answer was not sure enough to call: said, not offered (and charged) again this month.
             col.addWidget(_label(i18n.t("Couldn't confirm where they work now · checked {when}").format(
                 when=checked), "pMuted"))
-        elif _moved.can_check(lead):
+        elif _moved.can_check(lead) and plan_gate.allows("list_check"):
             self.check_moved = _link(i18n.t("Check if they've moved…"),
                                      lambda: self.enrichRequested.emit(self.view.row, ["moved"]))
             col.addWidget(self.check_moved)
@@ -888,11 +923,15 @@ class PersonPanel(QWidget):
         grid.addWidget(_label(", ".join(lists) or i18n.t("None"),
                               "pVal" if lists else "pMuted"), r, 1)
         r += 1
-        fit = getattr(lead, "fit_score", 0) or 0
-        grid.addWidget(_label(i18n.t("Fit"), "pKey", wrap=False), r, 0, Qt.AlignTop)
-        grid.addWidget(_label(f"{fit:g} / 100" + (f" · {lead.fit_reason}" if lead.fit_reason
-                                                  else "")), r, 1)
-        r += 1
+        if plan_gate.allows("research"):
+            fit = getattr(lead, "fit_score", 0) or 0
+            grid.addWidget(_label(i18n.t("Match score"), "pKey", wrap=False), r, 0, Qt.AlignTop)
+            score = _WrapLabel(f"{fit:g} / 100" + (f" · {_score_reason(lead)}" if lead.fit_reason else ""))
+            score.setObjectName("pVal")
+            score.setTextFormat(Qt.PlainText)
+            score.setWordWrap(True)
+            grid.addWidget(score, r, 1)
+            r += 1
         latest = next((a["at"] for a in activities(view) if a["at"]), "")
         grid.addWidget(_label(i18n.t("Last activity"), "pKey", wrap=False), r, 0)
         grid.addWidget(_label(evidence.when(latest) or i18n.t("None yet"),
@@ -901,6 +940,16 @@ class PersonPanel(QWidget):
         if view.contact is not None:
             grid.addWidget(_label(i18n.t("Saved"), "pKey", wrap=False), r, 0)
             grid.addWidget(_label(evidence.when(view.contact.saved_at)), r, 1)
+            r += 1
+        for key, value in list(_own_fields(view).items())[:_OWN_FIELDS_MAX]:
+            for column, (text, style) in enumerate(((key, "pKey"), (value, "pVal"))):
+                cell = _WrapLabel(_text(text))
+                cell.setObjectName(style)
+                cell.setTextFormat(Qt.PlainText)
+                cell.setWordWrap(True)
+                if not column:
+                    cell.setFixedWidth(_OWN_NAME_W)
+                grid.addWidget(cell, r, column, Qt.AlignTop)
             r += 1
         grid.setColumnStretch(1, 1)
         col.addLayout(grid)
@@ -1063,18 +1112,18 @@ class PersonPanel(QWidget):
             verdict = str(getattr(view.row, "verdict", "") or "").upper()
             col.addWidget(_label(i18n.t("{verdict} · {score} / 100").format(
                 verdict=verdict, score=getattr(view.row, "score", 0))))
-            why = _text(getattr(view.row, "summary", "")) or _text(view.lead.fit_reason)
+            why = _text(getattr(view.row, "summary", "")) or _text(_score_reason(view.lead))
             if why:
                 col.addWidget(_label(why, "pMuted"))
             lay.addWidget(box)
-        if view.status == UNQUALIFIED:
+        if view.status == UNQUALIFIED and plan_gate.allows("research"):
             box, col = _widget(i18n.t("Qualification"))
             col.addWidget(_label(i18n.t("Not qualified yet. Prism found this person but "
                                         "hasn't researched them or drafted an e-mail.")))
             col.addWidget(_link(i18n.t("Qualify contact…"),
                                 lambda: self.enrichRequested.emit(self.view.row, ["qualify"])))
             lay.addWidget(box)
-        elif view.status in RETRYABLE:
+        elif view.status in RETRYABLE and plan_gate.allows("research"):
             why = _text(getattr(view.row, "note", "")) or i18n.t("The qualify pass failed.")
             box, col = _widget(i18n.t("Qualification"))
             col.addWidget(_label(i18n.t("Couldn't be qualified: {why}").format(why=why)))
@@ -1204,6 +1253,10 @@ class PersonPanel(QWidget):
         lay, draft = self._pages["sequences"], view.draft
         opener = (getattr(draft, "body", "") if draft is not None else "") or \
             getattr(view.row, "opener", "") or ""
+        if not plan_gate.allows("sequences"):
+            lay.addWidget(_label(plan_gate.locked_message("sequences"), "pMuted"))
+            lay.addStretch(1)
+            return
         if not opener:
             lay.addWidget(_label(i18n.t("Not in a sequence. Qualify them to draft an "
                                         "e-mail, or add them to a sequence."), "pMuted"))
@@ -1251,13 +1304,15 @@ class PersonPanel(QWidget):
             ("mobile", _mobile_why_not() or i18n.t(
                 "Mobile — their own mobile number (Exa first, then other sources; "
                 "a credit only for a number found)"),
-             mobiles.needs_mobile(lead) and not _mobile_why_not()),
+             (mobiles.can_ask(lead) or mobiles.needs_name_first(lead)) and not _mobile_why_not()),
             ("company", i18n.t("Company — website, size, revenue and HQ (one Exa search)"),
              bool(_text(lead.company) or _extra(lead, "website"))),
             ("qualify", i18n.t("Qualify — research, score and draft an opener (Groq and "
                                "one news search)"), view.status in RETRYABLE),
         )
         for key, text, can in choices:
+            if key == "qualify" and not plan_gate.allows("research"):
+                continue
             row, cb, words = _check_row(text)
             cb.setEnabled(bool(can))
             words.setObjectName("pVal" if can else "pMuted")
@@ -1341,10 +1396,8 @@ class PersonPanel(QWidget):
             QDesktopServices.openUrl(QUrl(f"mailto:{email}"))
 
     def _call(self) -> None:
-        phone = _text(self.view.lead.phone) if self.view is not None else ""
-        if phone:
-            QDesktopServices.openUrl(QUrl("tel:" + "".join(ch for ch in phone
-                                                           if ch.isdigit() or ch == "+")))
+        if self.view is not None and _text(self.view.lead.phone):
+            self.callRequested.emit(self.view.lead)
 
     def _save(self) -> None:
         if self.view is not None:

@@ -33,6 +33,8 @@ import functools
 import re
 from dataclasses import dataclass, field
 
+from . import industries
+
 SCHEMA = 1
 
 # Facets that hold typed / picked values with an include and an exclude side,
@@ -189,18 +191,21 @@ REASONS = {
 }
 
 # Typeahead starters the panel offers before the richer lookups are wired in.
-INDUSTRY_SUGGESTIONS = (
-    "Automobile", "Auto Components", "Tyre", "Steel Manufacturing", "Die Casting",
-    "Aerospace & MRO", "Defense", "Electrical & Electronics",
-    "Warehousing & Logistics", "Mining", "Pharmaceuticals", "Chemicals", "FMCG",
-    "Food Processing", "Textiles", "Cement", "Oil & Gas", "Power & Utilities",
-    "Renewable Energy", "Construction", "Real Estate", "Packaging",
-    "Plastics & Polymers", "Glass", "Paper & Pulp", "Machinery & Equipment",
-    "Semiconductors", "Medical Devices", "Consumer Electronics", "Retail",
-    "E-commerce", "SaaS", "IT Services", "Telecom", "Banking", "Insurance",
-    "Healthcare", "Education", "Hospitality", "Shipping & Ports", "Railways",
-    "Agriculture",
-)
+INDUSTRY_SUGGESTIONS = industries.NAMES
+# Apollo has no industry field: the name is typed into its keyword search, which wants EVERY word, so "Plastics &
+# Polymers" found 1 CEO in India where "plastics" found 51 (counted 28-Dec-2026). Each of these is searched on its own.
+INDUSTRY_WORDS = industries.WORDS
+
+
+def industry_words(label: str) -> list:
+    """The words one industry is searched under in a keyword search. A name typed by hand is split at "&"."""
+    label = " ".join(str(label or "").split())
+    for name, words in INDUSTRY_WORDS.items():
+        if name.lower() == label.lower():
+            return [label if w == label.lower() else w for w in words]
+    return [p for p in (x.strip() for x in label.split("&")) if p] or [label]
+
+
 TITLE_SUGGESTIONS = (
     "Head of Digital Transformation", "Industry 4.0 Head", "IIoT Head",
     "Automation Head", "Smart Manufacturing Head",
@@ -211,6 +216,18 @@ TITLE_SUGGESTIONS = (
     "Chief Technology Officer", "Chief Information Officer", "Managing Director",
     "General Manager", "Vice President Operations", "Director of Engineering",
     "Maintenance Head", "Quality Head", "Purchase Head", "Projects Head", "Founder",
+    "Owner", "Co-Founder", "Proprietor", "Partner", "Director", "Executive Director", "Chairman", "President",
+    "CEO", "CTO", "CFO", "COO", "CIO", "Chief Financial Officer", "Chief Marketing Officer",
+    "Chief Human Resources Officer", "Plant Manager", "Factory Manager", "Works Manager", "Production Manager",
+    "Operations Manager", "Purchase Manager", "Procurement Manager", "Procurement Head", "Sourcing Manager",
+    "Supply Chain Manager", "Stores Manager", "Warehouse Manager", "Logistics Manager", "Quality Manager",
+    "Quality Assurance Manager", "Maintenance Manager", "Engineering Manager", "Design Head", "Design Engineer",
+    "Project Manager", "R&D Head", "Sales Manager", "Sales Head", "Business Development Manager",
+    "Marketing Manager", "Marketing Head", "Export Manager", "Finance Manager", "Finance Head",
+    "Accounts Manager", "Chartered Accountant", "HR Manager", "HR Head", "IT Manager", "IT Head",
+    "Software Engineer", "Product Manager", "Administration Manager", "Safety Officer", "EHS Head",
+    "Electrical Engineer", "Mechanical Engineer", "Production Engineer", "Merchandiser", "Store Owner",
+    "Dealer", "Distributor", "Consultant", "Principal", "Architect", "Doctor",
 )
 LOCATION_SUGGESTIONS = (
     "North America", "Europe", "Middle East", "Asia Pacific", "Southeast Asia",

@@ -284,13 +284,49 @@ class PlacesAreRead(_PanelCase):
                 self.assertEqual(ed.input.text(), "")
         self.assertEqual(self.changes.n, 0)
 
-    def test_text_that_is_no_place_adds_nothing_and_says_so(self):
-        ed = self.enter("locations", "Xqzzy")
+    def test_a_list_of_things_that_are_no_place_adds_nothing_and_says_so(self):
+        ed = self.enter("locations", "Xqzzy, Wvvvk")
         self.assertEqual(self.p.active_count(), 0)
         self.assertEqual(self.changes.n, 0)
-        self.assertEqual(ed.input.text(), "Xqzzy")               # left to correct
-        self.assertEqual(ed.hint.text(), "Not a place Prism knows: Xqzzy")
+        self.assertEqual(ed.input.text(), "Xqzzy, Wvvvk")         # left to correct
+        self.assertEqual(ed.hint.text(), "Not a place Prism knows: Xqzzy, Wvvvk")
         self.assertFalse(ed.hint.isHidden())
+
+    # 22-Dec-2026: an area the map has never heard of ("sama savli", a GIDC estate) is the owner's own place.
+    def test_an_area_the_map_does_not_know_is_offered_as_the_owners_own_place(self):
+        self.type_in("locations", "sama sawli")
+        self.assertEqual(self.rows("locations")[0], ("Sama Sawli", "Add \u201cSama Sawli\u201d as your own place"))
+        self.assertEqual(self.editor("locations").hint.text(),
+                         "Not on Prism's map: it will match profiles that name it")
+
+    def test_enter_keeps_the_owners_own_place_as_typed(self):
+        self.enter("locations", "sama sawli")
+        self.assertEqual(self.p.spec().locations.include, ["Sama Sawli"])
+        self.assertEqual(self.changes.n, 1)
+
+    def test_a_typo_of_a_known_place_is_still_corrected_not_kept(self):
+        self.enter("locations", "ger")
+        self.assertEqual(self.p.spec().locations.include, ["Germany"])
+        self.enter("locations", "Indai")
+        self.assertNotIn("Indai", self.p.spec().locations.include)
+
+    def test_any_is_no_filter_not_an_industry_called_any(self):
+        for name in ("industries", "job_titles"):
+            with self.subTest(name=name):
+                ed = self.enter(name, "any")
+                self.assertEqual(self.p.active_count(), 0)
+                self.assertEqual(ed.input.text(), "")
+        self.assertEqual(self.changes.n, 0)
+
+    def test_two_letters_are_never_a_place(self):
+        self.enter("locations", "zq")
+        self.assertEqual(self.p.active_count(), 0)
+
+    def test_the_owners_own_place_matches_profiles_that_name_it(self):
+        from prospector import places
+        self.assertTrue(places.matches("Sama Savli Road, Vadodara, India", "sama sawli") is False)
+        self.assertTrue(places.matches("Sama, Savli Road, Vadodara", "savli road"))
+        self.assertFalse(places.matches("Mumbai, India", "savli road"))
 
     def test_a_sentence_moves_an_included_place_to_excluded(self):
         self.p.set_spec({"locations": {"include": ["India", "Germany"]}})
@@ -837,6 +873,16 @@ class Suggestions(unittest.TestCase):
         self.assertIn("Plant Head", heads)
         self.assertEqual(FP.static_suggest("company_hq", "ger")[:2], ["Germany", "Nigeria"])
         self.assertEqual(FP.static_suggest("companies", "acme"), [])
+
+    def test_enter_takes_the_industry_tag_a_half_or_misspelt_word_meant(self):
+        for typed, meant in (("plas", "Plastics & Polymers"), ("pharmacutical", "Pharmaceuticals"),
+                             ("garments", "Apparel & Fashion"), ("glass", "Glass"),
+                             ("hydraulics", "hydraulics")):
+            p = FP.FilterPanel()
+            editor = p._sections["industries"].editor
+            editor.input.setText(typed)
+            editor.input.returnPressed.emit()
+            self.assertEqual(p._spec.industries.include, [meant], typed)
 
     def test_save_search_asks_and_is_not_an_edit(self):
         p = FP.FilterPanel()

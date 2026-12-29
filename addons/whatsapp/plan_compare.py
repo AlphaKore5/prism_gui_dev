@@ -1,6 +1,6 @@
 """WhatsApp plans, as AiSensy shows them (the owner, 27-Nov-2026: "build all of it like aisensy").
 
-  PlanCompareDialog   every tier side by side — price (monthly, quarterly or yearly), limits and features — then the
+  PlanCompareDialog   every tier side by side — price (monthly, or in all for 6 or 12 months), limits and features — then the
                       add-ons bought on top of any plan, with "Ask for this" on each. The catalogue is prism-wa's own
                       (usage/plan → "catalogue"), so a price or a limit changes in one place on the server.
   UpgradePrompt       what a locked feature shows: why it was refused, which plan or add-on has it, and the way there.
@@ -21,13 +21,13 @@ from dialogs.base import PrismDialog
 from widgets import controls as C
 from widgets import icons
 
-CYCLES = (("monthly", "Monthly"), ("quarterly", "Quarterly"), ("yearly", "Yearly"))
+CYCLES = (("monthly", "Monthly"), ("half_yearly", "6 months"), ("yearly", "12 months"))
 PLAN_REASONS = ("plan_feature", "plan_limit")
 
 
 def cycle_names() -> dict:
     """Literal i18n.t calls, so the extractor sees every word."""
-    return {"monthly": i18n.t("Monthly"), "quarterly": i18n.t("Quarterly"), "yearly": i18n.t("Yearly")}
+    return {"monthly": i18n.t("Monthly"), "half_yearly": i18n.t("6 months"), "yearly": i18n.t("12 months")}
 
 
 def rupees(n) -> str:
@@ -36,17 +36,17 @@ def rupees(n) -> str:
     return rs(n)
 
 
-def price_text(price, cycle: str = "monthly", discounts: dict = None) -> str:
-    """"₹1,500 / month", "₹2,880 / month, billed yearly", "Free" or "Talk to us"."""
+def price_text(price, cycle: str = "monthly", totals: dict = None) -> str:
+    """"Rs 1,250 / month", "Rs 13,000 for 12 months", "Free" or "Talk to us". A plan with no total for a longer term
+    (or an older server) shows its monthly price."""
     if price is None:
         return i18n.t("Talk to us")
     if not price:
         return i18n.t("Free")
-    off = int((discounts or {}).get(cycle) or 0)
-    monthly = price * (100 - off) / 100.0
-    if cycle == "monthly" or not off:
-        return i18n.t("{p} / month").format(p=rupees(monthly))
-    return i18n.t("{p} / month, billed {c}").format(p=rupees(monthly), c=cycle_names()[cycle].lower())
+    total = (totals or {}).get(cycle)
+    if cycle == "monthly" or not total:
+        return i18n.t("{p} / month").format(p=rupees(price))
+    return i18n.t("{p} for {c}").format(p=rupees(total), c=cycle_names()[cycle].lower())
 
 
 def limit_text(key: str, value) -> str:
@@ -101,9 +101,7 @@ class PlanCompareDialog(PrismDialog):
         self.cycle = "monthly"
         self.asked: list = []
 
-        chips = C.FilterChips([(k, cycle_names()[k] + (" · −%d%%" % (self.catalogue.get("billing_discount") or {}).get(k, 0)
-                                                     if (self.catalogue.get("billing_discount") or {}).get(k) else ""))
-                               for k, _ in CYCLES], "monthly")
+        chips = C.FilterChips([(k, cycle_names()[k]) for k, _ in CYCLES], "monthly")
         chips.changed.connect(self._set_cycle)
         self.chips = chips
         self.body.addWidget(chips)
@@ -139,7 +137,6 @@ class PlanCompareDialog(PrismDialog):
         ui.clear(self.addon_rows)
         cat = self.catalogue
         tiers = cat.get("tiers") or []
-        discounts = cat.get("billing_discount") or {}
         self.ask_buttons = {}
         order = [t.get("plan") for t in tiers]
         here = order.index(self.current) if self.current in order else -1
@@ -148,7 +145,7 @@ class PlanCompareDialog(PrismDialog):
             head = C.label(t.get("label", ""), level="CARD_TITLE")
             self.grid.addWidget(head, 0, c)
             self.grid.addWidget(C.label(t.get("tagline", ""), level="META", colour=theme.NEUTRAL[600], wrap=True), 1, c)
-            self.grid.addWidget(C.label(price_text(t.get("price"), self.cycle, discounts), level="SUPPORT", weight=700, wrap=True), 2, c)
+            self.grid.addWidget(C.label(price_text(t.get("price"), self.cycle, t.get("totals")), level="SUPPORT", weight=700, wrap=True), 2, c)
             if mine:
                 self.grid.addWidget(C.Pill(i18n.t("Your plan"), "accent"), 3, c, alignment=Qt.AlignLeft)
             elif c - 1 < here:

@@ -271,25 +271,32 @@ class LayoutStates(unittest.TestCase):
         c = CK.LeadsCockpit()
         panel = QWidget()
         c.set_search_panel(panel)
-        self.assertIs(panel.parentWidget(), c._rail.widget())
+        self.assertIs(panel.parentWidget(), c._rail_scroll.widget())
 
     def test_find_new_people_mounts_under_the_filters(self):
         c = CK.LeadsCockpit()
         filters, find = QWidget(), QWidget()
         c.set_search_panel(filters)
         c.set_find_panel(find)
-        self.assertIs(find.parentWidget(), c._rail.widget())
+        # 21-Dec-2026 (the team: on a laptop Find new people sat below the fold): it is in a footer UNDER the
+        # scrolling filters, so it is on screen however many filters are open.
+        self.assertEqual(find.parentWidget().objectName(), "leadsRailFoot")
+        self.assertFalse(c._rail_scroll.isAncestorOf(find))
+        self.assertIs(find.parentWidget().parentWidget(), c._rail)
         self.assertGreaterEqual(c._find_slot.indexOf(find), 0)
         self.assertEqual(c._search_slot.indexOf(find), -1)
-        rail = c._rail.widget().layout()
+        rail = c._rail_scroll.widget().layout()
         # Total / Net New / Saved over the filters, Find new people under them.
         # Between the tabs and the filters, the "N removed · Restore" line
         # (23-Sep-2026: Remove) — hidden while nobody is removed.
         self.assertIs(rail.itemAt(0).widget(), c._tabs_frame)
         self.assertIs(rail.itemAt(1).widget(), c._removed_link)
         self.assertTrue(c._removed_link.isHidden())
-        self.assertIs(rail.itemAt(2).layout(), c._search_slot)
-        self.assertIs(rail.itemAt(3).layout(), c._find_slot)
+        # Then "Do not contact" (suppression.py): always there, because an empty list is still
+        # where an owner goes to add someone who asked to stop.
+        self.assertIs(rail.itemAt(2).widget(), c._dnc_link)
+        self.assertFalse(c._dnc_link.isHidden())
+        self.assertIs(rail.itemAt(3).layout(), c._search_slot)
 
 
 class TableFeel(unittest.TestCase):
@@ -912,9 +919,9 @@ class WorkbenchAndPanel(_Workbench):
 
     def test_the_filters_and_find_new_people_live_in_the_people_rail(self):
         wb = self._WB.LeadsWorkbench({"exa_api_key": "k"})
-        rail = wb._cockpit.leads._rail.widget()
-        self.assertIs(wb._filters.parentWidget(), rail)
-        self.assertIs(wb._find_panel.parentWidget(), rail)
+        leads = wb._cockpit.leads
+        self.assertIs(wb._filters.parentWidget(), leads._rail_scroll.widget())
+        self.assertIs(wb._find_panel.parentWidget().parentWidget(), leads._rail)   # the footer, not the scroll
         self.assertEqual(wb._prepare.text(), "Find new people")
         self.assertTrue(wb._prepare_all.isHidden())      # Research with AI's, not the rail's
         self.assertEqual(len(wb.action_buttons()), 2)
@@ -958,6 +965,7 @@ class _FakeSourceWorker:
         self.blocked = _FakeSignal()        # Apollo's plan/scope refusal
         self.companiesAsked = _FakeSignal()  # a group of an import's companies asked
         self.nothingNew = _FakeSignal()     # the search ran and found nobody new (5-Dec-2026)
+        self.partial = _FakeSignal()        # the people found so far, while it runs (28-Dec-2026)
         _FakeSourceWorker.made.append(self)
 
     def start(self):
@@ -1004,7 +1012,7 @@ class LeadFiltersInTheWorkbench(_Workbench):
         self.assertNotIn("Nigeria", got)            # no mid-word matches beside places
         with mock.patch("prospector.places.suggest", side_effect=RuntimeError("gone")):
             self.assertIn("Germany", self._WB._suggest("company_hq", "ger"))
-        self.assertEqual(self._WB._suggest("job_titles", "plant"), ["Plant Head"])
+        self.assertEqual(self._WB._suggest("job_titles", "plant"), ["Plant Head", "Plant Manager"])
 
     def test_prepare_needs_someone_to_look_for(self):
         from prospector.filters import SearchSpec
@@ -2728,7 +2736,10 @@ class SelectionAcrossPages(_Workbench):
         self.assertEqual(ck._bulk_select.all_btn.text(), "Select all (60)")
         self.assertEqual(ck.selected(), [])                 # opening ticks nothing
 
-    def test_a_new_search_starts_with_nobody_picked_a_sort_or_page_keeps_them(self):
+    def test_a_sort_page_or_filter_keeps_the_ticks_still_in_the_result_and_drops_the_rest(self):
+        # Changed 21-Dec-2026 (rule 8): this pinned "a changed filter or search un-ticks everyone", which is what the team
+        # reported as a fault -- a filter tweak lost ten ticked people who were still on the page. Whoever stays in the
+        # result stays ticked; whoever leaves it cannot, or an action would reach people nobody can see.
         wb = self._WB.LeadsWorkbench({})
         self._held(wb)
         ck = wb._cockpit.leads
@@ -2737,10 +2748,9 @@ class SelectionAcrossPages(_Workbench):
         self.assertEqual(len(ck.selected()), 1)
         wb._on_page(1)
         self.assertEqual(len(ck.selected()), 1)
-        wb._filters.set_spec({"job_titles": {"include": ["Plant Head"]}})
-        self.assertEqual(ck.selected(), [])
-        ck._table.item(0, 0).setCheckState(Qt.Checked)
-        wb._on_query("person 0")
+        wb._filters.set_spec({"job_titles": {"include": ["Plant Head"]}})   # everyone is a Plant Head: still there
+        self.assertEqual(len(ck.selected()), 1)
+        wb._on_query("person 59")                                           # not them: out of the result
         self.assertEqual(ck.selected(), [])
 
     def test_every_action_gets_everyone_picked_on_every_page(self):
@@ -4565,7 +4575,8 @@ class PointAtMeWorkspace(unittest.TestCase):
         self.ws.leads._set_view("table")        # the column keys are the table's; the list, the default, has none (see the cockpit tests)
         t = self.ws.help_targets()
         for i, key in enumerate(_TAB_KEYS):
-            self.assertIs(t[key], self.ws._tabs[i])
+            # A tab kept behind More (21-Dec-2026) is pointed at through More.
+            self.assertIs(t[key], self.ws._more if self.ws._tabs[i].isHidden() else self.ws._tabs[i])
         self.assertIs(t["table"], self.ws.leads._table)
         self.assertIs(t["col_fit"][0], self.ws.leads._head)
         self.assertEqual(sorted(t), sorted(_COCKPIT_KEYS + _TAB_KEYS))
@@ -4649,6 +4660,10 @@ class PointAtMeWorkbench(_Workbench):
         and the facets were still walked."""
         from addons.leads import tour as T
         wb = self._wb({"exa_api_key": "already-set"})
+        # A laptop-sized window, laid out: Find new people sits in the rail's footer (21-Dec-2026), whose place comes
+        # from the layout and not from a scroll position, and an unshown 640x480 default has none to give.
+        wb.resize(1300, 800)
+        wb.layout().activate()
         self._finished(wb)
         ws, ck, fp = wb._cockpit, wb._cockpit.leads, wb._filters
 

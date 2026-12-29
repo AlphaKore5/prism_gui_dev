@@ -139,6 +139,11 @@ def keys_of(lead) -> frozenset:
         profile = norm_profile(link)
         if profile:
             keys.add("u:" + profile)
+    # A Hunter row has no id that lasts between searches: its half name at that website stands for it, and stays
+    # on the person after they are opened.
+    half = str(extra.get("hunter_key") or "").strip()
+    if half:
+        keys.add("h:" + half)
     apollo_id = str(extra.get("apollo_id") or "").strip()
     if apollo_id:
         keys.add("a:" + apollo_id)

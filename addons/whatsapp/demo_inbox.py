@@ -14,7 +14,7 @@ from addons.whatsapp.license_client import PlatformError
 
 NOW = lambda: datetime.now(timezone.utc)                                              # noqa: E731
 ISO = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")                                      # noqa: E731
-_ROUTES = ("inbox/threads", "inbox/thread", "messages/send_text")
+_ROUTES = ("inbox/threads", "inbox/thread", "messages/send_text", "inbox/assist")
 
 
 def _ts(text: str):
@@ -40,6 +40,25 @@ def _last_in(thread: list):
     return max(stamps) if stamps else None
 
 
+_SOCIAL_CHATS = (("messenger", "cs1", "Hetal Mehta", "", "Do you deliver to Surat?", 5), ("instagram", "cs2", "Dhruv Vyas", "dhruv.v", "Price of the gift box?", 5),
+                 ("instagram", "cs3", "Jiya Parekh", "jiya.p", "Is the gift box still available?", 72 * 60))      # three days old: under History, a person can still reply (Human Agent)
+
+
+def _social(p: dict, s: dict) -> None:
+    """Once the demo has Messenger or Instagram connected (Settings, Instagram and Messenger), the chats of each connected kind appear in the Inbox. Disconnecting takes them away."""
+    kinds = {a["kind"] for a in ((p.get("social") or {}).get("accounts") or [])}
+    for kind, cid, name, handle, text, minutes in _SOCIAL_CHATS:
+        have = any(c["id"] == cid for c in s["conversations"])
+        if kind in kinds and not have:
+            s["contacts"].append({"id": "k-" + cid, "name": name, "phone": "", "handle": handle, "tags": [], "opt_out": False})
+            s["conversations"].append({"id": cid, "contact_id": "k-" + cid, "channel": kind})
+            s["threads"][cid] = [{"direction": "in", "sender": "customer", "text": text, "created_at": ISO(NOW() - timedelta(minutes=minutes)), "status": None, "msg_type": "text"}]
+        elif kind not in kinds and have:
+            s["conversations"] = [c for c in s["conversations"] if c["id"] != cid]
+            s["contacts"] = [k for k in s["contacts"] if k["id"] != "k-" + cid]
+            s["threads"].pop(cid, None)
+
+
 def _row(c: dict, p: dict, s: dict, a: dict, me: str, masked: bool) -> dict:
     thread = s["threads"].get(c["id"]) or []
     contact = next((k for k in s["contacts"] if k["id"] == c["contact_id"]), {})
@@ -54,7 +73,8 @@ def _row(c: dict, p: dict, s: dict, a: dict, me: str, masked: bool) -> dict:
             "contact_phone": ("*" * max(len(phone) - 4, 0) + phone[-4:]) if masked else phone, "opt_out": bool(contact.get("opt_out")),
             "blocked": False, "tags": list(contact.get("tags") or []), "last_text": last.get("text", ""),
             "last_direction": last.get("direction", ""), "last_type": "text",
-            "window_open": bool(last_in and NOW() - last_in < timedelta(hours=24)), "channel": "whatsapp"}
+            "window_open": bool(last_in and NOW() - last_in < timedelta(hours=24)), "channel": c.get("channel") or "whatsapp",
+            "handle": contact.get("handle") or ""}
 
 
 def _visible(row: dict, role: str, me: str) -> bool:
@@ -83,15 +103,27 @@ def handle(route: str, d: dict, p: dict, s: dict):
     from addons.whatsapp import demo_media
     demo_media.seed_threads(p, s)
     me = d.get("agent_id") or d.get("by_agent_id") or "a1"
+    _social(p, s)
     agent = next((x for x in a["agents"] if x["id"] == me), a["agents"][0])
     masked = bool(agent.get("masked") and agent["role"] == "agent")
 
+    if route == "inbox/assist":                    # canned answers: the demo has no model, and says so in the text
+        act = d.get("action")
+        if act == "summarize":
+            return {"action": act, "text": "- Asked about delivery and the charge for 20 kg\n- We said 2 days; the charge is still open\n(Demo text, not written by AI.)"}
+        if act == "suggest":
+            return {"action": act, "text": "Thanks for waiting. The charge for 20 kg is Rs 180, delivered in 2 days. Shall I book it? (Demo text.)"}
+        if act == "translate":
+            return {"action": act, "text": "[%s] %s" % (d.get("language"), d.get("text"))}
+        return {"action": act, "text": (d.get("text") or "").strip().capitalize() + " (rewritten, demo)"}
     if route == "inbox/threads":
         rows = [_row(c, p, s, a, me, masked) for c in s["conversations"]]
         rows = [r for r in rows if _visible(r, agent["role"], me) and _window_ok(r, d.get("window"))]
         term = (d.get("search") or "").strip().lower()
         if term:
-            rows = [r for r in rows if term in (r["contact_name"] + " " + r["contact_phone"] + " " + r["last_text"]).lower()]
+            rows = [r for r in rows if term in (r["contact_name"] + " " + r["contact_phone"] + " " + r["handle"] + " " + r["last_text"]).lower()]
+        if d.get("channel"):
+            rows = [r for r in rows if r["channel"] == d["channel"]]
         if d.get("filter"):
             keep = {x["id"] for x in demo_book._filtered(p, s, d["filter"])}
             rows = [r for r in rows if r["contact_id"] in keep]

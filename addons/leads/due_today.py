@@ -128,12 +128,13 @@ def due_items(contacts, today: Optional[date] = None, quiet_days: int = QUIET_DA
 
 
 class DueTodayPage(QWidget):
-    """The list. It sends nothing: Open shows the person, Done ticks a task off."""
+    """The list. Open shows the person, Done ticks a task off, Send touch hands a due sequence touch to the workbench."""
 
     openRequested = Signal(object)                 # the lead
     taskDoneRequested = Signal(object, str, bool)  # lead, task id, done
     dealOpenRequested = Signal(object)             # the deals.Deal
     touchCopied = Signal(object)                   # the lead, after its drafted touch went to the clipboard
+    sendTouchesRequested = Signal(list)            # [sequences.Enrolment]: Send touch / Send due touches (the workbench asks first)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -150,6 +151,10 @@ class DueTodayPage(QWidget):
         hl.addWidget(C.label(i18n.t("Due today"), level="SECTION", weight=400))
         self.summary = C.label("", level="SUPPORT", colour=theme.NEUTRAL[600], wrap=True)
         hl.addWidget(self.summary)
+        # One press for every touch that has fallen due, in place of copying each into a mail (21-Dec-2026, the team).
+        self.send_btn = C.button(i18n.t("Send due touches"), "primary", on_click=self._send_all)
+        self.send_btn.hide()
+        hl.addWidget(self.send_btn, 0, Qt.AlignLeft)
         outer.addWidget(head)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -179,9 +184,27 @@ class DueTodayPage(QWidget):
         self.list.setVisible(bool(self._items))
         self.empty.setVisible(not self._items)
         n = len(self._items)
-        self.summary.setText(i18n.t("Nothing needs you right now.") if not n else
-                             (_plural(n, "One thing needs you. Nothing here sends by itself.",
-                                      "{n} things need you. Nothing here sends by itself.")))
+        touches = self._sendable_touches()
+        self.send_btn.setVisible(bool(touches))
+        self.send_btn.setText(i18n.t("Send due touches") if len(touches) != 1 else i18n.t("Send the due touch"))
+        if touches:
+            self.summary.setText(_plural(n, "One thing needs you. A touch goes out only when you press Send.",
+                                         "{n} things need you. A touch goes out only when you press Send."))
+        else:
+            self.summary.setText(i18n.t("Nothing needs you right now.") if not n else
+                                 (_plural(n, "One thing needs you. Nothing here sends by itself.",
+                                          "{n} things need you. Nothing here sends by itself.")))
+
+    def _sendable_touches(self) -> list:
+        """The due touches that have an address to go to."""
+        return [it.touch for it in self._items
+                if it.kind == "touch" and it.touch is not None and it.touch.next_step is not None
+                and (getattr(it.contact.lead, "email", "") or "").strip()]
+
+    def _send_all(self) -> None:
+        touches = self._sendable_touches()
+        if touches:
+            self.sendTouchesRequested.emit(touches)
 
     def _row(self, idx: int, it: DueItem) -> QWidget:
         if it.kind == "deal":
@@ -191,7 +214,12 @@ class DueTodayPage(QWidget):
             row.clicked.connect(lambda _i, d=it.deal: self.dealOpenRequested.emit(d))
             return row
         lead = it.contact.lead
-        actions = [(i18n.t("Open"), True, lambda _=False, l=lead: self.openRequested.emit(l))]
+        has_address = bool((getattr(lead, "email", "") or "").strip())
+        sends = it.kind == "touch" and has_address
+        actions = [(i18n.t("Open"), not sends, lambda _=False, l=lead: self.openRequested.emit(l))]
+        if sends:
+            actions.insert(0, (i18n.t("Send touch"), True,
+                               lambda _=False, e=it.touch: self.sendTouchesRequested.emit([e])))
         if it.kind == "touch":
             actions.append((i18n.t("Copy touch"), False, lambda _=False, e=it.touch: self.copy_touch(e)))
         if it.kind == "task":

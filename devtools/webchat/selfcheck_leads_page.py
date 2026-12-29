@@ -180,14 +180,14 @@ def part_work(page, url):
     assert page.get_by_text("1 selected").count(), "a control behind a question was pressed"
     B("Yes", dialog()).click(); count(13); B("Undo").click(); count(14)
     # stage from the More menu; export comes down as a file and no folder of ours is named
-    rows.filter(has_text="Asha Patel").locator("input").click(); B("More").click(); page.locator(".menu button", has_text="Replied").click()
+    rows.filter(has_text="Asha Patel").locator("input").click(); page.get_by_text("1 selected").wait_for(); page.get_by_role("button", name="More", exact=True).nth(1).click(); page.locator(".menu button", has_text="Replied").click()
     rows.filter(has_text="Asha Patel").get_by_text("Replied").wait_for()
     if not page.get_by_text("1 selected").count():
         rows.filter(has_text="Asha Patel").locator("input").click()
     with page.expect_download() as got:
         B("Export").click()
     assert b"Asha Patel" in open(got.value.path(), "rb").read()
-    dialog().wait_for(); assert home not in dialog().inner_text(), dialog().inner_text(); B("OK", dialog()).click()
+    page.get_by_text("Exported 1 lead").wait_for(); said = page.locator("main").inner_text(); assert "spaces" not in said and "/" not in said.split("Exported 1 lead")[1].split("\n")[0], said[:300]
     # the table: a row opens its person; a row that is no longer there does not
     B("Table").click(); page.locator(".k-table tbody tr").nth(5).wait_for(); shot("l4_table")
     js("() => { const e = document.querySelector('.k-table'); return ask('act', { do: 'cell', i: e._n.i, r: 0, c: 1, words: ['someone else'] }); }")

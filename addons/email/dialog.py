@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 import core_bridge as CB
 import email_config
 import i18n
+import suppression
 from widgets.loader import Loader, busy_button
 from addons.email import domaincheck, listcheck, sent_log, server_send
 from addons.email import versions as V
@@ -1086,10 +1087,9 @@ class EmailComposeDialog(PrismDialog):
                 out.append({"email": key, "name": ""})
         return out
 
-    @property
-    def recipients(self) -> list[dict]:
+    def _everyone(self) -> list[dict]:
         """The list first (it carries names), then the typed ones; one entry
-        per address."""
+        per address — before anyone is left out."""
         seen, out = set(), []
         for r in list(self._list) + self._typed():
             key = r["email"].lower()
@@ -1097,6 +1097,20 @@ class EmailComposeDialog(PrismDialog):
                 seen.add(key)
                 out.append({"email": key, "name": (r.get("name") or "").strip()})
         return out
+
+    @property
+    def recipients(self) -> list[dict]:
+        """Who this will go to: everyone named, less anyone on the do-not-contact
+        list (someone who said stop, an address that bounced for good, a company
+        the owner put there). The same list Leads' Send all keeps (suppression.py)."""
+        blocked = suppression.load()
+        return [r for r in self._everyone() if not suppression.matches(r["email"], blocked)]
+
+    @property
+    def left_out(self) -> list[dict]:
+        """The people named above who are on the do-not-contact list, so were left out."""
+        blocked = suppression.load()
+        return [r for r in self._everyone() if suppression.matches(r["email"], blocked)]
 
     def _add_list(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -1254,6 +1268,10 @@ class EmailComposeDialog(PrismDialog):
                        if n > len(self._list) else ""))
         else:
             who = i18n.t("Going to {n} people.").format(n=n)
+        skipped = len(self.left_out)
+        if skipped:
+            note = i18n.t("{n} left out — on your do-not-contact list.").format(n=skipped)
+            who = f"{who} {note}" if who else note
         self.who_label.setText(who)
         self.who_label.setVisible(bool(who))
 

@@ -63,11 +63,14 @@ class TheWorkerOnThePool(unittest.TestCase):
 
         def fake_exa(industries, roles, key, **kw):
             self.exa_calls.append(key)
-            return [person("Bo Lund", "Globex")]
+            found = person("Bo Lund", "Globex")
+            found.extra = {}                               # Exa knows no Apollo id
+            return [found]
 
         patches = [mock.patch.object(apollo, "search_people", side_effect=fake_apollo),
                    mock.patch("prospector.source.source", side_effect=fake_exa),
                    mock.patch("prospector.signals.exa_key", return_value=exa_key),
+                   mock.patch.object(G, "free_people", return_value=[]),
                    mock.patch.object(G, "ready", lambda op: self.ready if op == "apollo" else True)]
         for p in patches:
             p.start()
@@ -81,13 +84,22 @@ class TheWorkerOnThePool(unittest.TestCase):
     def names(self, got):
         return [l.name for l in got["done"][0][0].all_leads]
 
-    def test_the_pool_asks_apollo_through_the_server_and_not_exa(self):
+    def test_the_pool_asks_apollo_through_the_server(self):
+        self.apollo_answer = [person(f"Ana Ruiz{chr(65 + i)}", f"Acme{chr(65 + i)}") for i in range(25)]   # enough
+        for i, lead in enumerate(self.apollo_answer):
+            lead.extra["apollo_id"] = f"a{i}"                                   # 25 different people
         got = self.run_worker(exa_key="pool")
         self.assertEqual(got["failed"], [])
-        self.assertEqual(self.names(got), ["Ana Ruiz"])
+        self.assertEqual(len(self.names(got)), 25)
         self.assertEqual(self.apollo_calls[0]["key"], "")                      # a customer holds no Apollo key
         self.assertTrue(callable(self.apollo_calls[0]["transport"]))
-        self.assertEqual(self.exa_calls, [])
+
+    # 28-Dec-2026, the owner: Apollo is not the only one asked — the others are searched at the same time.
+    def test_exa_is_asked_alongside_apollo_and_the_two_are_one_list(self):
+        got = self.run_worker(exa_key="pool")
+        self.assertEqual(got["failed"], [])
+        self.assertCountEqual(self.names(got), ["Ana Ruiz", "Bo Lund"])
+        self.assertEqual(self.exa_calls, ["pool"])
 
     # 25-Nov-2026: the PR #18 review found the Exa backup spent credits the question before the run never named.
     # The owner kept the backup ("Keep backup, show cost"): the question now names its cost
@@ -96,13 +108,14 @@ class TheWorkerOnThePool(unittest.TestCase):
         self.apollo_answer = []
         got = self.run_worker(exa_key="pool")
         self.assertEqual(self.names(got), ["Bo Lund"])
-        self.assertTrue(any("Exa instead" in line for line in got["progress"]))
+        self.assertEqual(self.exa_calls, ["pool"])                             # once: it is already being asked
 
     def test_the_server_refusing_falls_back_to_exa(self):
         self.apollo_answer = apollo.ApolloError("You've run out of credits.")
         got = self.run_worker(exa_key="pool")
         self.assertEqual(self.names(got), ["Bo Lund"])
-        self.assertTrue(any("could not be searched" in line for line in got["progress"]))
+        # The status line names no source (the owner, 28-Dec-2026).
+        self.assertFalse([l for l in got["progress"] for src in ("Apollo", "Exa", "Hunter", "Monid") if src in l.split()])
 
     def test_a_server_that_has_not_got_apollo_is_never_asked_and_exa_is_not_searched_either(self):
         self.ready = False
@@ -138,6 +151,39 @@ class TheScreenOnThePool(_Workbench):
         gate.start()
         self.addCleanup(gate.stop)
         return wb
+
+    # 28-Dec-2026, the owner: cards appear one after another while the search is still running.
+    def test_people_show_one_by_one_while_searching_and_are_named_afterwards(self):
+        from PySide6.QtCore import QObject, Signal
+
+        class Search(QObject):
+            partial = Signal(object)
+
+        wb, search = self.bench(), Search()
+        rows = [Lead(name=f"Neil P{i}.", title="CEO", company=f"Co {i}") for i in range(3)]
+        for i, row in enumerate(rows):
+            row.extra.update({"apollo_preview": True, "apollo_id": str(i)})
+        wb._worker, wb._jobs = search, 1
+        search.partial.connect(wb._on_partial)
+        search.partial.emit(rows)
+        for shown in (1, 2, 3):
+            wb._drip_step()
+            self.assertEqual(len(wb._people), shown)
+        wb._jobs = 0
+        wb._end_live()
+        self.assertEqual(len(wb._people), 0)
+
+    # 28-Dec-2026, the owner: "it has the full name, it should show the get mobile number button".
+    def test_a_full_name_with_no_company_website_still_offers_the_mobile_number(self):
+        from prospector import mobiles
+        wb = self.bench()
+        person = Lead(name="Asha Rao", title="CEO", company="Acme Polymers")
+        self.assertFalse(mobiles.needs_mobile(person))              # no website for the other sources
+        self.assertTrue(mobiles.can_ask(person))                    # but it can be asked by name and company
+        wb._runs["s1"] = ("s1", "2026-12-28T10:00:00+05:30", [person], [])
+        wb._rebuild_pool()
+        spec = wb._cockpit.leads._spec_for(0, wb._cockpit.leads._dossiers[0])
+        self.assertIn("Get mobile number", [a[0] for a in spec.actions])
 
     def test_apollo_can_be_picked_where_the_server_has_it(self):
         wb = self.bench(ready=True)
@@ -215,9 +261,9 @@ class TheScreenOnThePool(_Workbench):
         wb = self.bench()
         wb._set_source("apollo")
         said = wb._settings_hints()
-        self.assertIn("free", said["source"])
+        self.assertIn("A search can use up to", said["source"])      # the price of the Exa pass is said
         self.assertIn("2 credits", said["source"])
-        self.assertIn("Exa takes over", said["source"])
+        self.assertIn("Several sources", said["source"])
 
     def test_the_reveal_ceiling_is_priced_in_credits(self):
         wb = self.bench()

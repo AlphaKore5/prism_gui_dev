@@ -22,7 +22,7 @@ from dataclasses import dataclass
 import core_bridge as CB
 import email_config
 import i18n
-from addons.inquiry import autoquote, documents
+from addons.inquiry import autoquote, buyer_details, customer_prices, documents, guardrail, product_terms, quote_blocks
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ def hold(row: dict, reason: str) -> None:
     row["Notes"] = ((row.get("Notes") or "") + " " + autoquote.held_note(reason)).strip()
 
 
-def pick(cfg: dict, settings: dict, new_inquiries: list, register_rows: list) -> list | None:
+def pick(cfg: dict, settings: dict, new_inquiries: list, register_rows: list, root: str = "") -> list | None:
     """The (row, plan) pairs from this check that may be quoted on their own.
     The others are noted as held on their rows.
 
@@ -54,12 +54,13 @@ def pick(cfg: dict, settings: dict, new_inquiries: list, register_rows: list) ->
         return None
     items = CB.get_quoting().load_rates(rate_path)
     register = CB.get_register()
+    rules = customer_prices.load(root) if root else []
     chosen = []
     for item in new_inquiries:
         row = register.find(register_rows, item.inquiry_no)
         if row is None or (row.get("Quotation no") or "").strip():
             continue
-        plan = autoquote.plan(row, items, getattr(item, "message", None))
+        plan = autoquote.plan(row, items, getattr(item, "message", None), rules)
         if plan.ok and row.get("Email"):
             chosen.append((row, plan))
         else:
@@ -69,12 +70,31 @@ def pick(cfg: dict, settings: dict, new_inquiries: list, register_rows: list) ->
     return chosen
 
 
+def dress(cfg: dict, row: dict, quote, asked: list, root: str) -> None:
+    """What the owner keeps for this buyer and these rate-list items: the buyer's
+    details, the product line's own terms and HSN codes, the extra blocks."""
+    buyer_details.apply(quote, row, buyer_details.recall(root, row))
+    entries = product_terms.load(root)
+    product_terms.apply(quote, product_terms.for_items(entries, asked))
+    product_terms.fill_hsn(quote.lines, asked, entries)
+    quote.blocks = quote_blocks.blocks(quote_blocks.of(cfg), asked, quote.total,
+                                       lambda v: CB.get_quoting().indian_currency(v).removesuffix(".00"))
+
+
+class Held(Exception):
+    """This one waits for a person; the text says why."""
+
+
 def write(cfg: dict, settings: dict, row: dict, plan, register_rows: list,
-          root: str, fallback_folder: str) -> tuple:
+          root: str, fallback_folder: str, approved: bool = False) -> tuple:
     """Make the quotation and put its files in the inquiry's folder.
-    Returns (quotation, the file written, the PDF or None)."""
+    Returns (quotation, the file written, the PDF or None). Raises Held, with
+    nothing written, over the amount the owner asked to look at twice."""
     quote = autoquote.build_quotation(cfg, row, register_rows, plan.lines,
                                       autoquote.numbers_in_use(root))
+    if not approved and guardrail.big_order(guardrail.of(cfg), quote.total):
+        raise Held(i18n.t("the total is above the amount you asked to check before sending"))
+    dress(cfg, row, quote, [r.item for r in plan.requests], root)
     folder = row.get("Folder", "") or fallback_folder
     os.makedirs(folder, exist_ok=True)
     written, pdf = documents.quotation_files(quote, settings, folder)

@@ -28,11 +28,15 @@ every later `import ssl; ssl.create_default_context()` anywhere in the app or
 its dependencies picks up the patched version automatically. Nothing at any
 call site has to change.
 
-Harmless everywhere else: it only supplies a cafile when the caller didn't
-already provide one, so it never overrides an explicit cert and it's a no-op
-wherever the OS default already works (Windows, Linux) — it exists for the
-platform where it doesn't.
+It only supplies certificates when the caller didn't provide any, so it never
+overrides an explicit cert.
+
+They are handed over in binary (DER) form, read once (28-Dec-2026). Reading
+certifi's text file for every context cost about 0.3 s on Windows, on every
+web call and mail connection of the packaged app; the binary form takes 0.03 s
+and is the same certificates. If it cannot be read, the file is used as before.
 """
+import re
 import ssl
 
 try:
@@ -47,11 +51,26 @@ if certifi is not None:
     _CAFILE = certifi.where()
     _original_create_default_context = ssl.create_default_context
 
+    _binary = []                            # certifi's list in DER, once read
+
+    def _bundle():
+        if not _binary:
+            try:
+                with open(_CAFILE, encoding="ascii", errors="ignore") as f:
+                    blocks = re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
+                                        f.read(), re.S)
+                _binary.append(b"".join(ssl.PEM_cert_to_DER_cert(b) for b in blocks) or None)
+            except (OSError, ValueError):
+                _binary.append(None)
+        return _binary[0]
+
     def _patched_create_default_context(purpose=ssl.Purpose.SERVER_AUTH,
                                         *, cafile=None, capath=None,
                                         cadata=None, **kwargs):
         if cafile is None and capath is None and cadata is None:
-            cafile = _CAFILE
+            cadata = _bundle()
+            if cadata is None:
+                cafile = _CAFILE
         return _original_create_default_context(
             purpose, cafile=cafile, capath=capath, cadata=cadata, **kwargs)
 

@@ -230,12 +230,65 @@ def test_a_file_of_people_is_imported_with_a_tag_and_the_campaign_aims_at_that_t
         def exec(self):
             seen["tag"] = self.tags_edit.text()
             return 1
+
+        def file_rows(self):
+            return []
     monkeypatch.setattr(ID, "ImportContactsDialog", Fake)
     choose(page, "file")
     assert "Choose a spreadsheet" in page.filter_text.text()
     page._edit_filter()
     tag = seen["tag"]
     assert tag.startswith("campaign-") and page.audience()["filter"] == {"field": "tags", "op": "has", "value": [tag]}
+
+
+def _file(page, monkeypatch, rows):
+    from addons.whatsapp import import_dialog as ID
+
+    class Fake:
+        def __init__(self, parent=None):
+            from PySide6.QtWidgets import QLineEdit
+            self.tags_edit = QLineEdit()
+
+        def exec(self):
+            return 1
+
+        def file_rows(self):
+            return rows
+    monkeypatch.setattr(ID, "ImportContactsDialog", Fake)
+    choose(page, "file")
+    page._edit_filter()
+
+
+def _bill(phone, no):
+    return {"phone": phone, "name": "Asha", "values": {"Bill": no}}
+
+
+def test_a_file_with_a_repeated_number_can_send_one_message_per_row(page, monkeypatch, calls):
+    rows = [_bill("9812345678", "11"), _bill("+91 98123 45678", "12"), _bill("9898989898", "13")]
+    _file(page, monkeypatch, rows)
+    assert not page.every_row.isHidden() and "filter" in page.audience()      # off until ticked
+    page.every_row.setChecked(True)
+    assert page.audience()["rows"] == rows
+    page._count()
+    assert page.reach.text().startswith("3 messages to 2 people.")
+
+    page.when_combo.setCurrentIndex(page.when_combo.findData("repeat"))       # never on a repeating campaign
+    assert page.every_row.isHidden() and "rows" not in page.audience()
+
+
+def test_a_file_without_repeats_does_not_offer_it(page, monkeypatch):
+    _file(page, monkeypatch, [_bill("9812345678", "11"), _bill("9898989898", "12")])
+    assert page.every_row.isHidden() and "rows" not in page.audience()
+
+
+def test_the_rows_of_a_file_carry_each_rows_own_values():
+    from addons.whatsapp import import_dialog as ID
+    text = "\ufeffName,Mobile,Bill No,Amount\nAsha,9812345678,11,500\nAsha,9812345678,12,\nNobody,,13,1\n"
+    mapping = ID.mapping_for(ID.headers_of(text.lstrip("\ufeff")), {})
+    rows = ID.file_rows(text, mapping)
+    assert rows == [{"phone": "9812345678", "name": "Asha", "values": {"Bill_No": "11", "Amount": "500"}},
+                    {"phone": "9812345678", "name": "Asha", "values": {"Bill_No": "12", "Amount": ""}}]
+    assert ID.people_in(rows) == 1
 
 
 def test_the_people_who_pressed_one_button_can_be_followed_up(page, calls):

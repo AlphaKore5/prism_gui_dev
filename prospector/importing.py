@@ -68,23 +68,34 @@ _CONTACT_ALIASES = {
     "first_name": ("first name", "firstname", "first", "given name"),
     "last_name": ("last name", "lastname", "surname", "family name", "last"),
     "name": ("name", "full name", "contact name", "person", "contact",
-             "person name", "lead name"),
+             "person name", "lead name", "target person", "contact person",
+             "contact person name", "decision maker", "decision maker name",
+             "key contact", "key person", "owner name", "person to contact",
+             "point of contact", "concerned person", "authorised person",
+             "authorized person", "proprietor name", "director name",
+             "नाम", "નામ"),
     "title": ("title", "job title", "designation", "role", "position",
               "headline"),
     "company": ("company", "company name", "organisation", "organization",
                 "account", "account name", "firm", "employer",
-                "company name for emails"),
+                "company name for emails", "name of company",
+                "name of the company", "name of firm", "name of the firm",
+                "name of organisation", "firm name", "business name",
+                "client name", "customer name", "party name", "कंपनी", "કંપની"),
     "website": ("website", "company website", "url", "domain", "site",
                 "company domain", "account website", "web"),
     "email": ("email", "e-mail", "email address", "work email", "mail",
-              "contact email", "business email"),
+              "contact email", "business email", "email id", "e-mail id",
+              "mail id", "emails", "email ids", "ईमेल", "ઈમેલ"),
     "phone": ("phone", "phone number", "mobile", "mobile phone", "work phone",
               "work direct phone", "corporate phone", "direct phone",
-              "contact no", "phone no.", "phone no", "number", "telephone"),
+              "contact no", "phone no.", "phone no", "number", "telephone",
+              "mobile no", "mobile number", "contact number", "whatsapp",
+              "whatsapp number", "cell", "tel", "मोबाइल", "મોબાઇલ"),
     "linkedin": ("linkedin", "linkedin url", "person linkedin url",
                  "linkedin profile", "profile url", "profile",
                  "linkedin profile url"),
-    "city": ("city", "town"),
+    "city": ("city", "town", "शहर", "શહેર"),
     "state": ("state", "province", "region/state"),
     "country": ("country", "nation"),
     "location": ("location", "region", "geo", "area", "address"),
@@ -99,7 +110,10 @@ _CONTACT_ALIASES = {
 }
 _ACCOUNT_ALIASES = {
     "name": ("account name", "company name", "company", "name", "organisation",
-             "organization", "account", "firm", "business name"),
+             "organization", "account", "firm", "business name",
+             "name of company", "name of the company", "name of firm",
+             "name of the firm", "name of organisation", "firm name",
+             "client name", "customer name", "party name", "कंपनी", "કંપની"),
     "website": ("account website", "website", "company website", "domain",
                 "url", "site", "company domain", "web"),
     "city": ("city", "town"),
@@ -157,12 +171,33 @@ def read_table(path: str, sheet: str = ""):
               for name, header, rows in _reader(path)(path)]
     if not tables:
         raise ValueError("This file has no rows to import.")
+    tables = [(name, *_header_row(header, rows)) for name, header, rows in tables]
     if sheet == ALL_SHEETS:
         return _all_tabs(tables) if len(tables) > 1 else tables[0]
     for name, cells, rows in tables:
         if sheet and _norm(name) == _norm(sheet):
             return name, cells, rows
     return tables[0]
+
+
+def _known(header) -> int:
+    """How many of these cells name a field Prism knows."""
+    return sum(1 for f in guess_mapping(header, "contacts") if f not in (CUSTOM, SKIP))
+
+
+def _header_row(header, rows) -> tuple:
+    """(header, rows) with the header where it really is: below a title such as
+    "Vendor list 2026", or made up ("Column 1") when the first line is already
+    somebody's details."""
+    if any(_EMAIL.search(h) or _is_phone(h) for h in header):
+        width = max([len(header)] + [len(r) for r in rows])
+        return [f"Column {i + 1}" for i in range(width)], [list(header)] + list(rows)
+    if _known(header) == 0 or sum(1 for h in header if h) <= 1:
+        for at, row in enumerate(rows[:10]):
+            cells = [str(c or "").strip() for c in row]
+            if _known(cells) >= 2 and not any(_EMAIL.search(c) for c in cells):
+                return cells, rows[at + 1:]
+    return header, rows
 
 
 def _all_tabs(tables) -> tuple:
@@ -193,28 +228,160 @@ def _all_tabs(tables) -> tuple:
     return ALL_SHEETS_NAME, header, out
 
 
-def guess_mapping(header, kind: str) -> list:
+def _key(value) -> str:
+    """A header as its words alone, so "E-mail ID", "Mobile No." and
+    "contact_person" read like their plain spellings."""
+    return " ".join(w for w in re.split(r"[\s_\-./\\()\[\]:*,&'\"?]+", _norm(value)) if w)
+
+
+# Too short or too common to match the start of a longer header ("Last Activity"
+# is not a last name, "Name of Company" is not a person).
+_EXACT_ONLY = frozenset({"first", "last", "name", "person", "contact", "mail", "account"})
+# A header carrying one of these is ABOUT the thing, not the thing ("Contact Owner").
+_NOISE = frozenset({"owner", "status", "type", "confidence", "source", "date", "count", "score"})
+_COMPANY_WORDS = frozenset({"company", "firm", "organisation", "organization", "business",
+                            "client", "party", "customer", "vendor"})
+_NOT_COMPANY = frozenset({"size", "category", "address", "gst", "code", "id", "turnover", "remarks"})
+_NOT_PERSON = _COMPANY_WORDS | {"file", "sheet", "product", "project", "event", "list", "campaign",
+                                "user", "account", "father", "bank", "id"}
+_PHONE_WORDS = frozenset({"mobile", "phone", "whatsapp", "telephone", "mob", "tel", "cell"})
+_PLACE_WORDS = frozenset({"location", "address", "place", "district", "area"})
+_NONE: frozenset = frozenset()
+# (field, words that name it, words that rule it out) — for a header no spelling matched, in this order.
+_HINTS = {
+    "contacts": (
+        ("linkedin", frozenset({"linkedin"}), frozenset({"company"})),
+        ("email", frozenset({"email", "emails", "gmail", "mail"}), _NONE),
+        ("phone", _PHONE_WORDS, _NONE),
+        ("website", frozenset({"website", "web"}), _NONE),
+        ("title", frozenset({"designation", "post", "position"}), _NONE),
+        ("company", _COMPANY_WORDS, _NOT_COMPANY),
+        ("name", frozenset({"name", "person", "attention"}), _NOT_PERSON),
+        ("city", frozenset({"city"}), _NONE),
+        ("location", _PLACE_WORDS, frozenset({"email", "mail", "web"})),
+        ("industry", frozenset({"industry", "segment", "category", "sector"}), _NONE),
+    ),
+    "accounts": (
+        ("linkedin", frozenset({"linkedin"}), _NONE),
+        ("phone", _PHONE_WORDS, _NONE),
+        ("website", frozenset({"website", "web"}), _NONE),
+        ("name", _COMPANY_WORDS, _NOT_COMPANY),
+        ("city", frozenset({"city"}), _NONE),
+        ("location", _PLACE_WORDS, frozenset({"email", "mail", "web"})),
+        ("industry", frozenset({"industry", "segment", "category", "sector"}), _NONE),
+    ),
+}
+_DOMAIN = re.compile(r"^(https?://)?(www\.)?[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/\S*)?$", re.I)
+_PHONE = re.compile(r"^\+?[\d\s\-()]{10,18}$")
+_COMPANYISH = re.compile(r"\b(pvt|ltd|llp|limited|inc|enterprises?|industries|solutions?|systems?|technologies|"
+                         r"technology|services|traders|infotech|agency|corporation)\b", re.I)
+
+
+def _is_phone(value) -> bool:
+    return bool(_PHONE.match(value)) and 10 <= sum(c.isdigit() for c in value) <= 13
+
+
+def _is_linkedin(value) -> bool:
+    return "linkedin." in value.lower() or "/in/" in value.lower()
+
+
+# What a column of this field must hold at least once: "Email Status" full of
+# "Verified" is not an e-mail column, whatever its header says.
+_MUST = {
+    "email": lambda v: "@" in v,
+    "phone": lambda v: sum(c.isdigit() for c in v) >= 6,
+    "linkedin": _is_linkedin,
+    "website": lambda v: "." in v,
+    "name": lambda v: any(c.isalpha() for c in v) and "@" not in v,
+}
+
+
+def _values(rows, i, most: int = 40) -> list:
+    """The first filled values of one column."""
+    out = []
+    for row in rows or ():
+        value = " ".join(str(row[i]).split()) if i < len(row) and row[i] is not None else ""
+        if value and not is_placeholder(value):
+            out.append(value)
+            if len(out) >= most:
+                break
+    return out
+
+
+def _share(values, test) -> float:
+    return sum(1 for v in values if test(v)) / len(values) if values else 0.0
+
+
+def guess_mapping(header, kind: str, rows=None) -> list:
     """A field key (or CUSTOM) for every column, in column order — Apollo's
     "automatically detect and map". Each field is used once: exact header
-    matches first, then prefix matches, leftmost column first; everything
-    left over is CUSTOM (a blank header is SKIP — there is no name to keep it
-    under)."""
-    aliases = _ALIASES[kind]
-    cols = [_norm(h) for h in header or ()]
-    out = [SKIP if not c else CUSTOM for c in cols]
-    taken = set()
+    spellings first, then the start of one, then a telling word in the header,
+    and — when `rows` are given — what the column actually holds, so a sheet
+    with its own names for things still lands. Everything left over is CUSTOM
+    (a blank header with nothing recognisable under it is SKIP)."""
+    aliases = {f: tuple(_key(a) for a in names) for f, names in _ALIASES[kind].items()}
+    cols = [_key(h) for h in header or ()]
+    out = [SKIP if not _norm(h) else CUSTOM for h in header or ()]
+    held = [_values(rows, i) for i in range(len(cols))]
+    taken: set = set()
+
+    def free(field) -> bool:
+        return field in _MULTI or field not in taken
+
+    def fits(i, field) -> bool:
+        must = _MUST.get(field)
+        return must is None or not held[i] or any(must(v) for v in held[i])
+
+    def put(i, field):
+        out[i] = field
+        taken.add(field)
+
     for exact in (True, False):
         for i, c in enumerate(cols):
             if not c or out[i] != CUSTOM:
                 continue
             for field, names in aliases.items():
-                if field in taken and field not in _MULTI:
+                if not free(field):
                     continue
-                if (c in names) if exact else any(
-                        c.startswith(a) and len(a) > 3 for a in names):
-                    out[i] = field
-                    taken.add(field)
+                if exact:
+                    hit = c in names
+                else:
+                    hit = not (set(c.split()) & _NOISE) and any(
+                        c.startswith(a) and len(a) > 3 and a not in _EXACT_ONLY for a in names)
+                if hit and fits(i, field):
+                    put(i, field)
                     break
+    for i, c in enumerate(cols):
+        words = set(c.split())
+        if out[i] != CUSTOM or words & _NOISE:
+            continue
+        for field, telling, ruled_out in _HINTS[kind]:
+            if free(field) and words & telling and not words & ruled_out and fits(i, field):
+                put(i, field)
+                break
+    if rows is None:
+        return out
+
+    company = "company" if kind == "contacts" else "name"
+    # A column headed "Name" that lists firms is the company, not a person.
+    if kind == "contacts" and "company" not in taken and "name" in out:
+        i = out.index("name")
+        if _share(held[i], lambda v: bool(_COMPANYISH.search(v))) >= 0.6:
+            out[i] = "company"
+            taken.discard("name")
+            taken.add("company")
+    looks = [("email", lambda v: bool(_EMAIL.search(v))), ("linkedin", _is_linkedin),
+             ("phone", _is_phone), ("website", lambda v: bool(_DOMAIN.match(v)))]
+    if kind == "contacts" and not taken & {"name", "first_name"}:
+        looks.append(("name", lambda v: bool(person_of(v)[1])))        # "Asha Rao, Director"
+    looks.append((company, lambda v: bool(_COMPANYISH.search(v))))
+    for field, test in looks:
+        if field not in aliases or field in taken:
+            continue
+        for i in range(len(cols)):
+            if out[i] in (CUSTOM, SKIP) and _share(held[i], test) >= (0.5 if field in ("name", company) else 0.6):
+                put(i, field)
+                break
     return out
 
 
@@ -245,8 +412,10 @@ def _cells(row, header, mapping):
         if not value or target == SKIP:
             continue
         if target == CUSTOM:
-            key = str(header[i]).strip() if i < len(header) else f"Column {i + 1}"
-            custom.setdefault(key, value)
+            key = (str(header[i]).strip() if i < len(header) else "") or f"Column {i + 1}"
+            while key in custom and custom[key] != value:
+                key += " (2)"
+            custom[key] = value
         elif not is_placeholder(value):
             fields.setdefault(target, value)
     return fields, custom
@@ -256,6 +425,57 @@ def _place(fields) -> str:
     parts = [fields.get(k, "") for k in ("city", "state", "country")]
     joined = ", ".join(p for p in parts if p)
     return fields.get("location", "") or joined
+
+
+# A name cell often holds the role too ("Asha Rao, Director"), or only the role
+# still to be filled ("Founder/Director (verify)"), which is nobody's name.
+_ROLE_WORDS = frozenset((
+    "founder owner proprietor partner chairman chairperson director managing md "
+    "ceo cto coo cfo president vice vp head manager gm general local branch "
+    "regional plant works factory purchase procurement sales marketing operations "
+    "project technical engineering engineer officer executive chief business "
+    "development admin hr finance co it of the and").split())
+_FILLERS = frozenset({"co", "it", "of", "the", "and", "local", "general", "business"})
+
+
+def _words(text) -> list:
+    return re.findall(r"[a-z]+", re.sub(r"\([^)]*\)", " ", str(text).lower()))
+
+
+def person_of(cell) -> tuple:
+    """(name, role) out of one name cell."""
+    text = str(cell or "").strip()
+    words = _words(text)
+    if words and all(w in _ROLE_WORDS for w in words):
+        return "", re.sub(r"\s*\([^)]*\)", "", text).strip()
+    name, comma, rest = text.partition(",")
+    if comma and any(w in _ROLE_WORDS - _FILLERS for w in _words(rest)):
+        return name.strip(), rest.strip()
+    return text, ""
+
+
+def company_only_rows(header, rows, mapping) -> list:
+    """The rows of a people import that name a company and no person, shaped as
+    accounts_from_rows' companies, so they are kept in Companies and not lost."""
+    out = []
+    for row in rows or ():
+        f, custom = _cells(row, header, mapping)
+        cell = f.get("name", "")
+        person = person_of(cell)[0] if cell else (f.get("first_name") or f.get("last_name"))
+        if person or _EMAIL.search(f.get("email", "")) or f.get("linkedin"):
+            continue
+        if not (f.get("company") or f.get("website")):
+            continue
+        if cell:                                    # the role the file asks for
+            custom[str(header[list(mapping).index("name")])] = cell
+        company = {"name": f.get("company", ""), "website": f.get("website", ""),
+                   "location": _place(f), "industry": f.get("industry", ""),
+                   "headcount": f.get("headcount", ""), "phone": f.get("phone", ""),
+                   "linkedin": "", "stage": f.get("stage", "")}
+        if custom:
+            company["custom"] = custom
+        out.append(company)
+    return out
 
 
 def contacts_from_rows(header, rows, mapping, sheet_name: str = "") -> tuple:
@@ -275,8 +495,9 @@ def contacts_from_rows(header, rows, mapping, sheet_name: str = "") -> tuple:
         company = f.get("company") or carry_company
         industry = f.get("industry") or carry_industry
         carry_company, carry_industry = company, industry
-        name = f.get("name") or " ".join(
-            p for p in (f.get("first_name", ""), f.get("last_name", "")) if p)
+        name, role = person_of(f.get("name", ""))
+        if not f.get("name"):
+            name = " ".join(p for p in (f.get("first_name", ""), f.get("last_name", "")) if p)
         found = _EMAIL.findall(f.get("email", ""))
         email = found[0] if found else ""
         linkedin = f.get("linkedin", "")
@@ -284,7 +505,7 @@ def contacts_from_rows(header, rows, mapping, sheet_name: str = "") -> tuple:
             if any(f.values()) or custom:
                 skipped += 1
             continue
-        lead = Lead(name=name, title=f.get("title", ""), company=company,
+        lead = Lead(name=name, title=f.get("title", "") or role, company=company,
                     email=email, phone=f.get("phone", ""),
                     industry=industry or sheet_name)
         if found[1:]:
@@ -305,6 +526,17 @@ def contacts_from_rows(header, rows, mapping, sheet_name: str = "") -> tuple:
             lead.extra["custom"] = custom
         leads.append(lead)
     return leads, skipped
+
+
+def outcome(header, rows, mapping, kind: str) -> tuple:
+    """(people, companies, left_out) — what importing these rows would keep,
+    so the wizard can say it BEFORE the owner presses Import."""
+    if kind == "accounts":
+        companies, skipped = accounts_from_rows(header, rows, mapping)
+        return 0, len(companies), skipped
+    leads, skipped = contacts_from_rows(header, rows, mapping)
+    only = company_only_rows(header, rows, mapping)
+    return len(leads), len(only), max(0, skipped - len(only))
 
 
 def accounts_from_rows(header, rows, mapping) -> tuple:
