@@ -140,13 +140,13 @@ class PlanScreens(_Workbench):
         self.assertTrue(panel._seq_btn.isHidden())
         self.assertNotIn("qualify", panel.enrich_boxes)
         self.assertNotIn("Check if they've moved…", words)
-        self.assertNotIn("Fit", words)              # the fit score's own row; past research stays in the history
+        self.assertNotIn("Match score", words)      # the fit score's own row; past research stays in the history
         self.assertTrue(any("is not part of your Standard plan" in w for w in words), words)
         panel, words = texts(ENTERPRISE)
         self.assertFalse(panel._seq_btn.isHidden())
         self.assertIn("qualify", panel.enrich_boxes)
         self.assertIn("Check if they've moved…", words)
-        self.assertIn("Fit", words)
+        self.assertIn("Match score", words)
 
     def test_a_plan_raised_while_the_screen_is_open_unlocks_the_tab_on_it(self):
         wb = self.bench(STANDARD)

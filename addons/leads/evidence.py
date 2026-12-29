@@ -21,6 +21,7 @@ Two rules for anything that came off the web (titles, snippets, URLs):
 from __future__ import annotations
 
 import html
+import re
 from datetime import datetime
 
 from PySide6.QtCore import Qt
@@ -117,9 +118,34 @@ def revenue(value) -> str:
             return f"${n / size:.1f}".removesuffix(".0") + suffix
     return f"${n:,.0f}"
 
+_MARKDOWN = re.compile(r"(?m)^\s{0,3}(#{1,6}|>|[-*+])\s+|(?<=\s)#{1,6}\s|\*\*|__|!?\[(?=[^\]]*\]\()|\]\([^)]*\)")
+
+
 def clip(text: str, limit: int = _SNIPPET_MAX) -> str:
     t = " ".join((text or "").split())
     return t if len(t) <= limit else t[:limit].rstrip() + "…"
+
+
+def unknown_groups(dims) -> list:
+    """The unanswered lines, one entry per reason: [([names], reason), ...]. Six rows each saying "unknown" told nobody anything."""
+    groups: dict = {}
+    for d in dims:
+        if (getattr(d, "verdict", "") or "unknown") != "unknown":
+            continue
+        why = (getattr(d, "evidence", "") or "").strip() or "No evidence found — left unknown, not assumed."
+        groups.setdefault(why, []).append(getattr(d, "name", ""))
+    return [(names, why) for why, names in groups.items()]
+
+
+def tidy_snippet(snippet: str, title: str = "") -> str:
+    """A news snippet as a person would read it: no markdown marks, and no second copy of the headline above it."""
+    text = " ".join(_MARKDOWN.sub("", snippet or "").split())
+    head = " ".join((title or "").split())
+    for start in (head, head.rsplit(" | ", 1)[0]):
+        if start and text.lower().startswith(start.lower()):
+            text = text[len(start):].lstrip(" -–—|:.")
+            break
+    return text
 
 
 # ── the pieces ───────────────────────────────────────────────────────────────
@@ -175,7 +201,7 @@ def _signal_row(sig) -> QWidget:
     title = (getattr(sig, "title", "") or "").strip()
     if title:
         col.addWidget(_text(title, 13, theme.TEXT, 600))
-    snippet = clip(getattr(sig, "snippet", ""))
+    snippet = clip(tidy_snippet(getattr(sig, "snippet", ""), title))
     if snippet:
         col.addWidget(_text(snippet, 12, theme.NEUTRAL[700]))
     cite = " · ".join(p for p in (
@@ -224,13 +250,16 @@ def detail(dos) -> list:
     if dims:
         card, col = _card("evQual")
         col.addWidget(_head("Qualification"))
-        for i, d in enumerate(dims):
+        known = [d for d in dims if (getattr(d, "verdict", "") or "unknown") != "unknown"]
+        for i, d in enumerate(known):
             if i:
                 rule = QFrame()
                 rule.setFixedHeight(1)
                 rule.setStyleSheet(f"background:{theme.HAIRLINE};")
                 col.addWidget(rule)
             col.addWidget(_dimension_row(d))
+        for names, why in unknown_groups(dims):
+            col.addWidget(_text(f"Not known yet: {', '.join(names)}. {why}", 11, theme.NEUTRAL[500]))
         out.append(card)
 
     status = getattr(dos, "signal_status", "") or ""

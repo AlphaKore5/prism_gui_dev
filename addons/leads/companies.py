@@ -248,6 +248,9 @@ def build(accounts=(), people=()) -> list:
     out = index.companies
     for c in out:
         c.keys = frozenset(AC.company_keys(c.name, c.domain or c.website))
+        # A company known only through imported people came in with their file.
+        c.imports = tuple(dict.fromkeys(tuple(c.imports) + tuple(
+            i for p in c.people for i in getattr(p, "imports", ()) or ())))
         c.people = tuple(sorted(c.people, key=lambda p: (not p.saved, -p.fit,
                                                            norm_text(getattr(p.lead, "name", "")))))
     return out

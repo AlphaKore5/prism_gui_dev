@@ -21,6 +21,7 @@ never depends on pandas/openpyxl being installed on a customer's machine.
 from __future__ import annotations
 
 import csv
+import io
 import os
 import re
 import zipfile
@@ -134,9 +135,23 @@ def _read_xlsx(path: str):
             yield s.get("name"), rows[0], rows[1:]
 
 
+def _csv_text(path: str) -> str:
+    """The file's text, however Excel saved it: UTF-8, "Unicode text" (UTF-16) or the old Windows encoding."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
 def _read_csv(path: str):
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        rows = list(csv.reader(f))
+    text = _csv_text(path)
+    head = [line for line in text.splitlines() if line.strip()][:5]
+    delimiter = max((",", ";", "\t"), key=lambda d: sum(line.count(d) for line in head))     # a tie is a comma
+    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter))
     if rows:
         yield os.path.splitext(os.path.basename(path))[0], rows[0], rows[1:]
 

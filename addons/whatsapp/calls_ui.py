@@ -171,10 +171,10 @@ def ring_back(owner, conversation_id: str, who: str, then=None) -> None:
                 then("ringing")
             return
         if reply.get("state") == "requested":
-            C.show_toast(owner, i18n.t("Waiting for their answer"), i18n.t("You asked {who} if you may call. You can ring when they say yes.").format(who=who))
+            C.show_toast(owner, i18n.t("Waiting for their answer"), i18n.t("{who} has not allowed it yet. They need to allow calls from the button on your message. A typed “Yes” does not count.").format(who=who))
             return
         if ui.confirm(owner, i18n.t("Ask {who} first?").format(who=who),
                       i18n.t("WhatsApp only lets you call someone who said yes. Prism will send them WhatsApp's own \"May we call you?\" message.")):
             ui.call(owner, "calls/ask_permission", {"conversation_id": conversation_id},
-                    done=lambda _r: C.show_toast(owner, i18n.t("Asked"), i18n.t("You can ring {who} once they say yes.").format(who=who)))
+                    done=lambda _r: C.show_toast(owner, i18n.t("Asked"), i18n.t("You can ring {who} once they allow calls from the button on your message. A typed “Yes” does not count.").format(who=who)))
     ui.call(owner, "calls/permission", {"conversation_id": conversation_id}, done=got)

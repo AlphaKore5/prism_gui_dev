@@ -2369,10 +2369,18 @@ class LeadsWorkbench(QWidget):
                 if by in ("domain", "name"):
                     companies = [c for c in (AC.from_lead(l, by) for l in leads) if c]
                     if companies:
-                        made = AC.save(self._accounts_dir(), companies, via="contact")
+                        made = AC.save(self._accounts_dir(), companies, via="contact",
+                                       import_id=header["id"])
                         if made["added"]:
                             said += " · " + i18n.t("{n} new accounts").format(
                                 n=made["added"])
+                only = result.get("company_rows") or []
+                if only:
+                    kept = AC.save(self._accounts_dir(), only, via="import", import_id=header["id"],
+                                   update=bool(settings.get("update_existing", True)),
+                                   stage_of=self._stage_of(settings), list_name=list_name)
+                    said += " · " + i18n.t("{n} companies with no named person are in Companies").format(
+                        n=kept["added"] + kept["updated"] + kept["tagged"])
                 facet = "contact_imports"
             else:
                 companies = result.get("companies") or []
@@ -2421,6 +2429,7 @@ class LeadsWorkbench(QWidget):
         self._scope = ""
         self._cockpit.show_people_tab()
         self._filters.set_spec(spec)        # → _on_filters_changed → _refilter
+        self._companies.show_import(header["id"])
         self._status.setText(said)
         if kind == "contacts":
             leads = result.get("leads") or []

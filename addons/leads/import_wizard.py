@@ -36,7 +36,7 @@ import os
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -211,6 +211,11 @@ class _ColumnCard(QFrame):
         self.combo.setCurrentIndex(max(0, self.combo.findData(guess)))
         self.combo.currentIndexChanged.connect(lambda _i: self._sync())
         col.addWidget(self.combo)
+        self.header = header
+        self.field_name = QLineEdit(header)          # what a custom field is called
+        self.field_name.setPlaceholderText(i18n.t("Field name"))
+        self.field_name.setMaxLength(60)
+        col.addWidget(self.field_name)
         for value in samples or [""]:
             cell = QLabel(value)
             cell.setObjectName("mapSample")
@@ -228,10 +233,14 @@ class _ColumnCard(QFrame):
     def value(self) -> str:
         return self.combo.currentData()
 
+    def custom_name(self) -> str:
+        return " ".join(self.field_name.text().split()) or self.header
+
     def recognized(self) -> bool:
         return self.value() not in (IMP.CUSTOM, IMP.SKIP)
 
     def _sync(self):
+        self.field_name.setVisible(self.value() == IMP.CUSTOM)
         ok = self.recognized()
         self.mark.setPixmap(icons.pixmap("check" if ok else "alert", 16,
                                          theme.OK_INK if ok else theme.WARN_INK, 2.0))
@@ -305,6 +314,9 @@ class ImportWizard(PrismDialog):
         "settings", "rows", "skipped", and "leads" or "companies"} — read
         after exec() returns Accepted."""
         mapping = self.mapping()
+        # A custom column goes in under the name its card gives it.
+        columns = [card.custom_name() if card.value() == IMP.CUSTOM else h
+                   for h, card in zip(self.columns, self._cards)]
         out = {"kind": self.kind, "path": self.path,
                "name": os.path.basename(self.path), "sheet": self.sheet,
                "mapping": {str(h) or f"Column {i + 1}": m
@@ -315,10 +327,12 @@ class ImportWizard(PrismDialog):
             # them at once carry theirs on each row, in the Sheet column.
             one_tab = "" if self.sheet == IMP.ALL_SHEETS_NAME else self.sheet
             out["leads"], out["skipped"] = IMP.contacts_from_rows(
-                self.columns, self.rows, mapping, one_tab)
+                columns, self.rows, mapping, one_tab)
+            out["company_rows"] = IMP.company_only_rows(columns, self.rows, mapping)
+            out["skipped"] = max(0, out["skipped"] - len(out["company_rows"]))
         else:
             out["companies"], out["skipped"] = IMP.accounts_from_rows(
-                self.columns, self.rows, mapping)
+                columns, self.rows, mapping)
         return out
 
     def mapping(self) -> list:
@@ -510,7 +524,7 @@ class ImportWizard(PrismDialog):
         row = QHBoxLayout(inner)
         row.setContentsMargins(0, 0, 0, theme.SPACE_2)
         row.setSpacing(theme.SPACE_3)
-        guess = IMP.guess_mapping(self.columns, self.kind)
+        guess = IMP.guess_mapping(self.columns, self.kind, self.rows)
         choices = ([(k, i18n.t(label)) for k, label in IMP.FIELDS[self.kind]]
                    + [(k, i18n.t(label)) for k, label in IMP.EXTRA_CHOICES])
         self._cards = []
@@ -521,8 +535,10 @@ class ImportWizard(PrismDialog):
             self._cards.append(card)
         row.addStretch(1)
         strip.setWidget(inner)
-        strip.setMinimumHeight(250)
+        strip.setMinimumHeight(290)
         col.addWidget(strip)
+        self._outcome = C.label("", level="SUPPORT", wrap=True)
+        col.addWidget(self._outcome)
         self._map_error = C.label("", level="META", colour=theme.ERR_INK, wrap=True)
         col.addWidget(self._map_error)
 
@@ -731,8 +747,21 @@ class ImportWizard(PrismDialog):
             self._stage.setCurrentIndex(max(0, self._stage.findData("Cold")))
         elif mapped_stage and not self._stage_touched:
             self._stage.setCurrentIndex(0)
+        self._sync_outcome()
         self._sync_estimate()
         self._sync_import()
+
+    def _sync_outcome(self):
+        people, companies, left = IMP.outcome(self.columns, self.rows, self.mapping(), self.kind)
+        if self.kind == "contacts":
+            text = i18n.t("Will import — people: {p} · companies with no named person: {c} · rows left out: {x}").format(
+                p=f"{people:,}", c=f"{companies:,}", x=f"{left:,}")
+        else:
+            text = i18n.t("Will import — companies: {c} · rows left out: {x}").format(c=f"{companies:,}", x=f"{left:,}")
+        if left:
+            text += " — " + i18n.t("those rows have no name, e-mail, LinkedIn link or company")
+        self._outcome.setText(text)
+        self._outcome.setStyleSheet(theme.type_css("SUPPORT", theme.WARN_INK if left else theme.TEXT))
 
     def _mapping_ok(self) -> bool:
         needed, message = _NEEDS[self.kind]
