@@ -113,11 +113,14 @@ It fills itself from what the screens save. The chat and the screens see the sam
 | `send these 20 people a mail about our new valves` | Takes the last people found (in the chat or on the Leads screen), writes a sample, sends after your yes |
 | `mail my leads in Vadodara about ...` · `mail <name of a Leads list> about ...` | The same for those people |
 | `whatsapp these people` | Asks if they agreed to get messages, saves them in WhatsApp under a tag, then: approved message, cost, your yes |
+| `whatsapp these numbers: Ravi 98250 11111, ...` · `whatsapp a csv` | The same for any list you paste or upload. Each blank of the message is asked for: the same words for everyone, their name, or a column of your CSV |
+| **In office hours, with follow-ups** (when a bulk mail is ready) | Hands the mail to Email Outreach's own server sender: its hours, its daily limit, up to 2 follow-ups to those who do not answer. All is shown before your yes |
 | **Find e-mails** · **Find numbers** | Shows the cost first, then uses the Leads screen's own search |
 | `who is Hiren Mehta` | Everything that happened with that person |
 | **From Leads** (on New email, and on WhatsApp contacts) | Brings the leads to that screen |
 
-- People you removed or marked "Do Not Contact" in Leads are never offered.
+- People you removed or marked "Do Not Contact" in Leads are never offered, and the Email Outreach page leaves them out too.
+- WhatsApp campaigns started on the WhatsApp screen show in each person's history within ten minutes; ones set for later are on the Calendar.
 - When someone you wrote to answers, they come **first**, with a ★ and the mail you had sent. If it is not an enquiry, you can read it, reply, or make it an enquiry.
 - To check this on pretend data: `python devtools/webchat/selfcheck_people.py`
 
@@ -184,7 +187,7 @@ One list for the chat, the list on the right and the manual screens. It uses no 
 7. Close the page for more than 4 hours, then open it: "While you were away" must match what really happened.
 8. Compare the report's numbers with the enquiry register.
 
-**Limits:** nothing is posted to Instagram or LinkedIn; you download and post. Festival dates are India's, for 2026 and 2027; Eid can move by a day. WhatsApp campaigns set for later are not on the calendar.
+**Limits:** nothing is posted to Instagram or LinkedIn; you download and post. Festival dates are India's, for 2026 and 2027; Eid can move by a day.
 
 ## 7. Good to know
 

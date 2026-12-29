@@ -396,6 +396,7 @@ def watch(chat, lock) -> None:
                     agent.refresh(chat.cfg())
             try:
                 chat.read_whatsapp()
+                chat.read_campaigns()
             except Exception:                               # noqa: BLE001 — offline, or not set up: tried again in an hour
                 LOG.warning("WhatsApp's contacts could not be read onto the people list")
             with lock:

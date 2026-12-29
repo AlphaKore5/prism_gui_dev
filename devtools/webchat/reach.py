@@ -5,6 +5,8 @@ template, the cost and a yes for WhatsApp (more.py).
 """
 from __future__ import annotations
 
+import io
+import csv
 import json
 import logging
 import os
@@ -24,6 +26,8 @@ LOG = logging.getLogger("prism.webchat")
 _SEND = re.compile(r"^(?:please |now |ok |okay |and |then |also )*(?:can you |could you )?(?:send|e-?mail|mail|whats ?app|message|broadcast|write)\b", re.I)
 _THESE = re.compile(r"\b(these|those|them|last|new ones)\b", re.I)
 _ABOUT = re.compile(r"(?::|\b(?:about|regarding|saying|telling them|to tell them|to say)\b)\s*(.+)$", re.I | re.S)
+_NUMBER = re.compile(r"(?<!\d)(?:(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}|\+\d{1,3}(?:[\s-]?\d){7,12})(?!\d)")
+_LISTED = re.compile(r"\b(csv|excel|sheet|file|numbers|list of (?:numbers|people|contacts))\b", re.I)
 _WHO = re.compile(r"^(?:who is|tell me about|what do (?:we|you|i) know about|history (?:of|with)|what happened with) (.+)$", re.I)
 _LIST = re.compile(r"^(?:show |open )?(?:me )?(?:my |all |the )*(?:people|contacts)(?: list)?$", re.I)
 # mail from a machine, or marketing: never an answer from a person
@@ -38,8 +42,24 @@ def _say(text, *buttons, **more):
     return {"text": text, "buttons": list(buttons), **more}
 
 
+def _pasted(said: str) -> tuple:
+    """([(name, number)], [what looks like a number and is none]) from a pasted line. A name is taken from in front of its number."""
+    rows, last, rest = {}, 0, []
+    for m in _NUMBER.finditer(said):
+        before = said[last:m.start()]
+        rest.append(before)
+        name = re.sub(r"^and\s+", "", re.split(r"[:,;]", before.strip(" ,;:-()"))[-1].strip(" -()")) if last or ":" in before else ""
+        rows.setdefault(re.sub(r"\D", "", m.group())[-10:], (name if 0 < len(name.split()) <= 4 and not re.search(r"\d", name) else "", m.group().strip()))
+        last = m.end()
+    return list(rows.values()), re.findall(r"\d[\d\s-]{4,}\d", " ".join([*rest, said[last:]]))
+
+
 def _n(count: int, one: str = "person", many: str = "people") -> str:
     return f"{count} {one if count == 1 else many}"
+
+
+_CONSENT = ("WhatsApp sends a campaign only to people who agreed to hear from you, and Meta can block a number that people report. "
+            "Did these people agree?")
 
 
 class Reach:
@@ -84,6 +104,11 @@ class Reach:
         who = _WHO.match(said.strip(" ?.!"))
         if who and who.group(1).lower().split()[0] not in ("he", "she", "it", "this", "that", "they", "them", "waiting"):
             return self.person_named(who.group(1))
+        if licensing.has("marketing") and (_SEND.match(said) or re.search(r"whats ?app", said, re.I)) and not re.search(r"\b(e-?mail|mail|quot\w*|reel|post)\b", said, re.I):
+            if _NUMBER.search(said):
+                return self.wa_numbers(said)
+            if re.search(r"whats ?app|broadcast", said, re.I) and _LISTED.search(said):
+                return self.wa_list()
         head = _ABOUT.sub("", said)                     # who it goes to is said before the message, never inside it
         if not _SEND.match(said) or re.search(r"\b(quot\w*|reel|post)\b", head, re.I):
             return None
@@ -151,9 +176,41 @@ class Reach:
         if not ready:
             return _say(f"None of these {_n(len(rows))} has a mobile number yet.", *find)
         return _say(f"{len(ready)} of {_n(len(rows))} can be reached on WhatsApp." + (f" {without} have no mobile number." if without else "")
-                    + "\n\nWhatsApp sends a campaign only to people who agreed to hear from you, and Meta can block a number that people report. "
-                    "Did these people agree?", _b("Yes, they agreed", "reach_agreed"),
+                    + "\n\n" + _CONSENT, _b("Yes, they agreed", "reach_agreed"),
                     *([_b("Not yet, mail them first", "reach_mail")] if licensing.has("email") else []), _b("Only save them in WhatsApp", "reach_save"), *find)
+
+    def wa_list(self) -> dict:
+        self.asking = "wa_numbers"
+        return _say("Paste the numbers here, with names if you have them, or upload a CSV. Extra columns, like City or Product, can fill the blanks of your message.",
+                    _b("Upload a CSV", "upload", kind="wacsv"))
+
+    def wa_numbers(self, said: str) -> dict:
+        rows, wrong = _pasted(said)
+        if not rows:
+            return _say("I found no mobile number there. For example: Ravi 98250 11111, Meena 98980 22222", _b("Upload a CSV", "upload", kind="wacsv"))
+        out = io.StringIO()
+        csv.writer(out).writerows([("Name", "Mobile"), *rows])
+        return self.wa_sheet(out.getvalue(), "Numbers from Prism Today", wrong)
+
+    def wa_sheet(self, text: str, name: str, wrong=()) -> dict:
+        """A list of numbers, read the way the WhatsApp screen's own Import reads it."""
+        from addons.whatsapp import import_dialog as I
+        heads = I.headers_of(text)
+        if not I.has_mobile_column(heads):
+            self.asking = "wa_numbers"
+            return _say("I found no column of mobile numbers. Its heading must be Mobile, Phone or WhatsApp.", _b("Upload another", "upload", kind="wacsv"))
+        mapping = I.mapping_for(heads, {})
+        rows = I.file_rows(text, mapping)
+        good = [n for r in rows if (n := people.mobile(r["phone"]))]
+        count = len(set(good))
+        bad = [r["phone"] for r in rows if not people.mobile(r["phone"])] + list(wrong)
+        if not count:
+            return _say("None of these is a mobile number WhatsApp can reach.", _b("Upload another", "upload", kind="wacsv"))
+        self.these = {"ids": [], "at": time.strftime("%Y-%m-%d %H:%M:%S"), "words": name, "about": "",
+                      "sheet": {"csv": text, "mapping": mapping, "name": name, "details": sorted({r[5:] for r in mapping.values() if r.startswith("attr:")})}}
+        return _say(f"{_n(count)} with a mobile number." + (f" {len(good) - count} repeated." if len(good) > count else "")
+                    + (f"\nNot a mobile number, left out: {', '.join(bad[:5])}{' …' if len(bad) > 5 else ''}" if bad else "") + "\n\n" + _CONSENT,
+                    _b("Yes, they agreed", "reach_agreed"), _b("Only save them in WhatsApp", "reach_save"))
 
     def reach_agreed(self) -> dict:
         self.asking = "wa_where"
@@ -176,21 +233,29 @@ class Reach:
 
     def _to_whatsapp(self, evidence: str) -> tuple:
         """(tag, words): the chosen people as WhatsApp contacts under a tag of their own, through the import the screen uses."""
+        sheet = self.these.get("sheet")
         ids = [r["id"] for r in self._these() if r["mobile"]]
-        if not ids:
+        if not ids and not sheet:
             return "", "Nobody here has a mobile number."
-        tag = "leads-" + time.strftime("%d%b-%H%M%S").lower()
+        tag = ("list-" if sheet else "leads-") + time.strftime("%d%b-%H%M%S").lower()
+        what = sheet or {"csv": self.book.csv(ids), "name": "From Leads", "details": ["Company"],
+                         "mapping": {"Name": "name", "Mobile": "mobile", "Email": "email", "Company": "attr:Company"}}
         try:
-            report = self._wa("contacts/import", csv=self.book.csv(ids), source="IMPORT", attest_consent=bool(evidence), evidence=evidence, file_name="From Leads",
-                              mapping={"Name": "name", "Mobile": "mobile", "Email": "email", "Company": "attr:Company"}, tags=[tag], _timeout=180).get("report") or {}
+            report = self._wa("contacts/import", csv=what["csv"], source="IMPORT", attest_consent=bool(evidence), evidence=evidence, file_name=what["name"],
+                              mapping=what["mapping"], tags=[tag], _timeout=180).get("report") or {}
         except Exception as e:                                  # noqa: BLE001 — WhatsApp's own words
             return "", f"I could not save them in WhatsApp: {e}"
         saved = int(report.get("created") or 0) + int(report.get("updated") or 0)
         if not saved:
             return "", "WhatsApp accepted none of these numbers."
+        if sheet:
+            from addons.whatsapp.import_dialog import file_rows
+            ids = self.book.from_whatsapp([{"phone": people.mobile(r["phone"]), "name": r["name"]} for r in file_rows(sheet["csv"], sheet["mapping"])])
+        self.these["details"] = what["details"]
         self.book.set_group(tag, ids, "whatsapp")
         bad = int(report.get("invalid") or 0)
-        return tag, f"{_n(saved)} saved in WhatsApp under the tag {tag}." + (f" {bad} left out: not a valid number." if bad else "")
+        return tag, f"{_n(saved)} saved in WhatsApp under the tag {tag}." + (f" {bad} left out: not a valid number." if bad else "") + \
+            (f" {int(report['kept_opted_out'])} asked you to stop earlier, so they stay left out." if report.get("kept_opted_out") else "")
 
     # ── addresses still missing: the Leads screen's own buttons ──────────
     def reach_find(self, what: str) -> dict:
@@ -402,6 +467,25 @@ class Reach:
                     *([_b("Mail them", "reach_mail")] if p["email"] and not p["blocked"] and licensing.has("email") else []),
                     *([_b("WhatsApp them", "reach_wa")] if p["mobile"] and not p["blocked"] and licensing.has("marketing") else []))
 
+    def read_campaigns(self) -> None:
+        """Who each WhatsApp campaign reached, onto each person's history, also one started on the WhatsApp screen. Every ten minutes, off the chat's turn."""
+        if not licensing.has("marketing") or time.time() - self._read_sent < 600:
+            return
+        self._read_sent = time.time()
+        for c in self._wa("campaigns/list").get("campaigns") or []:
+            ident, stamp = str(c.get("id")), f"{c.get('status')}/{c.get('sent')}/{c.get('failed')}"
+            # shortcut: messages sent by another program (kind "api") are not campaigns and are not listed here
+            if c.get("kind") == "api" or not c.get("sent") or self.book.campaign_read(ident, stamp):
+                continue
+            went, offset = [], 0
+            while True:
+                page = self._wa("campaigns/recipients", campaign_id=ident, limit=500, offset=offset).get("recipients") or []
+                went += [r for r in page if r.get("status") in ("sent", "delivered", "read")]
+                offset += len(page)
+                if len(page) < 500:
+                    break
+            self.book.campaign(ident, c.get("name") or c.get("template_name") or "", _when(c.get("started_at") or c.get("created_at")).strftime("%Y-%m-%d %H:%M"), went, stamp)
+
     def read_whatsapp(self) -> None:
         """WhatsApp's contacts onto the shared list, once an hour. Called off the chat's turn."""
         if not licensing.has("marketing") or time.time() - self._read_wa < 3600:
@@ -413,6 +497,12 @@ class Reach:
             self.book.from_whatsapp(got)
             if len(got) < 200:
                 break
+
+
+def _when(text) -> datetime:
+    """The server's time (UTC) as this computer's."""
+    at = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    return at.astimezone().replace(tzinfo=None) if at.tzinfo else at
 
 
 def _as_mail(m) -> bytes:

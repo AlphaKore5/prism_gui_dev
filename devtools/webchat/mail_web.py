@@ -187,6 +187,9 @@ class Compose:
             if r["email"] not in seen:
                 seen.add(r["email"])
                 self.recipients.append(r)
+        never = w.chat.book.do_not_contact()
+        self.never = [r["email"] for r in self.recipients if r["email"] in never]
+        self.recipients = [r for r in self.recipients if r["email"] not in never]
         self.subject, self.body = " ".join(str(d.get("subject") or "").split()), str(d.get("body") or "").strip()
         self.goal, self.file_ids = str(d.get("goal") or "").strip(), list(d.get("files") or [])
         p = d.get("policy") or {}
@@ -226,7 +229,7 @@ class Compose:
     def missing(self) -> list:
         """(box on the page, short word, what to say under the box)."""
         return [(box, word, say) for box, word, say, ok in (
-            ("to", "an address in To", "Type an address or add a list.", self.recipients), ("subject", "a subject", "Write a subject.", self.subject),
+            ("to", "an address in To", self.left_out() or "Type an address or add a list.", self.recipients), ("subject", "a subject", "Write a subject.", self.subject),
             ("body", "the message", "Write the message.", self.body)) if not ok]
 
     def server_problem(self) -> tuple[str, str]:
@@ -260,11 +263,19 @@ class Compose:
         texts = [self.subject, self.body] + [f[k] for f in (self.server_box.followups() if self._server else []) for k in ("subject", "body")]
         nameless = sum(1 for r in self.recipients if not r["name"]) if any("{name}" in t for t in texts) else 0
         odd = sorted({m for t in texts for m in re.findall(r"\{[^{}\n]{1,30}\}", t)} - {"{name}"})
-        return [x for x in (self.unread() and "In To, " + self.unread(),
+        return [x for x in (self.left_out(), self.unread() and "In To, " + self.unread(),
                             nameless and (f'{nameless} {"person has" if nameless == 1 else "people have"} no name in your list, so {{name}} becomes "there".'),
                             odd and f"{', '.join(odd)} is not filled in. It goes out exactly like that.") if x]
 
+    def left_out(self) -> str:
+        """The people marked do not contact in Leads: no mail goes to them from here."""
+        n = len(self.never)
+        return f"{', '.join(self.never[:3])}{' …' if n > 3 else ''}: left out, marked do not contact or removed in Leads." if n else ""
+
     def who(self) -> str:
+        return " ".join(x for x in (self._going(), self.left_out()) if x)
+
+    def _going(self) -> str:
         n = len(self.recipients)
         if n == 0:
             return ""
@@ -738,6 +749,7 @@ def draft(w: Web, data: dict) -> dict:
 # ── sending ──────────────────────────────────────────────────────────────
 def ask(w: Web, data: dict) -> dict:
     """Freeze this send and say it in words. Only "send" with the id given back can start it, once."""
+    w.chat.refresh_people()                                 # someone marked "do not contact" a minute ago counts
     c = Compose(w, data)
     _label, ready, why = c.button()
     if not ready:

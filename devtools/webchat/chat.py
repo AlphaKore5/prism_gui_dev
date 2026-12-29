@@ -82,6 +82,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         self.hunt = ""                       # the people search running now, in words
         self.these: dict = {}                # who "these people" means: {ids, at, words, about}
         self.replying: dict = {}             # the reply being written to an answer: {id, body}
+        self.filling: dict = {}              # the WhatsApp message whose blanks are being filled
+        self._read_sent = 0.0                # when WhatsApp's campaigns were last read onto people's history
         self._read_wa = 0.0                  # when WhatsApp's contacts were last read onto the shared list
         self.notes: list = []                # things to tell the owner when the page next asks (/tick)
         self.spec: dict | None = None        # the reel written, not yet made
@@ -262,7 +264,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
 
     def upload(self, kind: str, filename: str, data: bytes) -> dict:
         name = re.sub(r"[^\w.\- ]", "_", os.path.basename(filename))[:80] or "file"
-        need = "inbox" if kind in ("rates", "customers", "policy", "logo") else "email"
+        need = "inbox" if kind in ("rates", "customers", "policy", "logo") else "marketing" if kind == "wacsv" else "email"
         if not licensing.has(need) and not (kind == "logo" and licensing.has("reel")):
             return locked(need)
         path = os.path.join(self.uploads, name)
@@ -302,6 +304,13 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                 cfg["inquiry"].setdefault("profile", {})["logo"] = path
             self.save(cfg)
             return self.next_question("Saved.\n\n") or say("Saved.")
+        if kind == "wacsv":
+            from addons.whatsapp.import_dialog import read_csv_text
+            try:
+                self.asking = ""
+                return self.wa_sheet(read_csv_text(path), name)
+            except (OSError, ValueError) as e:
+                return say(f"I could not read that file: {e}", B("Upload again", "upload", kind="wacsv"))
         if kind == "csv":
             people = CB.mailer.parse_recipients(path)
             if not people:
@@ -349,6 +358,12 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                 return say("Okay, nothing was saved or sent.")
             if not COMMAND.search(said):
                 return self.reach_where(said)
+        if self.asking in ("wa_numbers", "wa_blank"):
+            what, self.asking = self.asking, ""
+            if low in NO:
+                return self.cancel()
+            if not COMMAND.search(said):
+                return self.wa_numbers(said) if what == "wa_numbers" else self.wa_blank(text=said)
         if self.asking.startswith("answer:"):
             ident, self.asking = self.asking.split(":", 1)[1], ""
             return self.answer_reply(ident, said)
@@ -736,7 +751,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         self.pending = None                  # one yes, one action
         return {"quote": self._send_quote, "campaign": self._send_campaign, "wa": self._send_wa,
                 "leads": self._search_leads, "daily": self._start_daily, "wabroadcast": self._send_broadcast,
-                "leademail": self._find_email, "findfor": self._find_for, "answer": self._send_answer}[p["kind"]](p)
+                "leademail": self._find_email, "findfor": self._find_for, "byserver": self._send_by_server, "answer": self._send_answer}[p["kind"]](p)
 
     def _send_quote(self, p) -> dict:
         cfg = self.cfg()
@@ -847,21 +862,85 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
             return self.form("pace")
         return self.confirm_send()
 
+    def _leave_out(self) -> str:
+        """Takes the people marked do not contact in Leads off the list, and says so."""
+        self.refresh_people()
+        never = self.book.do_not_contact()
+        kept = [r for r in self.out["recipients"] if r["email"].lower() not in never]
+        gone, self.out["recipients"] = len(self.out["recipients"]) - len(kept), kept
+        return f"{gone} left out: marked do not contact, or removed, in Leads.\n" if gone else ""
+
+    def outreach_server(self, followups: bool = True) -> dict:
+        """The same send through Email Outreach's own server sender: its hours, its pace, its follow-ups."""
+        import contextlib
+        import mail_web as M
+        from addons.email import server_box as SB
+        if not self.out["body"] or not self.out["recipients"]:
+            return self.outreach()
+        left = self._leave_out()
+        w = M.Web(self, contextlib.nullcontext())           # the chat's turn already holds the server's lock
+        limits = (M.server_info(w, {}).get("plan") or {}).get("limits") or {}
+        start, d = M.compose(w, {}), M.from_chat(w, {})
+        wordings = [{"subject": d["subject"], "body": d["body"]}] if not d["versions"] else d["versions"]
+        if limits.get("versions"):
+            wordings = wordings[:int(limits["versions"])]
+        box = dict(start["box"], followups=self._followups(wordings[0], limits.get("followups")) if followups else [])
+        senders = start["senders"][:int(limits["addresses"])] if limits.get("addresses") else start["senders"]
+        try:
+            asked = M.ask(w, {**d, **wordings[0], "versions": wordings[1:], "server": True, "box": box, "from": senders[0] if senders else "",
+                              "rotation": {a: box["daily_cap"] for a in senders}})
+        except (M.Problem, M.server_send.ServerSendError) as e:
+            return say(f"It cannot go that way yet: {e}", B("Send them now instead", "confirm_send"), view="outreach")
+        self.pending = {"id": secrets.token_hex(6), "kind": "byserver", "ask": asked["id"]}
+        day, more = 0, []
+        for n, f in enumerate(box["followups"][:SB.MAX_FOLLOWUPS], 1):
+            day += int(f["after_days"])
+            more.append(f"── Follow-up {n}, {day} days after, only if no reply ──\n{f['body']}")
+        return say(left + "\n".join(f"{a}: {b}" for a, b in asked["lines"]) + ("\n\n" + "\n\n".join(more) if more else "")
+                   + "\n\n" + "\n".join([asked["note"], *asked["warn"]]) + "\n\nHand it over?",
+                   B("Yes, send", "confirm", id=self.pending["id"]), *([B("Without follow-ups", "outreach_server", followups=False)] if more else []),
+                   B("Don't send", "cancel"), view="outreach")
+
+    def _followups(self, mail: dict, limit) -> list:
+        """Two short reminders in the same thread, written from this mail; the last ones used when there is no AI."""
+        most = 2 if limit is None else min(2, int(limit))
+        saved = (email_config.server_settings(self.cfg()).get("followups") or [])[:most]
+        if not most or not self.has_ai():
+            return saved
+        reply = self.ai("writer", f"Write {most} short follow-up mails to someone who has not answered this mail. Two or three polite lines each. Start each with 'Dear {{name}},'. "
+                        f"Invent no facts, prices or offers. Put a line with only === between them, and nothing else.\n\nSubject: {mail['subject']}\n\n{mail['body']}", timeout=90)
+        texts = [re.sub(r"(?i)^subject:.*\n+", "", t.strip()).strip() for t in reply.split("===")]
+        return [{"after_days": 3 + n, "subject": "", "body": t} for n, t in enumerate([t for t in texts if t][:most])] or saved
+
+    def _send_by_server(self, p) -> dict:
+        import contextlib
+        import mail_web as M
+        try:
+            done = M.send(M.Web(self, contextlib.nullcontext()), {"id": p["ask"]})
+        except (M.Problem, M.server_send.ServerSendError) as e:
+            return say(f"Not sent: {e}", view="outreach")
+        if done["started"]:
+            self.out.update(recipients=[], versions=[])
+            self.remember()
+        return say(done["say"], view="outreach")
+
     def confirm_send(self) -> dict:
+        left = self._leave_out()
         cfg = self.cfg()
         policy = email_config.send_policy(cfg)
         senders = email_config.active_senders(cfg)
         room = [max(0, policy["max_per_day"] - send_ledger.sent_today(cfg, a["address"])) for a in senders]
         now = min(len(self.out["recipients"]), sum(room))
         if not now:
-            return say("Today's limit is used up, or there is nobody to send to.", B("Change the pace", "form", name="pace"))
+            return say(left + "Today's limit is used up, or there is nobody to send to.", B("Change the pace", "form", name="pace"),
+                       *([B("Send in office hours, over the next days", "outreach_server")] if self.out["recipients"] else []))
         self.pending = {"id": secrets.token_hex(6), "kind": "campaign", "count": now}
         files = ", ".join(os.path.basename(f) for f in self.out["files"]) or "none"
-        return say(f"Ready.\nPeople now: {now} of {len(self.out['recipients'])}\nFrom: "
+        return say(f"{left}Ready.\nPeople now: {now} of {len(self.out['recipients'])}\nFrom: "
                    + ", ".join(a["address"] for a in senders) +
                    f"\nLimit: {policy['max_per_day']} a day per address, {policy['gap_seconds']:g}s apart\n"
-                   f"Attached: {files}\n\nSend them now?",
-                   B("Yes, send", "confirm", id=self.pending["id"]), B("Change the pace", "form", name="pace"),
+                   f"Attached: {files}\n\nSend them now? Or let Prism's server send them in office hours, with follow-ups to those who do not answer.",
+                   B("Yes, send now", "confirm", id=self.pending["id"]), B("In office hours, with follow-ups", "outreach_server"), B("Change the pace", "form", name="pace"),
                    B("Add another address", "form", name="mail"), B("Don't send", "cancel"), view="outreach")
 
     def _send_campaign(self, p) -> dict:
@@ -1102,7 +1181,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                "answer_see", "answer_done", "answer_enquiry", "answer_reply", "answer_change",
                "change_undo", "change_group", "change_place", "leave", "routine_view", "routine_stop", "daily_leads", "daily_use",
                "post_see", "post_change", "post_ok", "post_done", "post_drop", "post_back", "post_picture", "festival_list",
-               "approvals", "calendar", "report")
+               "approvals", "calendar", "report",
+               "wa_list", "wa_blank", "outreach_server", "confirm_send")
 
     def do(self, name: str, args: dict) -> dict:
         if name not in self.ACTIONS:

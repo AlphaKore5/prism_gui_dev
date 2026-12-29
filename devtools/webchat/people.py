@@ -136,6 +136,30 @@ class People:
             db.executemany("insert or ignore into messages values(?,?,?,?,?,?)",
                            [(_id(channel, at, i, subject), i, channel, OUT, at, subject) for i in ids])
 
+    def campaign_read(self, ident: str, stamp: str) -> bool:
+        with self.db() as db:
+            hit = db.execute("select stamp from stamps where what=?", ("wa:" + ident,)).fetchone()
+        return bool(hit) and hit[0] == stamp
+
+    def campaign(self, ident: str, subject: str, at: str, people: list, stamp: str = "") -> None:
+        """A WhatsApp campaign's people, each written once however often it is read. people: [{phone, name, person?}]"""
+        with self.db() as db:
+            for p in people:
+                number = mobile("+" + re.sub(r"\D", "", str(p.get("phone") or "")), "mobile")
+                if not number:
+                    continue
+                who = p.get("person") or self.put(db, _lead(), "whatsapp", "contacts", [number])
+                if p.get("name") and not re.fullmatch(r"[\d+ ]*", p["name"]):
+                    db.execute("update people set name=? where id=? and name=''", (str(p["name"])[:300], who))
+                db.execute("insert or ignore into messages values(?,?,?,?,?,?)", (_id("whatsapp", ident, number), who, "whatsapp", OUT, at, subject))
+            if stamp:
+                db.execute("insert or replace into stamps values(?,?)", ("wa:" + ident, stamp))
+
+    def do_not_contact(self) -> set:
+        """Every e-mail address of the people marked do not contact, or removed, in Leads."""
+        with self.db() as db:
+            return {r[0] for r in db.execute("select value from addresses join people on people.id=person where kind='email' and blocked=1")}
+
     def mailed(self, people: list, subject: str) -> None:
         """Mails handed to Prism's server: they are not in this computer's own sent list."""
         with self.db() as db:
@@ -216,13 +240,15 @@ class People:
             lead = _lead(r.get("Contact person"), r.get("Email"), r.get("Customer"))
             self.put(db, lead, "inquiries", r.get("Inquiry no", ""), [mobile(r.get("Phone"))])
 
-    def from_whatsapp(self, contacts: list) -> None:
+    def from_whatsapp(self, contacts: list) -> list:
+        ids = []
         with self.db() as db:
             for c in contacts:
                 number = mobile("+" + re.sub(r"\D", "", str(c.get("phone") or "")), "mobile")
                 if number:
                     name = str(c.get("name") or "")
-                    self.put(db, _lead("" if re.fullmatch(r"[\d+ ]*", name) else name, c.get("email"), c.get("company")), "whatsapp", "contacts", [number])
+                    ids.append(self.put(db, _lead("" if re.fullmatch(r"[\d+ ]*", name) else name, c.get("email"), c.get("company")), "whatsapp", "contacts", [number]))
+        return ids
 
     # ── choosing people ──────────────────────────────────────────────────
     def rows(self, ids) -> list:

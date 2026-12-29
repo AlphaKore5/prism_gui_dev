@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import core_bridge as CB
@@ -16,6 +16,7 @@ import send_ledger
 
 LOG = logging.getLogger("prism.webchat")
 DAYS_AHEAD = 45
+INDIA = timezone(timedelta(hours=5, minutes=30))       # the hour the owner chose, wherever the server stands
 _APPROVE = re.compile(r"^(?:show |open |see )?(?:me )?(?:my |the |all )?(?:approvals?|pending approvals?)$|^what (?:needs|is waiting for) my (?:approval|yes)$|^what should i approve$", re.I)
 _CALENDAR = re.compile(r"^(?:show |open |see )?(?:me )?(?:my |the )?(?:calendar|agenda)$|^what(?: is|'s|s)? (?:coming up|planned)(?: (?:this|next) (?:week|month))?$", re.I)
 _REPORT = re.compile(r"^(?:please )?(?:show |give |send |make |open )?(?:me )?(?:my |the |a )?(?:(week|month)ly report|report (?:for|of) (?:the )?(this|last) (week|month)|(this|last) (week|month)'?s? report)$"
@@ -114,7 +115,12 @@ class Reports:
             for p in self.posts():
                 if p["day"] and p["state"] in ("new", "approved"):
                     add(date.fromisoformat(p["day"]), "Reels & Posts", f"{p['title']}: " + ("ready to post" if p["state"] == "approved" else "waiting for your yes"))
-        for feature, title, read in (("inbox", "Email Inquiries", inquiries), ("email", "Email Outreach", outreach), ("leads", "Leads", leads), ("reel", "Reels & Posts", posts)):
+        def whatsapp():
+            for c in self._wa("campaigns/list").get("campaigns") or []:
+                if c.get("status") == "scheduled" and c.get("schedule_at"):
+                    at = datetime.fromisoformat(str(c["schedule_at"]).replace("Z", "+00:00")).astimezone(INDIA)
+                    add(at.date(), "WhatsApp", f"Campaign {c.get('name') or c.get('template_name')} goes at {at:%H:%M}")
+        for feature, title, read in (("marketing", "WhatsApp", whatsapp), ("inbox", "Email Inquiries", inquiries), ("email", "Email Outreach", outreach), ("leads", "Leads", leads), ("reel", "Reels & Posts", posts)):
             if licensing.has(feature):
                 try:
                     read()
@@ -128,9 +134,7 @@ class Reports:
         found, bad = self.dated(today, today + timedelta(days=DAYS_AHEAD))
         buttons = [_b("Festivals", "festival_list")] if licensing.has("reel") else []
         note = f"\nI could not read: {', '.join(bad)}." if bad else ""
-        # shortcut: WhatsApp campaigns set for later live on Prism's server; add them once the server lists them by date
-        wa = "\nWhatsApp campaigns set for later are on the WhatsApp screen." if licensing.has("marketing") else ""
-        return _say((f"The next {DAYS_AHEAD} days." if found else f"Nothing has a date in the next {DAYS_AHEAD} days.") + wa + note, *buttons, _b("Daily work", "routine_view"),
+        return _say((f"The next {DAYS_AHEAD} days." if found else f"Nothing has a date in the next {DAYS_AHEAD} days.") + note, *buttons, _b("Daily work", "routine_view"),
                     table={"columns": ["Day", "Where", "What"], "rows": [[d.strftime("%a %d %b"), title, words] for d, title, words in found[:200]]})
 
     # ── the report ───────────────────────────────────────────────────────

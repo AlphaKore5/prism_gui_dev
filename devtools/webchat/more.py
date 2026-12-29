@@ -20,8 +20,8 @@ import setup_steps as S
 NEEDS = {
     "inbox": ("check", "who", "what", "prepare", "forget", "change", "set_quantities", "open", "_send_quote",
               "list_new", "list_add", "lists_view", "answer_see", "answer_enquiry", "answer_reply", "_send_answer"),
-    "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign", "mail_open", "reach_mail"),
-    "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open", "reach_wa", "reach_agreed", "reach_save", "reach_where"),
+    "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign", "mail_open", "reach_mail", "outreach_server", "_send_by_server"),
+    "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open", "reach_wa", "reach_agreed", "reach_save", "reach_where", "wa_list", "wa_numbers", "wa_sheet", "wa_blank"),
     "leads": ("leads_ask", "_search_leads", "leads_open", "email_find", "_find_email", "reach_find", "_find_for", "daily_leads", "daily_use", "_start_daily"),
     "reel": ("reel", "render_reel", "post", "post_see", "post_change", "post_ok", "post_done", "post_picture", "studio_view", "festival_list"),
 }
@@ -458,17 +458,67 @@ class More:
             found = self._wa("templates/list").get("templates") or []
         except Exception as e:                                  # noqa: BLE001
             return _say(f"I could not reach WhatsApp: {e}")
-        # shortcut: templates with blanks need a value per blank; send those from the desktop app
-        usable = [t for t in found if str(t.get("status", "")).upper() == "APPROVED" and "{{" not in str(t.get("components"))]
+        usable = [t for t in found if str(t.get("status", "")).upper() == "APPROVED"]
         if not usable:
-            return _say("I found no approved message without blanks. Make one in the WhatsApp screen of the app.")
+            return _say("You have no approved message yet. Make one, and Meta usually answers within a day.", wa={"tab": "templates"})
         return _say("WhatsApp only allows an approved message. Which one should go to " + ("these people?" if tag else "all your contacts?"),
                     *[_b(t["name"], "wa_template", name=t["name"], language=t.get("language") or "en_US", tag=tag) for t in usable[:8]])
 
     def wa_template(self, name: str, language: str = "en_US", tag: str = "") -> dict:
+        from addons.whatsapp.campaigns_page import template_blanks
+        try:
+            found = self._wa("templates/list").get("templates") or []
+        except Exception as e:                                  # noqa: BLE001
+            return _say(f"I could not reach WhatsApp: {e}")
+        t = next((t for t in found if t.get("name") == name and (t.get("language") or "en_US") == language), None)
+        if t is None:
+            return _say("That message is no longer in your WhatsApp account.")
+        self.filling = {"name": name, "language": language, "tag": tag, "blanks": template_blanks(t), "vars": {}, "shown": {},
+                        "body": next((c.get("text") or "" for c in t.get("components") or [] if c.get("type") == "BODY"), "")}
+        return self._next_blank()
+
+    def _filled(self) -> str:
+        f = self.filling
+        return re.sub(r"\{\{\s*(\d+)\s*\}\}", lambda m: f["shown"].get(m.group(1), m.group()), f["body"])
+
+    def _next_blank(self) -> dict:
+        f = self.filling
+        todo = next(((k, label, kind) for k, label, kind in f["blanks"] if k not in f["vars"]), None)
+        if todo is None:
+            self.asking = ""
+            return self._ready_wa(f["name"], f["language"], f["tag"], f["vars"])
+        key, label, kind = todo
+        self.asking = "wa_blank"
+        if kind == "link":
+            return _say(f"This message opens with a file ({label.lower()}). Type its web link, starting with https://", _b("Don't send", "cancel"))
+        details = self.these.get("details") or [] if f["tag"] else []
+        return _say(f"{self._filled()}\n\nWhat goes in {label}? Type words that are the same for everyone" + (", or choose what differs for each person." if key.isdigit() else "."),
+                    _b("Their first name", "wa_blank", source="first_name"), _b("Their full name", "wa_blank", source="name"),
+                    *[_b(f"Their {d.replace('_', ' ')}", "wa_blank", source="attribute", text=d) for d in details[:8]], _b("Don't send", "cancel"))
+
+    def wa_blank(self, source: str = "static", text: str = "") -> dict:
+        from addons.whatsapp.campaigns_page import variable_spec
+        f = self.filling
+        todo = next(((k, kind) for k, _label, kind in f.get("blanks") or [] if k not in f["vars"]), None)
+        if todo is None:
+            return _say("That message is already filled in.")
+        key, kind = todo
+        text = text.strip()[:500]
+        if kind == "link":
+            if not re.match(r"https://\S+\.\S+$", text):
+                return _say("That is not a web link. It must start with https://", _b("Don't send", "cancel"))
+            f["vars"][key] = {"link": text}
+        else:
+            if source not in ("static", "first_name", "name", "attribute") or source in ("static", "attribute") and not text:
+                return self._next_blank()
+            f["vars"][key] = variable_spec(source, text)
+            f["shown"][key] = {"first_name": "[first name]", "name": "[full name]", "attribute": f"[{text.replace('_', ' ')}]"}.get(source, text)
+        return self._next_blank()
+
+    def _ready_wa(self, name: str, language: str, tag: str, variables: dict) -> dict:
         try:
             made = self._wa("campaigns/create", name=f"Web {name} {time.strftime('%d %b %H:%M')}", template_name=name,
-                            language=language, audience={"tags": [tag] if tag else []}, variables={}, retry={"max": 0})
+                            language=language, audience={"tags": [tag] if tag else []}, variables=variables, retry={"max": 0})
             cid = made.get("campaign_id")
             report = self._wa("campaigns/preflight", campaign_id=cid).get("preflight") or {}
         except Exception as e:                                  # noqa: BLE001
@@ -478,8 +528,10 @@ class More:
             return _say(f"This cannot be sent yet: {why}")
         self.pending = {"id": secrets.token_hex(6), "kind": "wabroadcast", "campaign": cid, "tag": tag, "name": name}
         cost = (report.get("cost") or {}).get("total")
-        return _say(f"'{name}' will reach {int(report.get('recipients') or 0)} people."
+        gaps = [t for t in self.filling["shown"].values() if t.startswith("[") and t not in ("[first name]", "[full name]")]
+        return _say((f"{self._filled()}\n\n" if self.filling["body"] else "") + f"'{name}' will reach {int(report.get('recipients') or 0)} people."
                     + (f"\nAbout Rs. {cost} in Meta's charges (an estimate)." if cost is not None else "")
+                    + (f"\nAnyone with no {' or '.join(t.strip('[]') for t in gaps)} saved gets a dash there." if gaps else "")
                     + "\nA sent message cannot be recalled. Send it now?",
                     _b("Yes, send", "confirm", id=self.pending["id"]), _b("Don't send", "cancel"))
 
@@ -489,7 +541,8 @@ class More:
         except Exception as e:                                  # noqa: BLE001
             return _say(f"Not sent: {e}")
         if p.get("tag"):                                        # who we wrote to: their answers come first
-            self.book.wrote(self.book.group(p["tag"], "whatsapp"), "whatsapp", p["name"])
+            rows = self.book.rows(self.book.group(p["tag"], "whatsapp"))
+            self.book.campaign(p["campaign"], p["name"], time.strftime("%Y-%m-%d %H:%M"), [{"phone": r["mobile"], "person": r["id"]} for r in rows if r["mobile"]])
         return _say("The broadcast has started.")
 
     # ── one person's email address ───────────────────────────────────────
