@@ -62,7 +62,11 @@ First send a mail to your test mailbox from another address:
 | `no` | Sends nothing |
 | `this is not an enquiry` | Removes it from your list (the mail stays in your mailbox) |
 
-Prism checks mail every 20 minutes, even with the page closed, and tells you when you come back (it has to stay running). You can change the time on the Email Inquiries screen.
+Prism checks mail every 20 minutes, even with the page closed, and tells you when you come back (it has to stay running). You can change the time in Email Inquiries → Setup.
+
+**The Email Inquiries page** is the desktop's own screen drawn as a web page (`inq_web.py`, `mirror.py`), so every button does what it does on the desktop. Three things differ: nothing is sent without your yes, your files are kept with your Prism account instead of a folder you choose, and "Win this back" is written by Prism's AI instead of your Chrome.
+
+To try it with sample customers and pretend sending: `python devtools/webchat/selfcheck_inq_page.py demo`, then http://127.0.0.1:8772/inquiries.
 
 ## 4. Email outreach
 

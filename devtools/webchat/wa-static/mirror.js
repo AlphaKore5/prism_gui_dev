@@ -203,6 +203,9 @@ const make = {
   either: () => { const e = h("span"), i = h("input"), l = h("datalist"); l.id = "list" + Math.random().toString(36).slice(2); i.setAttribute("list", l.id); i.autocomplete = "off"; e._i = i; e.append(i, l); i.onchange = () => act(e, "value", { text: i.value }); return e; },
   label: () => { const e = h("div"); e.addEventListener("click", ev => { const a = ev.target.closest("a"); if (!a || a.dataset.to == null) return; ev.preventDefault(); ev.stopPropagation();
     if (/^https?:/i.test(a.dataset.to)) window.open(a.dataset.to, "_blank", "noopener"); else act(e, "link", { v: a.dataset.to }); }); return e; },
+  tabs: () => { const e = h("div"), strip = h("div", "strip"); strip.setAttribute("role", "tablist"); e._strip = strip; e._page = h("div", "page"); e.append(strip, e._page);
+    strip.onkeydown = ev => { const b = { ArrowRight: "nextElementSibling", ArrowLeft: "previousElementSibling" }[ev.key], to = b && document.activeElement[b]; if (to) { ev.preventDefault(); to.focus(); to.click(); } }; return e; },
+  list: () => { const e = h("div"); e.setAttribute("role", "listbox"); return e; },
   bar: () => { const e = h("div"); e.append(h("i")); e.setAttribute("role", "progressbar"); return e; },
   table: () => { const e = h("div"); e.append(h("table")); return e; },
 };
@@ -225,6 +228,16 @@ const fill = {
   label(e, n, was) { if (was && was.text === n.text && was.html === n.html) return; if (n.html != null) e.replaceChildren(safe(n.html)); else e.textContent = n.text; },
   img(e, n, was) { if (was && same(was.img, n.img)) return; e.replaceChildren(...(n.img ? [pic(n.img)] : [])); },
   bar(e, n) { e.firstChild.style.width = Math.round(Math.max(0, Math.min(1, n.v)) * 100) + "%"; e.setAttribute("aria-valuenow", Math.round(n.v * 100)); },
+  tabs(e, n, was) {
+    if (!was || !same(was.tabs, n.tabs)) e._strip.replaceChildren(...n.tabs.map((t, i) => { const b = h("button", "", t.text); b.type = "button"; b.setAttribute("role", "tab"); b.hidden = t.gone; b.disabled = t.off; b.title = t.tip; b.onclick = () => act(e, "value", { v: i }); return b; }));
+    [...e._strip.children].forEach((b, i) => { b.setAttribute("aria-selected", i === n.v); b.tabIndex = i === n.v ? 0 : -1; });
+    if (was && was.v !== n.v && e._strip.children[n.v]) e._strip.scrollLeft = e._strip.children[n.v].offsetLeft - e._strip.offsetLeft - 40;
+    e._strip.hidden = !n.tabs.length; kids(e._page, n.kids);
+  },
+  list(e, n, was) {
+    if (!was || !same(was.items, n.items)) e.replaceChildren(...n.items.map((t, i) => { const b = h("button", "", t.text); b.type = "button"; b.setAttribute("role", "option"); b.hidden = t.gone; b.title = t.tip; b.onclick = ev => act(e, ev.detail === 2 ? "twice" : "value", { v: i, text: t.text }); return b; }));
+    [...e.children].forEach((b, i) => b.setAttribute("aria-selected", i === n.v));
+  },
   scroll: (e, n) => kids(e, n.kids),
   stack: (e, n) => kids(e, n.kids),
   split(e, n) { kids(e, n.kids); n.kids.forEach(k => { const c = e._kids.get(k.i); c.style.cssText = c._css + (k.g ? ";flex:1 1 0" : `;flex:0 0 ${k.size}px`); }); },
@@ -247,11 +260,16 @@ const fill = {
     });
     head.append(hr); if (!n.headless) t.append(head);
     n.rows.forEach(r => {
-      const tr = h("tr", r.r === n.cur ? "cur" : "");
+      const tr = h("tr", r.r === n.cur || (n.sel || []).includes(r.r) ? "cur" : "");
       r.cells.forEach((c, i) => {
-        const look = n.cols[i].look, td = h("td"), send = what => ev => { ev.stopPropagation(); act(e, what, { r: r.r, c: n.idx[i], words: all }); }, all = row(n, r);
+        const look = n.cols[i].look, td = h("td"), send = what => ev => { ev.stopPropagation(); act(e, what === "cell" && ev.detail === 2 ? "twice" : what, { r: r.r, c: n.idx[i], words: all, add: !!(ev.ctrlKey || ev.metaKey) }); }, all = row(n, r);
         if (c.tip) td.title = c.tip; if (c.ta) td.style.textAlign = c.ta;
+        if (c.fg) td.style.color = c.fg; if (c.bg) td.style.background = c.bg;
         if (c.node) td.append(draw(c.node));
+        else if (c.edit) {
+          const b = h("input"); b.type = "text"; b.value = c.t || ""; b.dataset.at = r.r + "," + n.idx[i]; b.setAttribute("aria-label", (n.cols[i].text || "Value") + ", line " + (r.r + 1));
+          b.onchange = () => act(e, "write", { r: r.r, c: n.idx[i], v: b.value, old: c.t || "" }); b.onkeydown = ev => ev.key === "Enter" && b.blur(); td.append(b); td.classList.add("typed");
+        }
         else if (c.on != null) { const b = h("input"); b.type = "checkbox"; b.checked = c.on; b.setAttribute("aria-label", "Select " + (words(r)[1] || "row")); b.onclick = send("tick"); td.append(b); td.onclick = ev => ev.target === td && b.click(); }
         else if (c.act) { const b = h("button", "", c.t); b.type = "button"; b.onclick = send("cell"); td.append(b); }
         else if (c.tone) { if (c.t) { const p = h("i", "tone" + (c.tone.length ? "" : " quiet"), c.t); p.style.fontStyle = "normal"; if (c.tone.length) { p.style.color = c.tone[0]; p.style.background = c.tone[1]; } td.append(p); } }
@@ -266,7 +284,9 @@ const fill = {
       });
       body.append(tr);
     });
-    t.append(body); const top = e.scrollTop; e.replaceChildren(t); e.scrollTop = top;
+    t.append(body); const top = e.scrollTop, on = e.contains(document.activeElement) && document.activeElement.dataset.at ? document.activeElement : null, half = on && { at: on.dataset.at, v: on.value, was: on.defaultValue, s: on.selectionStart };
+    if (on) on.onchange = null; e.replaceChildren(t); e.scrollTop = top;
+    const again = half && e.querySelector(`[data-at="${half.at}"]`); if (again) { again.focus({ preventScroll: true }); if (half.v !== half.was) again.value = half.v; again.setSelectionRange(half.s, half.s); }
   },
 };
 // the words of a whole row go back with a click: if the list moved meanwhile, the wrong person is never opened
@@ -319,12 +339,12 @@ document.addEventListener("keydown", e => {
 });
 
 // ── the page itself ──────────────────────────────────────────────────────
-const open = (where, find) => ask("open", { tab: where, find, small: innerWidth <= 1000, w: innerWidth });
+const open = (where, args = {}) => { const [tab, record] = String(where || "").split("/"); return ask("open", { tab, record: decodeURIComponent(record || ""), ...args, small: innerWidth <= 1000, w: innerWidth }); };
 let sized = 0; window.addEventListener("resize", () => { clearTimeout(sized); sized = setTimeout(() => ask("size", { w: innerWidth }), 400); });
 $("#bar").hidden = !EMBEDDED;
 $("#back").onclick = () => window.parent.postMessage({ wa: "back" }, location.origin);
-window.addEventListener("popstate", () => open(location.hash.slice(1) || "people"));
-window.addEventListener("message", e => { if (e.origin === location.origin && e.data && e.data.wa === "go") { open(e.data.tab, (e.data.args || {}).find); } });
+window.addEventListener("popstate", () => open(location.hash.slice(1) || (BASE === "/leads" ? "people" : "pipeline")));
+window.addEventListener("message", e => { if (e.origin === location.origin && e.data && e.data.wa === "go") { open(e.data.tab, e.data.args || {}); } });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { quiet = 0; next(); } });
 window.addEventListener("beforeunload", flush);
 open(location.hash.slice(1));

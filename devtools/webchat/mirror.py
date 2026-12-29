@@ -21,15 +21,15 @@ import threading
 import time
 
 import shiboken6
-from PySide6.QtCore import QBuffer, QByteArray, QDate, QEvent, QEventLoop, QObject, QPoint, QPointF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont, QMouseEvent, QPixmap, QRegion
+from PySide6.QtCore import QBuffer, QByteArray, QDate, QEvent, QEventLoop, QItemSelectionModel, QObject, QPoint, QPointF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QFontInfo, QMouseEvent, QPixmap, QRegion
 from PySide6.QtGui import Qt as GuiQt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractSpinBox, QApplication, QBoxLayout, QCheckBox, QComboBox, QDateEdit, QDialog,
-    QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
+    QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPlainTextEdit,
     QProgressBar, QRadioButton, QScrollArea, QSizeGrip, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QTableWidget,
-    QTextEdit, QWidget,
+    QTabWidget, QTextEdit, QWidget,
 )
 
 LOG = logging.getLogger("prism.webchat")
@@ -114,6 +114,7 @@ class Mirror(QObject):
         self.words = words or {}
         self.events: queue.Queue = queue.Queue()        # for the page: choose a file, a download, a link, copied words
         self.picked: dict = {}
+        self.arriving: dict = {}                        # files of a choice still on their way
         self.root = None
         self.known: dict = {}                           # id -> control, only those in the last tree sent
         self.count = 0
@@ -234,7 +235,8 @@ class Mirror(QObject):
         return path
 
     def _offer(self, path: str) -> None:
-        if os.path.isfile(path):
+        home = os.path.realpath(os.path.expanduser("~")) + os.sep
+        if os.path.isfile(path) and os.path.realpath(path).startswith(home):     # a list brought in can name any folder of the server
             self.events.put({"do": "download", "url": self.share(path), "name": os.path.basename(path)})
 
     def _offer_when_written(self, path: str) -> None:
@@ -250,6 +252,20 @@ class Mirror(QObject):
 
     def uploaded(self, ident: str, paths: list) -> None:
         self.picked[ident] = paths
+
+    def take(self, ident: str, name: str, raw: bytes, more: bool) -> dict:
+        """One file of a choice; the screen goes on once the last one is here. An empty name means Cancel."""
+        waiting = self.arriving.setdefault(ident, [])
+        if name:
+            folder = os.path.join(self.uploads, os.urandom(4).hex())
+            os.makedirs(folder)
+            path = os.path.join(folder, re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", os.path.basename(name))[-120:].lstrip(".") or "file")
+            with open(path, "wb") as f:
+                f.write(raw)
+            waiting.append(path)
+        if not more:
+            self.uploaded(ident, self.arriving.pop(ident))
+        return {"ok": True}
 
     # ── opening ──────────────────────────────────────────────────────────
     def show(self) -> None:
@@ -411,6 +427,8 @@ class Mirror(QObject):
             target = w._targets().get(w.key()) if w.key() else None
             target = target[0] if isinstance(target, (tuple, list)) else target
             n.update(k="tour", body=self._node(w._card), at=self._id(target) if isinstance(target, QWidget) else None)
+        elif type(w).__name__ == "_Scrim":              # the shade beside an open card: a click there closes it
+            n.update(k="box", press=1, name="Close")
         elif type(w).__name__ == "Loader":
             n["k"] = "busy"
         elif isinstance(w, QTableWidget):
@@ -419,8 +437,17 @@ class Mirror(QObject):
             self._label(w, n)
         elif isinstance(w, QAbstractButton):
             self._button(w, n)
+        elif isinstance(w, QTabWidget):
+            bar = w.tabBar()
+            n.update(k="tabs", v=w.currentIndex(), tabs=[] if bar.isHidden() else [{"text": _plain(w.tabText(i)), "tip": w.tabToolTip(i), "off": not w.isTabEnabled(i),
+                                                                                     "gone": not w.isTabVisible(i)} for i in range(w.count())],
+                     kids=[self._node(w.currentWidget())] if w.currentWidget() is not None else [])
+        elif isinstance(w, QListWidget):
+            lines = [w.item(i) for i in range(w.count())]
+            n.update(k="list", v=w.currentRow(), items=[{"text": x.text(), "tip": x.toolTip(), "gone": x.isHidden()} for x in lines])
         elif isinstance(w, QLineEdit):
-            n.update(k="line", v=w.text(), ph=w.placeholderText(), ro=w.isReadOnly(), secret=w.echoMode() != QLineEdit.Normal, max=w.maxLength())
+            path = self._path_box(w)
+            n.update(k="line", v=os.path.basename(w.text()) if path else w.text(), ph=w.placeholderText(), ro=path or w.isReadOnly(), secret=w.echoMode() != QLineEdit.Normal, max=w.maxLength())
         elif isinstance(w, (QPlainTextEdit, QTextEdit)):
             if isinstance(w, QTextEdit) and w.isReadOnly():
                 n.update(k="label", html=w.toHtml(), wrap=1)
@@ -448,6 +475,17 @@ class Mirror(QObject):
         else:
             self._box(w, n)
 
+    @staticmethod
+    def _path_box(w: QLineEdit) -> bool:
+        """A box for a file of this computer: on the web it is filled by choosing a file, never typed — it could name another customer's."""
+        return type(w.parentWidget()).__name__ == "_Picker"
+
+    def _said(self, text: str) -> str:
+        if self.words:
+            import i18n
+            text = next((new for old, new in self.words.items() if text in (old, i18n.t(old))), text)
+        return text
+
     def _box(self, w: QWidget, n: dict) -> None:
         lay = w.layout()
         fraction = getattr(w, "_fraction", getattr(w, "fraction", None))
@@ -465,6 +503,8 @@ class Mirror(QObject):
             n.update(k="img", img=self._image(pix))
             return
         n["k"] = "box"
+        if getattr(w, "_current", False) is True or getattr(w, "_picked", False) is True:      # a card the desktop paints with a dark edge
+            n["on"] = 1
         if lay is not None:
             n["lay"] = self._layout(lay)
             placed = self._placed(lay)
@@ -555,9 +595,7 @@ class Mirror(QObject):
         if not text and pix is not None and not pix.isNull():
             n.update(k="img", img=self._image(pix))
             return
-        if self.words:
-            import i18n
-            text = next((new for old, new in self.words.items() if text in (old, i18n.t(old))), text)
+        text = self._said(text)
         text = re.sub(re.escape(self.downloads) + r"[/\\][^/\\]+[/\\]", "", text)     # where the server keeps it says nothing to anyone
         rich = w.textFormat() == Qt.RichText or w.textFormat() == Qt.AutoText and GuiQt.mightBeRichText(text)
         n["html" if rich else "text"] = text
@@ -565,6 +603,9 @@ class Mirror(QObject):
             n["cut"] = 1
             if getattr(w, "_ink", ""):
                 n["s"] = f"color:{w._ink}"
+        if w.testAttribute(Qt.WA_SetFont) and not w.styleSheet():      # a size set in code, not in a stylesheet
+            font = QFontInfo(w.font())
+            n["s"] = n.get("s", "") + f";font-size:{font.pixelSize()}px;font-weight:{w.font().weight().value}" + (";font-family:'Geist Mono'" if "Mono" in w.font().family() else "")
         m = w.contentsMargins()
         if m.left() or m.top() or m.right() or m.bottom():
             n["pad"] = [m.top(), m.right(), m.bottom(), m.left()]
@@ -585,7 +626,7 @@ class Mirror(QObject):
         if w.isCheckable():
             n["on"] = w.isChecked()
         if isinstance(w, (QCheckBox, QRadioButton)):
-            n.update(k="radio" if isinstance(w, QRadioButton) else "check", text=_plain(w.text()))
+            n.update(k="radio" if isinstance(w, QRadioButton) else "check", text=self._said(_plain(w.text())))
             if isinstance(w, QCheckBox) and w.checkState() == Qt.PartiallyChecked:
                 n["part"] = 1
         elif any(c.__name__ == "ToggleSwitch" for c in type(w).__mro__):
@@ -609,7 +650,10 @@ class Mirror(QObject):
                  rows=[], idx=cols, headless=head.isHidden())
         if state is not None:
             n["all"] = {Qt.Checked: 2, Qt.PartiallyChecked: 1}.get(state(), 0)
-        n["press"] = 1 if state is not None else 0
+        n["press"] = 1 if state is not None or w.selectionMode() != QTableWidget.NoSelection else 0
+        if w.selectionMode() == QTableWidget.ExtendedSelection:
+            n["sel"] = sorted({i.row() for i in w.selectedIndexes()})
+        typed = w.editTriggers() != QTableWidget.NoEditTriggers
         for r in range(w.rowCount()):
             if w.isRowHidden(r):
                 continue
@@ -629,6 +673,12 @@ class Mirror(QObject):
                 if item.flags() & Qt.ItemIsUserCheckable and item.data(Qt.CheckStateRole) is not None:
                     cell["on"] = item.checkState() == Qt.Checked
                 look = n["cols"][cols.index(c)]["look"]
+                if not look:
+                    if typed and item.flags() & Qt.ItemIsEditable and item.flags() & Qt.ItemIsEnabled:
+                        cell["edit"] = 1
+                    for key, brush in (("fg", item.foreground()), ("bg", item.background())):
+                        if brush.style() != Qt.NoBrush:
+                            cell[key] = brush.color().name()
                 if look in ("_PillDelegate", "_StageDelegate", "_FitDelegate"):
                     cell["tone"] = self._tone(look, item)
                 if item.data(Qt.UserRole) == "Find email":
@@ -693,7 +743,7 @@ class Mirror(QObject):
             self._press(w)
         elif do == "text" and isinstance(w, (QLineEdit, QPlainTextEdit, QTextEdit)):
             text = str(e.get("v", ""))[:200_000]
-            if w.isReadOnly():
+            if w.isReadOnly() or isinstance(w, QLineEdit) and self._path_box(w):
                 return
             if isinstance(w, QLineEdit):
                 if text != w.text():
@@ -732,7 +782,15 @@ class Mirror(QObject):
                 w.textActivated.emit(w.currentText())
         elif do == "link" and isinstance(w, QLabel):
             w.linkActivated.emit(str(e.get("v", "")))
-        elif do in ("cell", "tick", "all", "bulk") and isinstance(w, QTableWidget):
+        elif do == "value" and isinstance(w, QTabWidget):
+            if 0 <= int(e.get("v", -1)) < w.count() and w.isTabEnabled(int(e["v"])) and w.isTabVisible(int(e["v"])):
+                w.setCurrentIndex(int(e["v"]))
+        elif do in ("value", "twice") and isinstance(w, QListWidget):
+            item = w.item(int(e.get("v", -1)))
+            if item is not None and item.text() == e.get("text"):
+                w.setCurrentItem(item)
+                (w.itemDoubleClicked if do == "twice" else w.itemClicked).emit(item)
+        elif do in ("cell", "twice", "write", "tick", "all", "bulk") and isinstance(w, QTableWidget):
             self._table_act(w, do, e)
 
     def _table_act(self, w: QTableWidget, do: str, e: dict) -> None:
@@ -742,12 +800,23 @@ class Mirror(QObject):
         if do == "bulk":
             return head.bulkMenuRequested.emit()
         r, c = int(e.get("r", -1)), int(e.get("c", 0))
+        if do == "write":                               # typed into a cell: only where the desktop lets one type, and over what was read
+            item = w.item(r, c)
+            if item is None or item.text() != e.get("old") or not item.flags() & Qt.ItemIsEditable or w.editTriggers() == QTableWidget.NoEditTriggers:
+                return self.events.put({"do": "say", "text": "That line changed just now. Please type it again."})
+            w.setCurrentCell(r, c)
+            return item.setText(str(e.get("v", ""))[:2000])
         words = [w.item(r, k).text() if w.item(r, k) else "" for k in range(w.columnCount())] if 0 <= r < w.rowCount() else None
         if words is None or words != [str(x) for x in e.get("words", [])]:
             return self.events.put({"do": "say", "text": "The list changed just now. Please pick that row again."})
         if do == "tick":
             return w.tickRequested.emit(r) if hasattr(w, "tickRequested") else w.item(r, c).setCheckState(
                 Qt.Unchecked if w.item(r, c).checkState() == Qt.Checked else Qt.Checked)
+        if e.get("add") and w.selectionMode() == QTableWidget.ExtendedSelection:
+            how = QItemSelectionModel.SelectionFlag
+            return w.selectionModel().setCurrentIndex(w.model().index(r, c), how.Toggle | how.Rows)
+        if do == "twice":
+            return w.cellDoubleClicked.emit(r, c)
         w.setCurrentCell(r, c)
         w.cellClicked.emit(r, c)
 

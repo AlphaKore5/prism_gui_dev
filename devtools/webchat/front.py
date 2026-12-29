@@ -46,7 +46,7 @@ PUBLIC = (os.environ.get("PRISM_WEB_HOST") or os.environ.get("RENDER_EXTERNAL_HO
 TEAM = os.environ.get("PRISM_TEAM_PASSWORD", "")
 # set by whatsapp.py, outreach.py and leadgen.py: one dashboard alone -> (plan feature, name, page)
 ONLY = {"whatsapp": ("marketing", "WhatsApp", "/wa"), "outreach": ("email", "Email Outreach", "/mail"),
-        "leads": ("leads", "Leads", "/leads")}.get(os.environ.get("PRISM_WEB_ONLY", ""))
+        "leads": ("leads", "Leads", "/leads"), "inquiries": ("inbox", "Email Inquiries", "/inquiries")}.get(os.environ.get("PRISM_WEB_ONLY", ""))
 
 # the key's own rules, loaded on their own: importing the licensing package would read real settings
 _spec = importlib.util.spec_from_file_location("keyformat", os.path.join(ROOT, "licensing", "keyformat.py"))
@@ -297,7 +297,7 @@ def handler(front: Front, port: int):
         def do_GET(self):
             if self.headers.get("Host") not in hosts:
                 return self._send(403, b"", "text/plain")
-            if self.path in ("/", "/wa", "/mail", "/leads") and front.mark(self._cookie()) not in front.sessions:       # an app on a phone opens straight at /wa
+            if self.path in ("/", "/wa", "/mail", "/leads", "/inquiries") and front.mark(self._cookie()) not in front.sessions:       # an app on a phone opens straight at /wa
                 page = LOGIN.replace("Open Prism", "Open " + ONLY[1]).replace("<h2>Prism</h2>", f"<h2>Prism {ONLY[1]}</h2>") if ONLY else LOGIN
                 return self._send(200, page.encode(), "text/html; charset=utf-8")
             if self.path == "/" and ONLY:                       # the one dashboard alone, no chat around it

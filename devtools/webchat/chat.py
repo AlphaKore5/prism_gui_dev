@@ -8,6 +8,7 @@ One process serves one Prism key: front.py starts a copy per customer.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -447,6 +448,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
             return say("I need your Prism key to read mails from new customers.", B("Add Prism key", "form", name="key"))
         mailflow, inbox, triage = CB.get_mailflow(), CB.get_inbox(), CB.get_triage()
         settings, paths = cfg["inquiry"], self.paths()
+        from inq_web import merge
+        before = copy.deepcopy(cfg)                 # reading takes a while: what the owner saves meanwhile is kept
         new, replies, answers, errors = [], [], [], []
         self.refresh_people()
         known = dict(settings.get("knowledge") or {})
@@ -470,7 +473,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
             new += result.new_inquiries + [o for o in result.orders]
             replies += result.replies
             settings["accounts"] = boxes
-            self.save(cfg)
+            self.save(merge(before, cfg, CB.config.load()))
         self.want_mail = False
         if not errors:
             jobs.mail_checked(paths.root)

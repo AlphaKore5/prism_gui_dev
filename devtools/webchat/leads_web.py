@@ -286,22 +286,8 @@ def found_today(cfg: dict, day: str) -> list:
     return out
 
 
-def upload(ident: str, name: str, raw: bytes, more: bool) -> dict:
-    """One file of a choice; the screen goes on once the last one is here. An empty name means Cancel."""
-    if not licensing.has(FEATURE):
-        return {"ok": False, "error": "Leads is not in your plan."}
-    mirror = _mirror[0]
-    waiting = mirror.__dict__.setdefault("arriving", {}).setdefault(ident, [])
-    if name:
-        folder = os.path.join(mirror.uploads, os.urandom(4).hex())
-        os.makedirs(folder)
-        path = os.path.join(folder, re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", os.path.basename(name))[-120:].lstrip(".") or "file")
-        with open(path, "wb") as f:
-            f.write(raw)
-        waiting.append(path)
-    if not more:
-        mirror.uploaded(ident, mirror.arriving.pop(ident))
-    return {"ok": True}
+def upload(*a) -> dict:
+    return _mirror[0].take(*a) if licensing.has(FEATURE) else {"ok": False, "error": "Leads is not in your plan."}
 
 
 def picture(name: str) -> bytes:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import importlib
 import json
 import logging
 import os
@@ -36,6 +37,15 @@ LOCK = threading.Lock()                 # one thing at a time: a request, or the
 NEWS: list = []                         # what the mail check found, waiting for the page
 ASSETS.update({f"/geist-{w}.ttf": (f"fonts/Geist-{w}.ttf", "font/ttf") for w in ("Regular", "Medium", "SemiBold")})
 ASSETS["/geist-mono.ttf"] = ("fonts/GeistMono-Regular.ttf", "font/ttf")
+
+
+MIRRORS = {"/leads": ("leads_web", "Leads"), "/inquiries": ("inq_web", "Email Inquiries")}
+
+
+def mirrored(path: str) -> tuple:
+    """(the page's module, the rest of the address)"""
+    page, _, route = path[1:].partition("/")
+    return importlib.import_module(MIRRORS["/" + page][0]), route
 
 
 def start_home() -> str:
@@ -220,13 +230,12 @@ def handler(chat, port: int, token: str, screen=None):
                 with open(os.path.join(HERE, "mail.html"), encoding="utf-8") as f:
                     page = f.read().replace("__TOKEN__", token).replace("__WHO__", hashlib.sha256(os.path.expanduser("~").encode()).hexdigest()[:10])
                     return self._send(200, page.encode(), "text/html; charset=utf-8")
-            if self.path.split("#")[0] == "/leads":       # Leads: the desktop's own screen, drawn as a page
+            if self.path in MIRRORS:                      # Leads, Email Inquiries: the desktop's own screen, drawn as a page
                 with open(os.path.join(HERE, "mirror.html"), encoding="utf-8") as f:
-                    page = f.read().replace("__TOKEN__", token).replace("__BASE__", "/leads").replace("__TITLE__", "Leads · Prism")
+                    page = f.read().replace("__TOKEN__", token).replace("__BASE__", self.path).replace("__TITLE__", MIRRORS[self.path][1] + " · Prism")
                     return self._send(200, page.encode(), "text/html; charset=utf-8")
-            if self.path.startswith("/leads/img/"):
-                import leads_web
-                data = leads_web.picture(self.path.rsplit("/", 1)[1])
+            if self.path.startswith(tuple(m + "/img/" for m in MIRRORS)):
+                data = mirrored(self.path)[0].picture(self.path.rsplit("/", 1)[1])
                 return self._send(200 if data else 404, data, "image/png")
             if self.path.startswith("/wa-static/"):
                 name = os.path.basename(self.path)
@@ -266,16 +275,15 @@ def handler(chat, port: int, token: str, screen=None):
                 except Exception as e:                  # noqa: BLE001
                     logging.getLogger("prism.webchat").exception("whatsapp request failed")
                     return self._json({"ok": False, "error": f"{type(e).__name__}: {e}"})
-            if self.path.startswith("/leads/"):
-                import leads_web
+            if self.path.startswith(tuple(m + "/" for m in MIRRORS)):
+                web, route = mirrored(self.path)
                 try:
-                    if self.path == "/leads/upload":
-                        return self._json(leads_web.upload(self.headers.get("X-Pick", ""), unquote(self.headers.get("X-Filename", "")),
-                                                           raw, self.headers.get("X-Done") != "1"))
+                    if route == "upload":
+                        return self._json(web.upload(self.headers.get("X-Pick", ""), unquote(self.headers.get("X-Filename", "")), raw, self.headers.get("X-Done") != "1"))
                     data = json.loads(raw or b"{}")
-                    return self._json(leads_web.call(self.path[len("/leads/"):], data if isinstance(data, dict) else {}))
+                    return self._json(web.call(route, data if isinstance(data, dict) else {}))
                 except Exception as e:                  # noqa: BLE001
-                    logging.getLogger("prism.webchat").exception("leads request failed")
+                    logging.getLogger("prism.webchat").exception("%s failed", self.path)
                     return self._json({"ok": False, "error": str(e) if isinstance(e, TimeoutError) else "Something went wrong on our side. Please try again."})
             if self.path.startswith("/mail/"):          # Email Outreach: writing with AI or signing in must not hold up the chat
                 import mail_web
@@ -429,6 +437,8 @@ def main() -> int:
         screen_mod.style(app, CB.config.load())
         save = chat.save
         chat.save = lambda cfg: (save(cfg), screen._call.emit(screen.refresh_cfg))
+    import inq_web
+    inq_web.start(app, chat, downloads, LOCK, NEWS)
     leads_web.start(app, chat, downloads)                   # after screen: its files and links go to whichever page is in use
     port = int(os.environ.get("PRISM_CHAT_PORT", "8765"))
     server = ThreadingHTTPServer(("127.0.0.1", port), BaseHTTPRequestHandler)
