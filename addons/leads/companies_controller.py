@@ -108,6 +108,15 @@ class CompaniesController(QObject):
         if force or self.page.isVisible():
             self._rebuild()
 
+    def show_import(self, import_id: str) -> None:
+        """Filter the page to what one CSV import brought in, as Find People is
+        after it — else its companies are lost among everyone else's."""
+        self.refresh(force=True)
+        self._tab = "total"
+        self.page.set_tab("total")
+        self.filters.set_spec(F.SearchSpec(account_imports=[import_id]))
+        self._refilter()
+
     def on_shown(self) -> None:
         """The Companies tab was opened."""
         if self._dirty:
@@ -125,7 +134,7 @@ class CompaniesController(QObject):
 
     def _sync_imports(self) -> None:
         try:
-            self.filters.set_imports((), IM.list_imports(self.host._imports_dir(), "accounts"))
+            self.filters.set_imports((), IM.list_imports(self.host._imports_dir()))    # people files bring companies too
         except Exception:                                   # noqa: BLE001
             pass                            # no imports folder yet: nothing to offer
 

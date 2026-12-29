@@ -247,6 +247,8 @@ def merge(saved: Lead, incoming: Lead) -> bool:
     for key, value in (incoming.extra or {}).items():
         if key == "stage":
             continue                    # the contact's own field (Contact.stage)
+        if key == "custom" and isinstance(value, dict) and isinstance(saved.extra.get(key), dict):
+            value = {**saved.extra[key], **value}     # a second file adds its fields, it does not wipe the first's
         if value not in (None, "", [], {}) and saved.extra.get(key) != value:
             saved.extra[key] = value
             changed = True

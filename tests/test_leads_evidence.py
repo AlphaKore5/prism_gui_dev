@@ -71,12 +71,14 @@ def test_the_verdict_and_score_lead():
 
 
 def test_every_dimension_is_shown_with_its_evidence_and_its_source():
+    # 29-Dec-2026, the owner: six rows mostly saying "unknown" told them nothing. Answered lines keep their row; unknown ones are named together.
     texts = _all(_dossier())
-    for name in ("Fit", "Timing", "Budget", "Competition"):
+    for name in ("Fit", "Timing", "Competition"):
         assert name in texts
     assert "Runs a 60-person plant" in texts
     assert "Source: company site" in texts
-    assert {"Pass", "Watch", "Unknown", "Fail"} <= set(texts)
+    assert {"Pass", "Watch", "Fail"} <= set(texts) and "Unknown" not in texts
+    assert any(t.startswith("Not known yet: Budget.") for t in texts)
 
 
 def test_an_unknown_dimension_says_unknown_instead_of_pretending():
