@@ -319,7 +319,7 @@ document.addEventListener("keydown", e => {
 });
 
 // ── the page itself ──────────────────────────────────────────────────────
-const open = (where, find) => ask("open", { tab: where, find, small: innerWidth < 760, w: innerWidth });
+const open = (where, find) => ask("open", { tab: where, find, small: innerWidth <= 1000, w: innerWidth });
 let sized = 0; window.addEventListener("resize", () => { clearTimeout(sized); sized = setTimeout(() => ask("size", { w: innerWidth }), 400); });
 $("#bar").hidden = !EMBEDDED;
 $("#back").onclick = () => window.parent.postMessage({ wa: "back" }, location.origin);

@@ -233,3 +233,6 @@ To open only the WhatsApp dashboard, without the Prism Today chat:
 
 It opens http://127.0.0.1:8770/, asks for the Prism key, then shows the WhatsApp dashboard.
 It talks to the real Prism server, so messages and campaigns really go out: test on your own number first.
+
+## Keeping the data in a database
+Set `DATABASE_URL` and `PRISM_CHAT_SECRET`: see [MOVING.md](MOVING.md). Without them everything stays in the folder on this computer, as before.

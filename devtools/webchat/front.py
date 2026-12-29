@@ -7,8 +7,9 @@ customer can never see another's mail. Copies keep checking mail after the
 page is closed. This computer only (127.0.0.1), unless PRISM_WEB_HOST (or
 Render) names a public address: then it needs PRISM_TEAM_PASSWORD, asked with
 every key, and the HTTPS in front of it is the host's. See RENDER.md.
+With DATABASE_URL everything is also kept in that database (store.py), so the site can move: MOVING.md.
 
-shortcut: one password for the whole team, sessions are forgotten on restart and
+shortcut: one password for the whole team, sessions are forgotten on restart when there is no database, and
 there is one render queue; give each person a login of their own before customers use it.
 """
 from __future__ import annotations
@@ -76,27 +77,77 @@ async function login(release) {
 }</script></html>""".replace("__TEAM__", '<label for="t" style="display:block;margin-top:14px">Team password</label><input id="t" type="password" autocomplete="off" required>' if TEAM else "")
 
 
-def same_computer(path: str = "/etc/machine-id") -> None:
+def computer() -> str:
+    return hashlib.sha256(("prism-web:" + PUBLIC).encode()).hexdigest()[:32]
+
+
+def same_computer(name: str = "", path: str = "/etc/machine-id") -> None:
     """A host like Render starts us on a "new" computer at every restart, and each would take another seat of the key:
-    the public address stands for the computer instead."""
+    the public address stands for the computer instead, or the name kept in the database, which moves with it."""
     if PUBLIC and sys.platform.startswith("linux"):
         with open(path, "w", encoding="utf-8") as f:
-            f.write(hashlib.sha256(("prism-web:" + PUBLIC).encode()).hexdigest()[:32])
+            f.write(name or computer())
+
+
+def locksmith(secret: str) -> str:
+    """The words the owner chose, as the kind of key the passwords are locked with. A real key is used as it is."""
+    try:
+        if len(base64.urlsafe_b64decode(secret.encode())) == 32:
+            return secret
+    except ValueError:
+        pass
+    return base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()).decode()
+
+
+def store_mod():
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import store
+    return store
 
 
 class Front:
-    def __init__(self, base: str, worker: list | None = None):
+    def __init__(self, base: str, worker: list | None = None, store=None):
         self.base = base
+        self.store = store
+        self.moved = False              # another server has the site now
         self.spaces = os.path.join(base, "spaces")
         os.makedirs(self.spaces, exist_ok=True)
         self.worker = worker or [sys.executable, os.path.join(HERE, "server.py")]
         self.gate = secrets.token_urlsafe(24)
-        self.secret = os.environ.get("PRISM_CHAT_SECRET") or self._secret()
+        chosen = os.environ.get("PRISM_CHAT_SECRET")
+        self.secret = locksmith(chosen) if chosen else self._secret()
         self.copies: dict = {}          # space id -> (process, port)
-        self.sessions: dict = {}        # cookie -> space id
+        self.sessions: dict = store.logins() if store else {}      # mark of a cookie -> space id
         self.wrong: list = []           # times of refused keys
         self.lock = threading.Lock()
         atexit.register(self.close)
+        if store:
+            threading.Thread(target=self._keep, daemon=True).start()
+
+    def mark(self, cookie: str) -> str:
+        """What is kept of a cookie: useless to anyone who reads the database, and worth nothing after the team password changes."""
+        return hmac.new((self.secret + TEAM).encode(), cookie.encode(), "sha256").hexdigest()
+
+    def _keep(self) -> None:
+        """Copy what changed to the database, every few seconds, until another server takes the site."""
+        while not self.moved:
+            time.sleep(4)
+            try:
+                self.store.save()
+            except store_mod().Moved:
+                print("Another server has this site now. This one has saved and stopped.", flush=True)
+                self.finish()
+            except Exception as e:                              # noqa: BLE001 - the next round tries again
+                print("Could not save to the database, trying again:", type(e).__name__, flush=True)
+
+    def finish(self) -> None:
+        """Stop every copy, then the last save."""
+        with self.lock:
+            first, self.moved = not self.moved, True
+            self.close()
+        if self.store and first:
+            self.store.finish()
 
     def _secret(self) -> str:
         """Locks the mailbox passwords. On a real server set PRISM_CHAT_SECRET, so it is not beside the data."""
@@ -108,12 +159,14 @@ class Front:
             return f.read().decode()
 
     def start(self, space: str) -> int:
+        if self.moved:
+            raise RuntimeError("Prism is being updated. Reload in a minute.")
         running = self.copies.get(space)
         if running and running[0].poll() is None:
             return running[1]
         home = os.path.join(self.spaces, space)
         os.makedirs(home, exist_ok=True)
-        env = dict({k: v for k, v in os.environ.items() if k != "PRISM_TEAM_PASSWORD"}, PRISM_CHAT_HOME=home, PRISM_CHAT_PORT="0", PRISM_CHAT_GATE=self.gate,
+        env = dict({k: v for k, v in os.environ.items() if k not in ("PRISM_TEAM_PASSWORD", "DATABASE_URL")}, PRISM_CHAT_HOME=home, PRISM_CHAT_PORT="0", PRISM_CHAT_GATE=self.gate,
                    PRISM_CHAT_SECRET=self.secret, PRISM_CHAT_SHARED=self.base, PYTHONUNBUFFERED="1")
         with open(os.path.join(home, "worker.log"), "a") as log:
             proc = subprocess.Popen(self.worker + ["--no-browser"], env=env, stdout=subprocess.PIPE, stderr=log, text=True)
@@ -190,7 +243,12 @@ class Front:
                 return "", {"text": answer.get("text") or "That key did not work.", "devices": answer.get("devices") or []}
             open(os.path.join(home, "active"), "w").close()
             cookie = secrets.token_urlsafe(32)
-            self.sessions[cookie] = space
+            self.sessions[self.mark(cookie)] = space
+            if self.store:
+                try:
+                    self.store.login(self.mark(cookie), space)
+                except Exception as e:                          # noqa: BLE001 - logged in here all the same
+                    print("Could not keep the login in the database:", type(e).__name__, flush=True)
             return cookie, {}
 
 
@@ -221,11 +279,16 @@ def handler(front: Front, port: int):
             return found.value if found else ""
 
         def _forward(self, method: str, body: bytes = b""):
-            space = front.sessions.get(self._cookie())
+            space = front.sessions.get(front.mark(self._cookie()))
             if not space:
                 return self._send(403, b"", "text/plain")
-            with front.lock:
-                copy = front.start(space)
+            if front.store:
+                front.store.used = time.time()
+            try:
+                with front.lock:
+                    copy = front.start(space)
+            except RuntimeError as e:
+                return self._send(503, str(e).encode(), "text/plain")
             keep = {k: v for k, v in self.headers.items() if k.lower() in ("x-prism", "x-kind", "x-filename", "content-type", "x-pick", "x-done")}
             keep["Host"] = f"127.0.0.1:{copy}"
             status, kind, answer, tag = front.ask(copy, method, self.path, body, keep)
@@ -234,7 +297,7 @@ def handler(front: Front, port: int):
         def do_GET(self):
             if self.headers.get("Host") not in hosts:
                 return self._send(403, b"", "text/plain")
-            if self.path in ("/", "/wa", "/mail", "/leads") and self._cookie() not in front.sessions:       # an app on a phone opens straight at /wa
+            if self.path in ("/", "/wa", "/mail", "/leads") and front.mark(self._cookie()) not in front.sessions:       # an app on a phone opens straight at /wa
                 page = LOGIN.replace("Open Prism", "Open " + ONLY[1]).replace("<h2>Prism</h2>", f"<h2>Prism {ONLY[1]}</h2>") if ONLY else LOGIN
                 return self._send(200, page.encode(), "text/html; charset=utf-8")
             if self.path == "/" and ONLY:                       # the one dashboard alone, no chat around it
@@ -257,7 +320,9 @@ def handler(front: Front, port: int):
             if self.headers.get("X-Login") != "1":          # another website cannot add this header
                 return self._send(403, b"", "text/plain")
             if self.path == "/logout":
-                front.sessions.pop(self._cookie(), None)
+                mark = front.mark(self._cookie())
+                if front.sessions.pop(mark, None) and front.store:
+                    front.store.logout(mark)
                 return self._send(200, b"{}", cookie="")
             try:
                 asked = json.loads(body or b"{}")
@@ -274,8 +339,15 @@ def main() -> int:
     if PUBLIC and len(TEAM) < 12:
         print("Not starting: online, PRISM_TEAM_PASSWORD must be set, 12 letters or more.", flush=True)
         return 1
-    same_computer()
-    front = Front(base)
+    url, secret, store = os.environ.get("DATABASE_URL", ""), os.environ.get("PRISM_CHAT_SECRET", ""), None
+    if url:
+        if len(secret) < 20:
+            print("Not starting: with DATABASE_URL, PRISM_CHAT_SECRET must be set, 20 letters or more. Keep a copy: without it the data cannot be read.", flush=True)
+            return 1
+        store = store_mod().Store(url, secret, base, computer())
+        store.claim()
+    same_computer(store.machine if store else "")
+    front = Front(base, store=store)
     port = int(os.environ.get("PORT") or 10000) if PUBLIC else int(os.environ.get("PRISM_CHAT_PORT", "8765"))
     server = ThreadingHTTPServer(("0.0.0.0" if PUBLIC else "127.0.0.1", port), handler(front, port))
     front.resume()
@@ -287,7 +359,7 @@ def main() -> int:
     try:
         server.serve_forever()
     finally:
-        front.close()
+        front.finish()
     return 0
 
 

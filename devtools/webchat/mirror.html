@@ -80,7 +80,7 @@
   #toast { position:fixed; inset:auto auto 24px 50%; margin:0; border:0; transform:translateX(-50%); background:#111110; color:#fff; border-radius:12px; padding:10px 16px; z-index:99; max-width:90vw; } #toast a { color:#fff; }
   #wait { margin:auto; color:#6B6A65; }
   .n-resultRow { flex-wrap:wrap; } .n-resultRow > .k-lay { min-width:170px !important; } .d-row:has(> ._TabButton) { flex-wrap:wrap; }
-  @media (max-width:760px) {
+  @media (max-width:1000px) {                          /* phones and upright tablets: one column, the page itself scrolls */
     body { overflow:auto; display:block; } main { padding:4px 8px 12px; display:block; }
     .d-row { flex-wrap:wrap; } .k-press.d-row, .k-check.d-row { flex-wrap:nowrap; } .k-split:not(.down) { flex-direction:column; } .k-split > * { flex:0 0 auto !important; max-width:none !important; width:auto !important; }
     .d-row:has(> ._TabButton) { flex-wrap:nowrap !important; overflow-x:auto; } .d-row:has(> ._TabButton) > * { flex:0 0 auto !important; }
@@ -88,9 +88,16 @@
     .k-box, .k-lay, .k-label, .k-scroll, .k-img { max-width:100% !important; } .d-row > * { min-width:0 !important; } .d-grid { grid-template-columns:minmax(0,1fr) !important; } .d-grid > * { grid-area:auto !important; }
     .k-box.big, .k-scroll.big { width:100% !important; } .d-row > .k-button { flex:0 0 auto !important; } .n-resultRow > .k-lay { flex:1 1 65% !important; }
     .k-label { white-space:pre-wrap; overflow-wrap:anywhere; } .k-label.cut { white-space:nowrap; }
-    .k-button { min-height:40px !important; } main .k-box.on-top { position:fixed; inset:0 !important; width:auto !important; height:auto !important; overflow:auto; z-index:30; }
+    .k-button { min-height:44px !important; } main .k-box.on-top { position:fixed; inset:0 !important; width:auto !important; height:auto !important; overflow:auto; z-index:30; }
     .k-tour { left:10px; right:10px; bottom:10px; }
-    .k-line, .k-area, .k-combo, .k-spin input, .k-date, .k-either input { font-size:16px !important; min-height:40px; }
+    main .k-box .k-button, main .k-box .k-line, main .k-box .k-area, main .k-box .k-combo, main .k-box .k-date, dialog .k-button, dialog .k-line, dialog .k-combo, .k-spin input, .k-either input { min-height:44px !important; }
+    .k-line, .k-area, .k-combo, .k-spin input, .k-date, .k-either input { font-size:16px !important; }
+  }
+  @media (max-width:760px), (max-width:1000px) and (max-height:480px) {          /* a phone: the people come first, so the top is short and its buttons swipe sideways */
+    .n-pageSubtitle { display:none; } .n-pageTitle { font-size:22px !important; } .n-pageHeader { padding:4px 12px !important; gap:4px !important; }
+    main .n-resultsBar, .n-pageHeader > .d-row { flex-wrap:nowrap !important; overflow-x:auto; scrollbar-width:none; } main .n-resultsBar > *, .n-pageHeader > .d-row > * { flex:0 0 auto !important; }
+    main .n-resultsBar > .k-line { width:170px; order:-1; } .n-pageHeader > .d-row { max-width:100%; }
+    main .LeadsWorkbench { padding:4px 8px 12px !important; } main .n-leadsNotice { padding:2px 12px !important; gap:0 !important; }
   }
   }
 </style>

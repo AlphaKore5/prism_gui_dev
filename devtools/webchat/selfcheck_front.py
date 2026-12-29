@@ -121,7 +121,7 @@ def main() -> None:
         assert not out["ok"] and out["devices"][0]["label"] == "Old laptop" and len(door.wrong) == 1, "no free seat is not a wrong key"
         cookie, _why = door.login(full, 7)
         assert cookie
-        door.stop(door.sessions.pop(cookie))
+        door.stop(door.sessions.pop(door.mark(cookie)))
         import shutil
         shutil.rmtree(door.spaces); os.makedirs(door.spaces)
 
