@@ -116,6 +116,10 @@
   @media (max-width:1024px), (pointer:coarse) { input:not([type=checkbox]):not([type=radio]), select, textarea { font-size:16px !important; } nav button, #bar button, .row button, #try button { min-height:44px; } }
   @media (max-width:1180px) { body.framed:not(.seework) #workOpen { display:none; } }          /* it would cover the screen's own buttons; it is back on the chat */
   @media (max-width:760px), (max-width:950px) and (max-height:480px) { body.framed #live { padding:56px 0 0; } body.framed > footer { display:none; } }
+.job { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid #eee; }
+.job > div:first-child { flex: 1 1 260px; } .job small { display: block; opacity: .65; }
+.choices { display: flex; gap: 6px; } .choices button { border: 1px solid #ddd; border-radius: 999px; padding: 6px 14px; background: #fff; cursor: pointer; }
+.choices button.on { background: #111; color: #fff; border-color: #111; }
 </style>
 </head>
 <body>
@@ -322,9 +326,28 @@ function quoteCard(q, doc) {
   return { box, open, save };
 }
 
+// What may be sent without asking: each job with its two choices.
+function jobsCard(q) {
+  const box = el("div", null, "quote");
+  box.append(el("h3", q.title));
+  if (q.about) box.append(el("p", q.about, "about"));
+  for (const job of q.jobs) {
+    const row = el("div", null, "job"), words = el("div", job.name), choices = el("div", null, "choices");
+    words.append(el("small", job.note));
+    for (const [label, on] of [["Ask me first", false], ["Just do it", true]]) {
+      const b = el("button", label, job.on === on ? "on" : ""); b.type = "button"; b.setAttribute("aria-pressed", job.on === on);
+      b.onclick = () => { if (job.on === on) return; add("me", { text: job.name + ": " + label }); call("/do", { do: "autonomy_set", args: { job: job.key, on }, label }); };
+      choices.append(b);
+    }
+    row.append(words, choices); box.append(row);
+  }
+  q.rules.forEach(r => box.append(el("p", r, "about")));
+  return { box };
+}
+
 function card(reply, cls) {
   const bubble = el("div", null, cls);
-  const quote = reply.card ? quoteCard(reply.card, reply.doc) : null;
+  const quote = !reply.card ? null : reply.card.jobs ? jobsCard(reply.card) : quoteCard(reply.card, reply.doc);
   bubble.append(quote ? quote.box : el("div", reply.text, "text"));
   if (quote) bubble.classList.add("wide");
   if (reply.file) { const v = el("video"); fetch(reply.file).then(r => r.blob()).then(b => v.src = URL.createObjectURL(b)); v.controls = true; v.style.cssText = "display:block;max-height:420px;margin-top:10px"; const a = el("a", "Download the reel"); a.href = reply.file; a.download = "reel.mp4"; bubble.append(v, a); }

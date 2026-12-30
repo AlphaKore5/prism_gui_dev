@@ -157,6 +157,8 @@ These are built but nobody has run them with a real key. Please report what happ
 ## 6. Look and do things yourself
 
 Click a name in the left menu (Email Inquiries, Email Outreach, Settings…) to see the lists and use the buttons without chatting.
+Approvals, then "What may go without asking": choose for quotations and follow-ups whether Prism asks you first.
+
 BOQ: click it and attach a DXF drawing. Prism measures it, prices it from your price list and gives you the Excel.\nType a missing rate on the card. DWG, Gerber, STEP, History and Artifacts are not on the web yet.
 
 ## Today's work (the list on the right)
