@@ -172,6 +172,81 @@ assert "heading must be" in chat.upload("wacsv", "x.csv", b"Colour,Size\nred,2\n
 assert "Paste the numbers" in chat.text("send a whatsapp message to a list of numbers")["text"]
 chat.asking = ""
 
+# one CSV serves mail and WhatsApp; the attached file opens the WhatsApp message
+def pressed(reply, do):
+    return next((b for b in reply["buttons"] if b["do"] == do), None)
+
+
+chat.out.update(recipients=[], files=[], versions=[], about="", subject="", body="")
+CALLS.clear()
+assert "Give me the list first" in chat.text("whatsapp this attachment to the csv")["text"]
+BOTH = b"Name,Email,Mobile\nOm,om@one.example,9825044444\nJay,jay@two.example,9825055555\n"
+r = chat.upload("csv", "both.csv", BOTH)
+assert "2 email addresses and 2 mobile numbers" in r["text"] and pressed(r, "list_mail") and pressed(r, "list_wa"), r
+chat.upload("attach", "catalogue.pdf", b"%PDF-1.4 x")
+r = chat.text("whatsapp this attachment to the csv i gave you")
+assert "2 people with a mobile number" in r["text"] and not chat.out["about"], (r["text"], chat.out)
+assert "Email them, or WhatsApp them" in chat.text("broadcast this")["text"]
+assert "2 addresses found" in chat.text("by email")["text"] and chat.asking == "about"
+assert "2 people with a mobile number" in chat.text("whatsapp this file to the csv")["text"]
+chat.do("reach_agreed", {})
+r = chat.text("shop counter")
+assert "None of your approved messages can carry catalogue.pdf" in r["text"] and pressed(r, "wa_make"), r
+chat.do("wa_make", {})
+r = chat.text("send our new 2027 catalogue, ask for a quotation")
+assert "Hello [first name]" in r["text"] and "approval" in r["text"] and not any(c == "templates/create" for c, _d in CALLS), r
+r = chat.do("confirm", {"id": chat.pending["id"]})
+assert "Sent to Meta" in r["text"], r
+new = next(d for c, d in CALLS if c == "templates/create")
+assert new["components"][0]["format"] == "DOCUMENT" and new["components"][0]["example"]["header_handle"][0], new
+assert "Still waiting" in chat.broadcast("x")["text"]
+from addons.whatsapp import demo_platform  # noqa: E402
+next(t for t in demo_platform._state()["templates"] if t["name"] == new["name"])["status"] = "APPROVED"       # Meta said yes
+CALLS.clear()
+r = chat.broadcast(next(iter([chat.filling.get("tag") or ""])))
+b = pressed(r, "wa_template")
+assert b["label"] == "📎 " + new["name"], r
+r = chat.do("wa_template", b["args"])
+assert "What goes in {{1}}" in r["text"], r                       # the file went in by itself
+r = chat.do("wa_blank", {"source": "first_name"})
+made = next(d for c, d in CALLS if c == "campaigns/create")
+assert made["variables"]["header"]["asset_id"] and "📎 catalogue.pdf" in r["text"] and not any(c == "campaigns/launch" for c, _d in CALLS), (made, r["text"])
+r = chat.do("wa_refile", {})
+assert "opens with a document" in r["text"] and pressed(r, "upload")["args"]["kind"] == "wafile", r
+assert "is not one" in chat.upload("wafile", "photo.png", b"x")["text"]
+assert "📎 new.pdf" in chat.upload("wafile", "new.pdf", b"%PDF-1.4 y")["text"]
+chat.do("cancel", {})
+assert "2 people with a mobile number" in chat.upload("csv", "phones.csv", b"Name,Mobile\nOm,9825044444\nJay,9825055555\n")["text"]
+assert chat.list_words("Mail my customers about our new catalogue") is None and chat.list_words("our new price list, ask for a quotation") is None
+
+# a size is not a quantity
+from decimal import Decimal  # noqa: E402
+from types import SimpleNamespace as NS  # noqa: E402
+from chat import sizes_not_counts  # noqa: E402
+assert sizes_not_counts([NS(quantity=Decimal(12))], "Please quote 200 nos L bracket 12 mm BR-12.") and \
+    not sizes_not_counts([NS(quantity=Decimal(200))], "Please quote 200 nos L bracket 12 mm BR-12.") and not sizes_not_counts([NS(quantity=Decimal(12))], "12 nos of the 12 mm bracket")
+
+# every address and every version used about equally, and not always the same pair
+import email_config  # noqa: E402
+import chat as chat_module  # noqa: E402
+SENT, real_bulk, real_active, real_pol, real_sleep = [], CB.mailer.send_bulk, email_config.active_senders, email_config.send_policy, chat_module.time.sleep
+CB.mailer.send_bulk = lambda cfg, rec, sub, body, files, **k: (SENT.append((cfg["email"]["email"] if "email" in cfg["email"] else str(cfg["email"].get("address")), sub)), ([x["email"] for x in rec], []))[1]
+email_config.active_senders = lambda cfg: [{"address": f"s{i}@d{i}.example", "password": "x", "host": "h", "port": 465} for i in range(5)]
+email_config.send_policy = lambda cfg: {"gap_seconds": 0, "jitter_seconds": 0, "max_per_run": 0, "max_per_day": 50}
+chat.out.update(recipients=[{"email": f"p{i}@x.example", "name": ""} for i in range(100)], versions=[(f"v{i}", "b") for i in range(5)], files=[])
+chat._send_campaign({"count": 100})
+for _ in range(400):
+    if not chat.job["running"]:
+        break
+    real_sleep(0.05)
+from collections import Counter  # noqa: E402
+assert len(SENT) == 100 and set(Counter(v for _a, v in SENT).values()) == {20} and set(Counter(a for a, _v in SENT).values()) == {20}, (chat.job, Counter(SENT))
+assert len(set(SENT)) > 12, Counter(SENT)
+CB.mailer.send_bulk, email_config.active_senders, email_config.send_policy = real_bulk, real_active, real_pol
+chat.out.update(recipients=[], versions=[], files=[])
+chat.job = {"running": False, "sent": 0, "failed": 0, "total": 0, "stop": False, "note": ""}
+print("one CSV for mail and WhatsApp, the file in the message, sizes, and the shared-out send")
+
 # a campaign started on the WhatsApp screen: on each person's history once, and one set for later on the calendar
 later = (datetime.now().astimezone() + timedelta(days=3)).isoformat()
 page = [{"phone": "919825011111", "name": "Hiren", "status": "read"}, {"phone": "919825066666", "name": "New Person", "status": "delivered"}, {"phone": "919825077777", "name": "Left Out", "status": "skipped"}]

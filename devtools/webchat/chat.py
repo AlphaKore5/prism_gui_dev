@@ -12,6 +12,7 @@ import copy
 import json
 import logging
 import os
+import random
 import re
 import secrets
 import threading
@@ -27,7 +28,7 @@ import setup_steps as S
 import leads_web
 from leads_web import place as leads_place
 from more import COMMAND, FIND_EMAIL, PAGES, More, locked, lock_to_plan, mail_place, wa_place
-from addons.email import versions
+from addons.email import campaign, versions
 from addons.inquiry import autoquote, customer_prices, documents, jobs
 from addons.inquiry.service import followup, quote_by_code
 from reach import Reach
@@ -41,6 +42,18 @@ from work import Work
 _VAGUE = re.compile(
     r"(?<![\w.\-])\d[\d,.]*\s*(?:(?:dozens?|lakhs?|lacs?|thousand|hundred|crore|k|sets?|box(?:es)?|cartons?|"
     r"pack(?:s|ets?)?|bundles?)\b|to\s+\d|(?:-|–)\s*\d[\d,]*\s*(?:nos|pcs|pieces|qty))", re.I)
+
+_SIZE = r"\s*(?:mm|cm|mtrs?|met(?:er|re)s?|inch(?:es)?|ft|feet|gauge|swg|thk|\"|x\s*\d)"
+
+
+def sizes_not_counts(lines, asked: str) -> list:
+    """Quantities that were read from a size: "200 nos L bracket 12 mm" is not 12 pieces."""
+    out = []
+    for n in {format(line.quantity.normalize(), "f") for line in lines if line.quantity}:
+        if re.search(rf"(?<![\w.]){re.escape(n)}{_SIZE}", asked, re.I) and not re.search(rf"(?<![\w.]){re.escape(n)}\s*(?:nos?|pcs?|pieces?|units?|sets?|qty)\b", asked, re.I):
+            out.append(f"{n} looks like a size, not how many")
+    return out
+
 
 YES = {"yes", "y", "haan", "ha", "han", "ok", "okay", "yes send", "send", "send it", "yes send it", "confirm", "હા", "हाँ"}
 NO = {"no", "n", "nahi", "cancel", "stop", "dont send", "do not send", "ના", "नहीं"}
@@ -264,7 +277,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
 
     def upload(self, kind: str, filename: str, data: bytes) -> dict:
         name = re.sub(r"[^\w.\- ]", "_", os.path.basename(filename))[:80] or "file"
-        need = "inbox" if kind in ("rates", "customers", "policy", "logo") else "marketing" if kind == "wacsv" else "email"
+        need = "inbox" if kind in ("rates", "customers", "policy", "logo") else "marketing" if kind in ("wacsv", "wafile") or (
+            kind in ("csv", "attach") and not licensing.has("email")) else "email"
         if not licensing.has(need) and not (kind == "logo" and licensing.has("reel")):
             return locked(need)
         path = os.path.join(self.uploads, name)
@@ -312,19 +326,15 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
             except (OSError, ValueError) as e:
                 return say(f"I could not read that file: {e}", B("Upload again", "upload", kind="wacsv"))
         if kind == "csv":
-            people = CB.mailer.parse_recipients(path)
-            if not people:
-                return say("I found no email addresses in that file.", B("Upload again", "upload", kind="csv"))
-            self.out.update(recipients=people, versions=[])
-            self.asking = "" if self.out["about"] else "about"
-            self.offer = "sample" if self.out["about"] else ""
-            return say(f"{len(people)} addresses found." + (" Shall I write the sample mail?" if self.out["about"] else
-                       " What is this mail about? Tell me in a line or two."),
-                       *([B("Write the sample mail", "sample")] if self.out["about"] else []),
-                       B("Attach a file", "upload", kind="attach"), view="outreach")
-        self.out["files"].append(path)
-        return say(f"Attached {name}. It goes with every mail.",
-                   *([B("Write the sample mail", "sample")] if self.out["about"] else []), view="outreach")
+            return self.take_list(path, name)
+        self.out["files"] = [f for f in self.out["files"] if f != path] + [path]
+        if self.asking == "wa_make":
+            return self.wa_make()
+        if self.wants_file():
+            return self.wa_file(path)
+        sheet = self.sheet()
+        return say(f"Attached {name}.", *([B("Write the sample mail", "sample")] if self.out["about"] and licensing.has("email") else []),
+                   *(self.list_buttons(sheet) if sheet and not self.out["about"] else []))
 
     # ── typed text ───────────────────────────────────────────────────────
     def text(self, typed: str) -> dict:
@@ -358,6 +368,15 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                 return say("Okay, nothing was saved or sent.")
             if not COMMAND.search(said):
                 return self.reach_where(said)
+        if self.asking == "wa_make":
+            self.asking = ""
+            return self.cancel() if low in NO else self.wa_draft(said)
+        if self.asking == "list_by":
+            self.asking = ""
+            if re.search(r"whats ?app", low):
+                return self.list_wa()
+            if re.search(r"e-?mail|\bmail\b", low):
+                return self.list_mail()
         if self.asking in ("wa_numbers", "wa_blank"):
             what, self.asking = self.asking, ""
             if low in NO:
@@ -388,6 +407,9 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         if self.pending and low in NO:
             self.pending = None
             return say("Okay, I did nothing.", view="inquiries")
+        about_list = self.list_words(said)
+        if about_list:
+            return about_list
         if self.asking == "about":
             self.asking, self.out["about"] = "", said
             return self.sample()
@@ -623,6 +645,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                 doubts.append(f'they wrote "{found.group(0).strip()}", please check the quantity')
         elif self.has_ai():
             lines, doubts = self._ai_lines(asked, items)
+        doubts = [*doubts, *sizes_not_counts(lines, asked)]
         if not lines:
             return say("I could not match this to your price list. Tell me like this: add <item> qty 100 rate 250",
                        view="inquiries")
@@ -751,7 +774,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         self.pending = None                  # one yes, one action
         return {"quote": self._send_quote, "campaign": self._send_campaign, "wa": self._send_wa,
                 "leads": self._search_leads, "daily": self._start_daily, "wabroadcast": self._send_broadcast,
-                "leademail": self._find_email, "findfor": self._find_for, "byserver": self._send_by_server, "answer": self._send_answer}[p["kind"]](p)
+                "leademail": self._find_email, "findfor": self._find_for, "byserver": self._send_by_server, "watemplate": self._send_template, "answer": self._send_answer}[p["kind"]](p)
 
     def _send_quote(self, p) -> dict:
         cfg = self.cfg()
@@ -930,7 +953,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         policy = email_config.send_policy(cfg)
         senders = email_config.active_senders(cfg)
         room = [max(0, policy["max_per_day"] - send_ledger.sent_today(cfg, a["address"])) for a in senders]
-        now = min(len(self.out["recipients"]), sum(room))
+        now = min(len(self.out["recipients"]), sum(room), policy["max_per_run"] or sum(room))
         if not now:
             return say(left + "Today's limit is used up, or there is nobody to send to.", B("Change the pace", "form", name="pace"),
                        *([B("Send in office hours, over the next days", "outreach_server")] if self.out["recipients"] else []))
@@ -938,6 +961,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         files = ", ".join(os.path.basename(f) for f in self.out["files"]) or "none"
         return say(f"{left}Ready.\nPeople now: {now} of {len(self.out['recipients'])}\nFrom: "
                    + ", ".join(a["address"] for a in senders) +
+                   (f"\nShared out: every address and each of the {len(self.out['versions'])} versions is used about equally, mixed at random" if len(self.out["versions"]) > 1 else "") +
                    f"\nLimit: {policy['max_per_day']} a day per address, {policy['gap_seconds']:g}s apart\n"
                    f"Attached: {files}\n\nSend them now? Or let Prism's server send them in office hours, with follow-ups to those who do not answer.",
                    B("Yes, send now", "confirm", id=self.pending["id"]), B("In office hours, with follow-ups", "outreach_server"), B("Change the pace", "form", name="pace"),
@@ -957,17 +981,18 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         job = self.job
 
         def run():
-            turn = 0
+            picks = campaign.assign(people, len(senders), len(texts))      # the Outreach page's own split
             try:
                 for i, person in enumerate(people):
                     free = [a for a in senders if room[a["address"]] > 0]
                     if job["stop"] or not free:
                         break
                     if i:
-                        time.sleep(policy["gap_seconds"])
-                    account = free[turn % len(free)]
-                    turn += 1
-                    subject, body = texts[i % len(texts)]
+                        time.sleep(policy["gap_seconds"] + random.uniform(0, policy["jitter_seconds"]))
+                    account = senders[picks[i][0]]
+                    if room[account["address"]] <= 0:
+                        account = random.choice(free)
+                    subject, body = texts[picks[i][1]]
                     sent, failed = CB.mailer.send_bulk(email_config.cfg_for_sender(cfg, account), [person],
                                                        subject, body, files)
                     room[account["address"]] -= 1
@@ -1182,7 +1207,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                "change_undo", "change_group", "change_place", "leave", "routine_view", "routine_stop", "daily_leads", "daily_use",
                "post_see", "post_change", "post_ok", "post_done", "post_drop", "post_back", "post_picture", "festival_list",
                "approvals", "calendar", "report",
-               "wa_list", "wa_blank", "outreach_server", "confirm_send")
+               "wa_list", "wa_blank", "outreach_server", "confirm_send",
+               "list_mail", "list_wa", "wa_make", "wa_refile")
 
     def do(self, name: str, args: dict) -> dict:
         if name not in self.ACTIONS:

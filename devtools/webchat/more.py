@@ -4,7 +4,9 @@ Same rule as chat.py: anything that spends or sends waits for a yes.
 """
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -20,8 +22,9 @@ import setup_steps as S
 NEEDS = {
     "inbox": ("check", "who", "what", "prepare", "forget", "change", "set_quantities", "open", "_send_quote",
               "list_new", "list_add", "lists_view", "answer_see", "answer_enquiry", "answer_reply", "_send_answer"),
-    "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign", "mail_open", "reach_mail", "outreach_server", "_send_by_server"),
-    "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open", "reach_wa", "reach_agreed", "reach_save", "reach_where", "wa_list", "wa_numbers", "wa_sheet", "wa_blank"),
+    "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign", "mail_open", "reach_mail", "list_mail", "outreach_server", "_send_by_server"),
+    "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open", "reach_wa", "reach_agreed", "reach_save", "reach_where", "wa_list", "wa_numbers", "wa_sheet", "wa_blank",
+                  "list_wa", "wa_make", "wa_draft", "wa_file", "wa_refile", "_send_template"),
     "leads": ("leads_ask", "_search_leads", "leads_open", "email_find", "_find_email", "reach_find", "_find_for", "daily_leads", "daily_use", "_start_daily"),
     "reel": ("reel", "render_reel", "post", "post_see", "post_change", "post_ok", "post_done", "post_picture", "studio_view", "festival_list"),
 }
@@ -36,6 +39,22 @@ def _b(label, do, **args):
 
 def _say(text, *buttons, **more):
     return {"text": text, "buttons": list(buttons), **more}
+
+
+HEADERS = {"IMAGE": "a picture (JPG or PNG)", "VIDEO": "a video (MP4)", "DOCUMENT": "a document (PDF, Word, Excel or PowerPoint)"}
+
+
+def file_kind(path: str) -> str:
+    """Which kind of WhatsApp message this file can open, or "" for none."""
+    mime = mimetypes.guess_type(path)[0] or ""
+    return "IMAGE" if mime in ("image/jpeg", "image/png") else "VIDEO" if mime in ("video/mp4", "video/3gpp") else \
+        "DOCUMENT" if mime in ("application/pdf", "application/msword", "text/plain") or mime.startswith(("application/vnd.ms-", "application/vnd.openxml")) else ""
+
+
+def file_header(template: dict) -> str:
+    """IMAGE, VIDEO or DOCUMENT when the message opens with a file, else ""."""
+    found = next((str(c.get("format") or "").upper() for c in template.get("components") or [] if c.get("type") == "HEADER"), "")
+    return found if found in HEADERS else ""
 
 
 def locked(feature: str) -> dict:
@@ -459,10 +478,103 @@ class More:
         except Exception as e:                                  # noqa: BLE001
             return _say(f"I could not reach WhatsApp: {e}")
         usable = [t for t in found if str(t.get("status", "")).upper() == "APPROVED"]
+        path = self.last_file()
+        name, kind = os.path.basename(path), file_kind(path)
+        carry = [t for t in usable if kind and file_header(t) == kind]
+        waiting = [t["name"] for t in found if str(t.get("status", "")).upper() == "PENDING" and kind and file_header(t) == kind]
+        words = ""
+        if path and not kind:
+            words = f"WhatsApp cannot send {name}. It takes {', '.join(HEADERS.values())}.\n"
+        elif path and carry:
+            words = f"{name} can go with the messages marked 📎.\n"
+        elif path:
+            words = f"None of your approved messages can carry {name}. I can write one with it and ask Meta to approve it.\n"
+        if waiting:
+            words += f"Still waiting for Meta's answer: {', '.join(waiting[:3])}.\n"
+        write = _b(f"Write one with {name}" if kind else "Write a new message", "wa_make")
         if not usable:
-            return _say("You have no approved message yet. Make one, and Meta usually answers within a day.", wa={"tab": "templates"})
-        return _say("WhatsApp only allows an approved message. Which one should go to " + ("these people?" if tag else "all your contacts?"),
-                    *[_b(t["name"], "wa_template", name=t["name"], language=t.get("language") or "en_US", tag=tag) for t in usable[:8]])
+            return _say((words or "You have no approved message yet.\n") + "WhatsApp only allows an approved message. Meta usually answers within a day.", write, wa={"tab": "templates"})
+        return _say(words + "WhatsApp only allows an approved message. Which one should go to " + ("these people?" if tag else "all your contacts?"),
+                    *[_b(("📎 " if t in carry else "") + t["name"], "wa_template", name=t["name"], language=t.get("language") or "en_US", tag=tag)
+                      for t in [*carry, *(t for t in usable if t not in carry)][:8]], write)
+
+    # ── the file a message opens with ────────────────────────────────────
+    def last_file(self) -> str:
+        return next((f for f in reversed(self.out["files"]) if os.path.exists(f)), "")
+
+    def wants_file(self) -> bool:
+        """The question on screen is the file of a WhatsApp message."""
+        f = self.filling
+        return self.asking == "wa_blank" and next((kind for key, _label, kind in f.get("blanks") or [] if key not in f["vars"]), "") == "link"
+
+    def _library(self, path: str) -> str:
+        """The file into their WhatsApp Media Library; Meta gets it from there when the message goes out."""
+        if os.path.getsize(path) > 16 * 1024 * 1024:
+            raise ValueError("That file is over 16 MB, the most WhatsApp takes here.")
+        with open(path, "rb") as f:
+            data = base64.b64encode(f.read()).decode("ascii")
+        got = self._wa("media/upload", filename=os.path.basename(path), mime=mimetypes.guess_type(path)[0] or "", data=data, _timeout=180)
+        return str((got.get("asset") or {})["id"])
+
+    def wa_file(self, path: str) -> dict:
+        f, again = self.filling, _b("Upload the file", "upload", kind="wafile")
+        self.asking = "wa_blank"
+        if file_kind(path) != f["format"]:
+            return _say(f"This message opens with {HEADERS[f['format']]}. {os.path.basename(path)} is not one.", again, _b("Don't send", "cancel"))
+        try:
+            f["vars"]["header"] = {"asset_id": self._library(path)}
+        except Exception as e:                                  # noqa: BLE001 — WhatsApp's own words
+            return _say(f"That file could not be used: {e}", again, _b("Don't send", "cancel"))
+        f["file"], f["ask"] = os.path.basename(path), False
+        return self._next_blank()
+
+    def wa_refile(self) -> dict:
+        if not self.filling.get("format"):
+            return _say("That message has no file.")
+        if self.pending and self.pending["kind"] == "wabroadcast":
+            self.cancel()                                       # the draft with the old file
+        self.filling["vars"].pop("header", None)
+        self.filling.update(ask=True, file="")
+        return self._next_blank()
+
+    # ── a new message, written here and approved by Meta ─────────────────
+    def wa_make(self) -> dict:
+        path = self.last_file()
+        kind = file_kind(path)
+        self.asking = "wa_make"
+        return _say((f"It will open with {os.path.basename(path)}. " if kind else "") + "What should the message say? One line is enough, for example: our new 2027 catalogue, reply for a quotation.",
+                    _b("Use another file" if kind else "Add a file", "upload", kind="wafile"), _b("Don't make it", "cancel"))
+
+    def wa_draft(self, said: str) -> dict:
+        path = self.last_file()
+        kind, text = file_kind(path), said
+        if self.has_ai():
+            text = self.ai("writer", f"Write one short WhatsApp message from a business to its customers. What it says: {said[:600]}. {self.about_me()}\nTwo to four short lines, in the language of that line. "
+                           "Do not write a greeting or a subject. No blanks, brackets or placeholders. Invent no facts, prices or offers. Only the message.", timeout=60)
+        text = re.sub(r"\{+[^{}]*\}+", "", text).strip(" \n\"'")
+        text = re.sub(r"\n{3,}", "\n\n", re.sub(r"^(hello|hi|dear|namaste)\b[^\n,!]{0,40}[,!]\s*", "", text, flags=re.I))[:900].strip()
+        if not text:
+            return self.wa_make()
+        stem = re.sub(r"[^a-z0-9]+", "_", (os.path.splitext(os.path.basename(path))[0] if kind else said).lower()).strip("_")[:30] or "message"
+        self.pending = {"id": secrets.token_hex(6), "kind": "watemplate", "name": f"{stem}_{time.strftime('%d%b_%H%M%S').lower()}", "path": path if kind else "", "format": kind,
+                        "language": "gu" if re.search(r"[\u0a80-\u0aff]", text) else "hi" if re.search(r"[\u0900-\u097f]", text) else "en_US",
+                        "body": f"Hello {{{{1}}}},\n\n{text}"}
+        return _say((f"📎 {os.path.basename(path)}\n\n" if kind else "") + self.pending["body"].replace("{{1}}", "[first name]") + "\n\nReply STOP to stop these messages.\n\n"
+                    "Nobody gets this yet. Shall I send it to Meta for approval" + (", with the file as the sample?" if kind else "?"),
+                    _b("Yes, send for approval", "confirm", id=self.pending["id"]), _b("Write it again", "wa_make"), _b("Don't send", "cancel"))
+
+    def _send_template(self, p) -> dict:
+        parts = [{"type": "BODY", "text": p["body"], "example": {"body_text": [["Asha"]]}}, {"type": "FOOTER", "text": "Reply STOP to stop these messages."}]
+        try:
+            if p["format"]:
+                handle = self._wa("templates/upload_sample", asset_id=self._library(p["path"]), format=p["format"].lower(), _timeout=180)["handle"]
+                parts.insert(0, {"type": "HEADER", "format": p["format"], "example": {"header_handle": [handle]}})
+            self._wa("templates/create", name=p["name"], language=p["language"], category="MARKETING", components=parts)
+        except Exception as e:                                  # noqa: BLE001 — WhatsApp's own words, and what Meta wants changed
+            issues = "; ".join(str(i.get("message") or "") for i in (getattr(e, "detail", None) or {}).get("issues") or [])
+            return _say(f"It was not sent for approval: {e} {issues}".strip(), _b("Write it again", "wa_make"))
+        return _say(f"Sent to Meta as {p['name']}. The answer usually comes within a day. Once it is approved, tell me: whatsapp this file to the csv",
+                    wa={"tab": "templates"})
 
     def wa_template(self, name: str, language: str = "en_US", tag: str = "") -> dict:
         from addons.whatsapp.campaigns_page import template_blanks
@@ -473,7 +585,7 @@ class More:
         t = next((t for t in found if t.get("name") == name and (t.get("language") or "en_US") == language), None)
         if t is None:
             return _say("That message is no longer in your WhatsApp account.")
-        self.filling = {"name": name, "language": language, "tag": tag, "blanks": template_blanks(t), "vars": {}, "shown": {},
+        self.filling = {"name": name, "language": language, "tag": tag, "blanks": sorted(template_blanks(t), key=lambda b: b[2] != "link"), "format": file_header(t), "file": "", "ask": False, "vars": {}, "shown": {},
                         "body": next((c.get("text") or "" for c in t.get("components") or [] if c.get("type") == "BODY"), "")}
         return self._next_blank()
 
@@ -490,7 +602,11 @@ class More:
         key, label, kind = todo
         self.asking = "wa_blank"
         if kind == "link":
-            return _say(f"This message opens with a file ({label.lower()}). Type its web link, starting with https://", _b("Don't send", "cancel"))
+            path = self.last_file()
+            if path and not f["ask"] and file_kind(path) == f["format"]:
+                return self.wa_file(path)
+            return _say(f"This message opens with {HEADERS[f['format']]}. Upload it here, or type its web link starting with https://",
+                        _b("Upload the file", "upload", kind="wafile"), _b("Don't send", "cancel"))
         details = self.these.get("details") or [] if f["tag"] else []
         return _say(f"{self._filled()}\n\nWhat goes in {label}? Type words that are the same for everyone" + (", or choose what differs for each person." if key.isdigit() else "."),
                     _b("Their first name", "wa_blank", source="first_name"), _b("Their full name", "wa_blank", source="name"),
@@ -506,7 +622,8 @@ class More:
         text = text.strip()[:500]
         if kind == "link":
             if not re.match(r"https://\S+\.\S+$", text):
-                return _say("That is not a web link. It must start with https://", _b("Don't send", "cancel"))
+                self.asking = "wa_blank"
+                return _say("That is not a web link. Upload the file, or type a link that starts with https://", _b("Upload the file", "upload", kind="wafile"), _b("Don't send", "cancel"))
             f["vars"][key] = {"link": text}
         else:
             if source not in ("static", "first_name", "name", "attribute") or source in ("static", "attribute") and not text:
@@ -529,11 +646,12 @@ class More:
         self.pending = {"id": secrets.token_hex(6), "kind": "wabroadcast", "campaign": cid, "tag": tag, "name": name}
         cost = (report.get("cost") or {}).get("total")
         gaps = [t for t in self.filling["shown"].values() if t.startswith("[") and t not in ("[first name]", "[full name]")]
-        return _say((f"{self._filled()}\n\n" if self.filling["body"] else "") + f"'{name}' will reach {int(report.get('recipients') or 0)} people."
+        shown = self.filling["file"] or (variables.get("header") or {}).get("link", "")
+        return _say((f"📎 {shown}\n\n" if shown else "") + (f"{self._filled()}\n\n" if self.filling["body"] else "") + f"'{name}' will reach {int(report.get('recipients') or 0)} people."
                     + (f"\nAbout Rs. {cost} in Meta's charges (an estimate)." if cost is not None else "")
                     + (f"\nAnyone with no {' or '.join(t.strip('[]') for t in gaps)} saved gets a dash there." if gaps else "")
                     + "\nA sent message cannot be recalled. Send it now?",
-                    _b("Yes, send", "confirm", id=self.pending["id"]), _b("Don't send", "cancel"))
+                    _b("Yes, send", "confirm", id=self.pending["id"]), *([_b("Use another file", "wa_refile")] if shown else []), _b("Don't send", "cancel"))
 
     def _send_broadcast(self, p) -> dict:
         try:

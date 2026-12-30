@@ -116,12 +116,11 @@
   <div class="brand"><img src="/logo.svg" alt=""><div><b>Prism</b><small>BY ALPHAKORE</small></div></div>
   <div class="head">WORK</div>
   <button id="new"><i class="dot">✦</i>New task</button>
-  <button data-page="home" class="cur"><span>⌂</span>Home</button>
+  <button data-page="home" class="cur"><span>✧</span>Prism Today</button>
   <button data-page="approvals"><span>✓</span>Approvals</button>
   <button data-page="calendar"><span>▦</span>Calendar</button>
   <button data-page="report"><span>▥</span>Report</button>
   <button data-page="people"><span>☷</span>People</button>
-  <button data-soon="Prism Today" class="soon"><span>✧</span>Prism Today<i>🔒</i></button>
   <button data-soon="History" class="soon"><span>◷</span>History<i>🔒</i></button>
   <button data-soon="Artifacts" class="soon"><span>▢</span>Artifacts<i>🔒</i></button>
   <div class="head">ADD-ONS</div>
@@ -158,7 +157,8 @@
     <form id="bar">
       <input id="box" autocomplete="off" placeholder="What can I take care of today?" aria-label="Message">
       <div class="tools">
-        <button type="button" data-pick="csv" data-plan="email">📎 Attach list</button>
+        <button type="button" data-pick="csv" data-plan="email marketing">📎 Attach list</button>
+        <button type="button" data-pick="attach" data-plan="email marketing">📎 Attach a file</button>
         <button type="button" data-pick="rates" data-plan="inbox">Price list</button>
         <button class="dot" aria-label="Send">➜</button>
       </div>
@@ -327,7 +327,7 @@ async function call(path, data, headers, raw) {
 
 function pick(kind) {
   const input = $("#file");
-  input.value = ""; input.accept = { attach: "", rates: ".csv,.xlsx", csv: ".csv", customers: ".csv", logo: ".png,.jpg,.jpeg", policy: ".pdf,.docx,.txt,.csv,.xlsx" }[kind] ?? ".csv";
+  input.value = ""; input.accept = { attach: "", wafile: "", rates: ".csv,.xlsx", csv: ".csv", customers: ".csv", logo: ".png,.jpg,.jpeg", policy: ".pdf,.docx,.txt,.csv,.xlsx" }[kind] ?? ".csv";
   input.onchange = () => {
     const file = input.files[0];
     if (!file) return;
@@ -451,7 +451,7 @@ document.querySelectorAll("nav button[data-need]").forEach(b => {
   if (PLAN.includes(b.dataset.need)) return;
   b.classList.add("soon"); b.append(el("i", "🔒"));
 });
-document.querySelectorAll("[data-plan]").forEach(b => b.hidden = !PLAN.includes(b.dataset.plan));
+document.querySelectorAll("[data-plan]").forEach(b => b.hidden = !b.dataset.plan.split(" ").some(p => PLAN.includes(p)));
 $("#try").hidden = !document.querySelector("#try button:not([hidden])");
 if (__HOSTED__) {
   $("#logout").hidden = false;

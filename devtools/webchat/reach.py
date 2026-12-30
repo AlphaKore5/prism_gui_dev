@@ -179,6 +179,88 @@ class Reach:
                     + "\n\n" + _CONSENT, _b("Yes, they agreed", "reach_agreed"),
                     *([_b("Not yet, mail them first", "reach_mail")] if licensing.has("email") else []), _b("Only save them in WhatsApp", "reach_save"), *find)
 
+    # ── one uploaded list, for mail or for WhatsApp ──────────────────────
+    def sheet(self) -> dict:
+        """The CSV given last, while its file is still here."""
+        found = self.out.get("sheet") or {}
+        return found if os.path.exists(found.get("path", "")) else {}
+
+    def take_list(self, path: str, name: str) -> dict:
+        from addons.whatsapp import import_dialog as I
+        mails = CB.mailer.parse_recipients(path) if licensing.has("email") else []
+        phones = 0
+        if licensing.has("marketing"):
+            try:
+                text = I.read_csv_text(path)
+                heads = I.headers_of(text)
+                if I.has_mobile_column(heads):
+                    phones = len({n for r in I.file_rows(text, I.mapping_for(heads, {})) if (n := people.mobile(r["phone"]))})
+            except (OSError, ValueError, csv.Error):
+                LOG.info("the list could not be read for WhatsApp", exc_info=True)
+        if not mails and not phones:
+            return _say("I found no email addresses or mobile numbers in that file. A column of numbers must be headed Mobile, Phone or WhatsApp.",
+                        _b("Upload again", "upload", kind="csv"))
+        self.out["sheet"] = {"path": path, "name": name, "mails": len(mails), "phones": phones}
+        if mails:
+            self.out.update(recipients=mails, versions=[])
+        if mails and phones and not (self.out["about"] and not self.out["body"]):       # a mail already being prepared needs no question
+            return self.list_ask()
+        return self.list_mail() if mails else self.list_wa()
+
+    def list_buttons(self, sheet: dict) -> list:
+        return [*([_b("By email", "list_mail")] if sheet["mails"] else []), *([_b("On WhatsApp", "list_wa")] if sheet["phones"] else [])]
+
+    def list_ask(self) -> dict:
+        s = self.sheet()
+        self.asking = "list_by"
+        return _say(f"{s['name']} has {s['mails']} email addresses and {s['phones']} mobile numbers. Email them, or WhatsApp them?",
+                    *self.list_buttons(s), _b("Attach a file", "upload", kind="attach"))
+
+    def list_words(self, said: str) -> dict | None:
+        """"WhatsApp this attachment to the csv": the list given here, not a topic for a mail."""
+        head = _ABOUT.sub("", said)
+        if not _SEND.match(said) or _NUMBER.search(said) or re.search(r"\bsend me\b", head, re.I):
+            return None
+        s, wa = self.sheet(), re.search(r"whats ?app", head, re.I)
+        loud = wa or re.search(r"broadcast", head, re.I)
+        if not (re.search(r"\b(csv|spread ?sheet)\b|\b(this|the|attached|uploaded) list\b(?! of)", head, re.I) or
+                loud and re.search(r"\battach\w*|\bthis (file|pdf|photo|picture|image|video|brochure|catalog(ue)?)\b", head, re.I) and not _THESE.search(head) or
+                s and re.match(r"broadcast (this|it)\b", head, re.I)):
+            return None
+        if not s:
+            self.asking = ""
+            return _say("Give me the list first: a CSV with email addresses, mobile numbers, or both.", _b("Upload CSV", "upload", kind="csv"))
+        about = _ABOUT.search(said)
+        if wa:
+            return self.list_wa()
+        if re.search(r"\be-?mail\b|\bmail\b", head, re.I):
+            return self.list_mail(about.group(1).strip() if about else "")
+        return self.list_ask() if s["mails"] and s["phones"] else self.list_mail() if s["mails"] else self.list_wa()
+
+    def list_mail(self, about: str = "") -> dict:
+        s = self.sheet()
+        found = CB.mailer.parse_recipients(s["path"]) if s else []
+        if not found:
+            self.asking = ""
+            return _say("There is no email address in that list.", _b("Upload CSV", "upload", kind="csv"))
+        left = {r["email"] for r in self.out["recipients"]}
+        if not left or not left <= {r["email"] for r in found}:     # else some were mailed already: only the rest are still waiting
+            self.out.update(recipients=found, versions=[], about="", subject="", body="")
+        if about:
+            self.out.update(about=about, subject="", body="", versions=[])
+        ready = bool(self.out["about"])
+        self.asking, self.offer = ("", "sample") if ready else ("about", "")
+        return _say(f"{len(self.out['recipients'])} addresses found." + (" Shall I write the sample mail?" if ready else " What is this mail about? Tell me in a line or two."),
+                    *([_b("Write the sample mail", "sample")] if ready else []), _b("Attach a file", "upload", kind="attach"),
+                    _b("Check it yourself", "view", name="outreach"))
+
+    def list_wa(self) -> dict:
+        from addons.whatsapp.import_dialog import read_csv_text
+        self.asking, s = "", self.sheet()
+        if not s or not s["phones"]:
+            return self.wa_list()
+        return self.wa_sheet(read_csv_text(s["path"]), s["name"])
+
     def wa_list(self) -> dict:
         self.asking = "wa_numbers"
         return _say("Paste the numbers here, with names if you have them, or upload a CSV. Extra columns, like City or Product, can fill the blanks of your message.",

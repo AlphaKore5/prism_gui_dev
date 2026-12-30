@@ -94,13 +94,13 @@ Put **only your own addresses** in the list. Sending is real.
 | You do | Prism does |
 |---|---|
 | Type `mail my customers about our new catalogue` | Asks for the list |
-| Upload a CSV with `email,name` (the **Attach list** button) | Counts the addresses |
+| Upload a CSV (the **Attach list** button) | Counts the email addresses and mobile numbers. If it has both, asks: by email or on WhatsApp |
 | Type `yes` (or **Write the sample mail**) | Writes one sample mail |
-| Press **Attach a file** (optional) | Sends that file with every mail |
+| Press **Attach a file** (optional) | Sends that file with every mail (or opens the WhatsApp message with it) |
 | Press **Change it**, then type what to change | Rewrites the sample |
 | Type `yes` (or **Good, make 5 versions**) | Shows 5 versions |
 | Type `yes` (or **Approve all**) | First time: asks daily limit and gap |
-| Type `yes` | Sends |
+| Type `yes` | Sends. Every connected address and every version is used about equally, mixed at random |
 | Press **How far?** or **Stop** | Progress, or stops after the current mail |
 
 ### One list of people, shared by every screen
@@ -114,6 +114,7 @@ It fills itself from what the screens save. The chat and the screens see the sam
 | `mail my leads in Vadodara about ...` · `mail <name of a Leads list> about ...` | The same for those people |
 | `whatsapp these people` | Asks if they agreed to get messages, saves them in WhatsApp under a tag, then: approved message, cost, your yes |
 | `whatsapp these numbers: Ravi 98250 11111, ...` · `whatsapp a csv` | The same for any list you paste or upload. Each blank of the message is asked for: the same words for everyone, their name, or a column of your CSV |
+| `whatsapp this attachment to the csv` · `broadcast this` | Uses the CSV and file you gave. Messages Meta approved for that kind of file are marked 📎. If there is none, Prism writes one with the file and, after your yes, sends it to Meta for approval |
 | **In office hours, with follow-ups** (when a bulk mail is ready) | Hands the mail to Email Outreach's own server sender: its hours, its daily limit, up to 2 follow-ups to those who do not answer. All is shown before your yes |
 | **Find e-mails** · **Find numbers** | Shows the cost first, then uses the Leads screen's own search |
 | `who is Hiren Mehta` | Everything that happened with that person |
@@ -156,7 +157,7 @@ These are built but nobody has run them with a real key. Please report what happ
 ## 6. Look and do things yourself
 
 Click a name in the left menu (Email Inquiries, Email Outreach, Settings…) to see the lists and use the buttons without chatting.
-BOQ, Gerber, STEP, History, Artifacts and Prism Today are locked: they are not on the web yet.
+BOQ, Gerber, STEP, History and Artifacts are locked: they are not on the web yet.
 
 ## Today's work (the list on the right)
 
