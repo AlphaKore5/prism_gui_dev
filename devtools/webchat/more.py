@@ -26,10 +26,11 @@ NEEDS = {
     "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open", "reach_wa", "reach_agreed", "reach_save", "reach_where", "wa_list", "wa_numbers", "wa_sheet", "wa_blank",
                   "list_wa", "wa_make", "wa_draft", "wa_file", "wa_refile", "_send_template"),
     "leads": ("leads_ask", "_search_leads", "leads_open", "email_find", "_find_email", "reach_find", "_find_for", "daily_leads", "daily_use", "_start_daily"),
+    "boq": ("take_drawing", "drawing_help", "drawing_unit", "drawing_rates"),
     "reel": ("reel", "render_reel", "post", "post_see", "post_change", "post_ok", "post_done", "post_picture", "studio_view", "festival_list"),
 }
 NAMES = {"inbox": "Email Inquiries", "email": "Email Outreach", "marketing": "WhatsApp",
-         "leads": "Leads", "reel": "Prism Studio"}
+         "leads": "Leads", "reel": "Prism Studio", "boq": "BOQ"}
 PAGES = {"inquiries": "inbox", "outreach": "email", "whatsapp": "marketing", "leads": "leads", "studio": "reel"}
 
 
