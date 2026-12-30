@@ -5,11 +5,12 @@
 Each key has its own folder and its own running copy (server.py), so one
 customer can never see another's mail. Copies keep checking mail after the
 page is closed. This computer only (127.0.0.1), unless PRISM_WEB_HOST (or
-Render) names a public address: then it needs PRISM_TEAM_PASSWORD, asked with
-every key, and the HTTPS in front of it is the host's. See RENDER.md.
+Render) names a public address: then it needs PRISM_TEAM_PASSWORD, and the HTTPS
+in front of it is the host's. See RENDER.md. With that password set, a key alone
+opens WhatsApp; everything else is in beta testing and asks for the password too.
 With DATABASE_URL everything is also kept in that database (store.py), so the site can move: MOVING.md.
 
-shortcut: one password for the whole team, sessions are forgotten on restart when there is no database, and
+shortcut: one beta password for everyone who tests, sessions are forgotten on restart when there is no database, and
 there is one render queue; give each person a login of their own before customers use it.
 """
 from __future__ import annotations
@@ -58,14 +59,14 @@ LOGIN = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="view
 form{background:#fff;border:1px solid #E6E5E1;border-radius:18px;padding:28px;width:340px;max-width:calc(100vw - 32px);box-sizing:border-box}h2{margin:0 0 14px}
 input,button{box-sizing:border-box;width:100%;font:inherit;font-size:16px;min-height:44px;padding:10px 12px;border-radius:10px;border:1px solid #D8D7D2;margin-top:10px}
 button{background:#111110;color:#fff;cursor:pointer}p{color:#6B6A65;min-height:20px}#d button{background:#fff;color:#111110;text-align:left}</style>
-<form><h2>Prism</h2><label for="k">Enter your Prism key</label><input id="k" type="password" autocomplete="off" required>__TEAM__
+<form><h2>Prism</h2><label for="k">Enter your Prism key</label><input id="k" type="password" autocomplete="off" required>
 <button>Open Prism</button><p id="m" role="status"></p><div id="d"></div></form><script>
 document.querySelector("form").onsubmit = e => { e.preventDefault(); login(); };
 async function login(release) {
   const m = document.querySelector("#m"), d = document.querySelector("#d"); m.textContent = "Checking your key…"; d.replaceChildren();
-  const r = await fetch("/login", { method: "POST", headers: { "X-Login": "1" }, body: JSON.stringify({ key: document.querySelector("#k").value, team: (document.querySelector("#t") || {}).value, release }) });
+  const r = await fetch("/login", { method: "POST", headers: { "X-Login": "1" }, body: JSON.stringify({ key: document.querySelector("#k").value, release }) });
   const out = await r.json();
-  if (out.ok) return location.reload();
+  if (out.ok) return __NEXT__;
   m.textContent = out.text;
   const seats = (out.devices || []).filter(x => x.id != null);
   if (seats.length) d.append("Pick the computer you no longer use. Its place moves to this one.");
@@ -74,7 +75,29 @@ async function login(release) {
     b.textContent = (x.label || x.platform || "Unnamed computer") + (x.last_seen ? " · last used " + new Date(x.last_seen * 1000).toLocaleDateString() : "");
     b.onclick = () => login(x.id); d.append(b);
   }
-}</script></html>""".replace("__TEAM__", '<label for="t" style="display:block;margin-top:14px">Team password</label><input id="t" type="password" autocomplete="off" required>' if TEAM else "")
+}</script></html>""".replace("__NEXT__", 'location.pathname === "/" ? location.assign("/wa") : location.reload()' if TEAM and not ONLY else "location.reload()")
+
+# in beta testing: a signed-in key sees this instead, until the beta password is given
+BETA = {"/": "Prism Today", "/mail": "Email Outreach", "/leads": "Leads", "/inquiries": "Email Inquiries"}
+LOCKED = LOGIN[:LOGIN.index("<form>")] + """<form><h2>__NAME__</h2><p>__NAME__ is in beta testing. WhatsApp is ready to use with your key.</p>
+<button type="button" id="w">Open WhatsApp</button><label for="t" style="display:block;margin-top:22px">Beta password</label><input id="t" type="password" autocomplete="off" required>
+<button>Open __NAME__</button><p id="m" role="status"></p><div id="d"><button type="button" id="o">Log out</button></div></form><script>
+const $ = s => document.querySelector(s), post = (path, data) => fetch(path, { method: "POST", headers: { "X-Login": "1" }, body: JSON.stringify(data) });
+$("#w").onclick = () => window.top.location.assign("/wa");
+$("#o").onclick = async () => { await post("/logout", {}); window.top.location.assign("/"); };
+$("form").onsubmit = async e => {
+  e.preventDefault(); $("#m").textContent = "Checking the password…";
+  try {
+    const out = await (await post("/unlock", { password: $("#t").value })).json();
+    if (out.ok) return location.reload();
+    $("#m").textContent = out.text;
+  } catch { $("#m").textContent = "That did not go through. Please try again."; }
+};</script></html>"""
+
+
+def released(path: str) -> bool:
+    """What a key opens without the beta password: WhatsApp, and nothing not named here."""
+    return path in ("/wa", "/logo.svg") or path.startswith(("/wa/", "/wa-static/", "/geist-")) and path != "/wa/local/leads_csv"
 
 
 def computer() -> str:
@@ -120,14 +143,30 @@ class Front:
         self.copies: dict = {}          # space id -> (process, port)
         self.sessions: dict = store.logins() if store else {}      # mark of a cookie -> space id
         self.wrong: list = []           # times of refused keys
+        self.guesses: dict = {}         # space id -> times of its wrong beta passwords
         self.lock = threading.Lock()
         atexit.register(self.close)
         if store:
             threading.Thread(target=self._keep, daemon=True).start()
 
     def mark(self, cookie: str) -> str:
-        """What is kept of a cookie: useless to anyone who reads the database, and worth nothing after the team password changes."""
-        return hmac.new((self.secret + TEAM).encode(), cookie.encode(), "sha256").hexdigest()
+        """What is kept of a cookie: useless to anyone who reads the database."""
+        return hmac.new(self.secret.encode(), cookie.encode(), "sha256").hexdigest()
+
+    def beta(self, cookie: str) -> str:
+        """The second cookie, of a login that gave the beta password. It ends with that login, and when the password changes."""
+        return hmac.new((self.secret + TEAM).encode(), ("beta " + cookie).encode(), "sha256").hexdigest()
+
+    def unlock(self, space: str, typed: str) -> str:
+        """Why not, or "" when the beta password is right. Ten wrong tries stop that key only."""
+        with self.lock:
+            tries = self.guesses[space] = [t for t in self.guesses.get(space, []) if time.time() - t < 600]
+            if len(tries) >= 10:
+                return "Too many wrong tries. Try again in ten minutes."
+            if not hmac.compare_digest(typed.encode(), TEAM.encode()):
+                tries.append(time.time())
+                return "That password is wrong."
+        return ""
 
     def _keep(self) -> None:
         """Copy what changed to the database, every few seconds, until another server takes the site."""
@@ -167,7 +206,7 @@ class Front:
         home = os.path.join(self.spaces, space)
         os.makedirs(home, exist_ok=True)
         env = dict({k: v for k, v in os.environ.items() if k not in ("PRISM_TEAM_PASSWORD", "DATABASE_URL")}, PRISM_CHAT_HOME=home, PRISM_CHAT_PORT="0", PRISM_CHAT_GATE=self.gate,
-                   PRISM_CHAT_SECRET=self.secret, PRISM_CHAT_SHARED=self.base, PYTHONUNBUFFERED="1")
+                   PRISM_CHAT_SECRET=self.secret, PRISM_CHAT_SHARED=self.base, PYTHONUNBUFFERED="1", PRISM_WEB_BETA="1" if TEAM and not ONLY else "")
         with open(os.path.join(home, "worker.log"), "a") as log:
             proc = subprocess.Popen(self.worker + ["--no-browser"], env=env, stdout=subprocess.PIPE, stderr=log, text=True)
         port = 0
@@ -209,16 +248,8 @@ class Front:
         finally:
             conn.close()
 
-    def login(self, typed: str, release=None, team: str = "") -> tuple[str, dict]:
+    def login(self, typed: str, release=None) -> tuple[str, dict]:
         """(cookie, {}) when the key is good, ("", {"text": why, "devices": seats to free}) when it is not."""
-        if TEAM:
-            with self.lock:
-                self.wrong = [t for t in self.wrong if time.time() - t < 600]
-                if len(self.wrong) >= 10:
-                    return "", {"text": "Too many wrong tries. Try again in ten minutes."}
-                if not hmac.compare_digest(team.encode(), TEAM.encode()):
-                    self.wrong.append(time.time())
-                    return "", {"text": "The team password is wrong."}
         key = keyformat.normalise(typed)
         if not keyformat.is_well_formed(key):
             return "", {"text": "That does not look like a Prism key. Please check it."}
@@ -261,7 +292,7 @@ def handler(front: Front, port: int):
         def log_message(self, *a):                  # nothing typed is ever logged
             pass
 
-        def _send(self, code: int, body: bytes, kind: str = "application/json", cookie: str | None = None, tag: str = ""):
+        def _send(self, code: int, body: bytes, kind: str = "application/json", cookie: str | None = None, tag: str = "", name: str = "prism"):
             self.send_response(code)
             if tag:
                 self.send_header("X-Tag", tag)
@@ -270,13 +301,17 @@ def handler(front: Front, port: int):
             self.send_header("Cache-Control", "no-store")
             if cookie is not None:
                 age = "" if cookie else "; Max-Age=0"
-                self.send_header("Set-Cookie", f"prism={cookie}; HttpOnly; SameSite=Strict; Path=/{"; Secure" if PUBLIC else ""}{age}")
+                self.send_header("Set-Cookie", f"{name}={cookie}; HttpOnly; SameSite=Strict; Path=/{"; Secure" if PUBLIC else ""}{age}")
             self.end_headers()
             self.wfile.write(body)
 
-        def _cookie(self) -> str:
-            found = SimpleCookie(self.headers.get("Cookie", "")).get("prism")
+        def _cookie(self, name: str = "prism") -> str:
+            found = SimpleCookie(self.headers.get("Cookie", "")).get(name)
             return found.value if found else ""
+
+        def _open(self) -> bool:
+            """May this login have this page or answer now?"""
+            return not TEAM or released(self.path) or hmac.compare_digest(self._cookie("prism_beta").encode(), front.beta(self._cookie()).encode())
 
         def _forward(self, method: str, body: bytes = b""):
             space = front.sessions.get(front.mark(self._cookie()))
@@ -306,6 +341,10 @@ def handler(front: Front, port: int):
             if self.path == "/wa-static/icon-512.png":          # a phone fetches the home-screen icon without the login; it is only our logo
                 with open(os.path.join(HERE, "wa-static", "icon-512.png"), "rb") as f:
                     return self._send(200, f.read(), "image/png")
+            if not self._open():
+                if self.path in BETA:
+                    return self._send(200, LOCKED.replace("__NAME__", BETA[self.path]).encode(), "text/html; charset=utf-8")
+                return self._send(403, b"", "text/plain")
             self._forward("GET")
 
         def do_POST(self):
@@ -315,8 +354,10 @@ def handler(front: Front, port: int):
             if size > (WA_BODY if self.path.startswith("/wa/") else MAX_BODY):
                 return self._send(200, json.dumps({"text": "That file is too big (10 MB at most).", "buttons": []}).encode())
             body = self.rfile.read(size)
-            if self.path not in ("/login", "/logout"):
-                return self._forward("POST", body)
+            if self.path not in ("/login", "/logout", "/unlock"):
+                if self.path == "/wa/local/leads_csv" and not self._open():
+                    return self._send(200, json.dumps({"ok": False, "error": "Leads is in beta testing. Import a file instead."}).encode())
+                return self._forward("POST", body) if self._open() else self._send(403, b"", "text/plain")
             if self.headers.get("X-Login") != "1":          # another website cannot add this header
                 return self._send(403, b"", "text/plain")
             if self.path == "/logout":
@@ -324,9 +365,19 @@ def handler(front: Front, port: int):
                 if front.sessions.pop(mark, None) and front.store:
                     front.store.logout(mark)
                 return self._send(200, b"{}", cookie="")
+            if self.path == "/unlock":
+                space = front.sessions.get(front.mark(self._cookie()))
+                if not space or not TEAM:
+                    return self._send(403, b"", "text/plain")
+                try:
+                    typed = str(json.loads(body or b"{}").get("password") or "")[:200]
+                except (ValueError, AttributeError):
+                    typed = ""
+                why = front.unlock(space, typed)
+                return self._send(200, json.dumps({"ok": not why, "text": why}).encode(), cookie=None if why else front.beta(self._cookie()), name="prism_beta")
             try:
                 asked = json.loads(body or b"{}")
-                cookie, why = front.login(str(asked.get("key", ""))[:100], asked.get("release"), str(asked.get("team") or "")[:200])
+                cookie, why = front.login(str(asked.get("key", ""))[:100], asked.get("release"))
             except Exception as e:                          # noqa: BLE001
                 cookie, why = "", {"text": str(e)}
             self._send(200, json.dumps({"ok": bool(cookie), **why}).encode(), cookie=cookie or None)
