@@ -220,4 +220,60 @@ r = chat.text("open whatsapp templates")
 assert chat.detail("company") != "open whatsapp templates", "a request was saved as the business name"
 assert r["wa"]["tab"] == "templates" and r["wa"]["now"], r
 
+# ── a quotation never goes twice ──
+TRIES: list = []
+
+
+def failing(why):
+    def send(cfg, recipients, *a, **k):
+        TRIES.append(recipients[0]["email"])
+        return [], [(recipients[0]["email"], why)]
+    return send
+
+
+def enquiry(uid, address):
+    INBOX.append(mail(uid, f"Buyer <{address}>", "Enquiry", "Please quote BR-12 - 100 nos."))
+    chat.asking = ""
+    chat.check()
+    return next(r for r in chat.rows() if r["Email"] == address)["Inquiry no"]
+
+
+def yes_send(no):
+    chat.open(no)
+    return chat.confirm(button(chat.prepare(), "Yes, send")["args"]["id"])
+
+
+def quoted(no):
+    return CB.get_register().find(chat.rows(), no).get("Quotation no")
+
+
+one = enquiry(3, "buy@kiran.example")
+CB.mailer.send_bulk = failing("550 no such mailbox")
+assert yes_send(one)["text"].startswith("Not sent: 550") and not quoted(one)
+CB.mailer.send_bulk = failing("Connection unexpectedly closed: timed out")      # refused before: it may be tried again
+r = show("the server goes quiet", yes_send(one))
+assert "can't tell" in r["text"] and len(TRIES) == 2 and not quoted(one), r["text"]
+CB.mailer.send_bulk = fake_send
+before = len(SENT)
+r = show("asked again", yes_send(one))
+assert "can't tell" in r["text"] and len(SENT) == before, "it may have gone, so it must not be sent again"
+press(r, "It went")
+assert quoted(one) and len(SENT) == before
+assert "already noted" in press(r, "It went")["text"]
+
+two = enquiry(4, "buy@nila.example")
+CB.mailer.send_bulk = failing("timed out")
+r = yes_send(two)
+press(r, "It didn't")
+CB.mailer.send_bulk = fake_send
+assert yes_send(two)["text"].startswith("Sent quotation") and quoted(two) and len(SENT) == before + 1
+
+three = enquiry(5, "buy@ojas.example")                  # it goes, and the register cannot be written
+register = CB.get_register()
+save, register.save_merged = register.save_merged, lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+assert yes_send(three)["text"].startswith("Sent quotation") and not quoted(three)
+register.save_merged = save
+r = show("the register missed it", yes_send(three))
+assert "already gone" in r["text"] and quoted(three) and len(SENT) == before + 2
+
 print("\nALL CHECKS PASSED")

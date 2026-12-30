@@ -32,6 +32,7 @@ from more import COMMAND, FIND_EMAIL, PAGES, More, locked, lock_to_plan, mail_pl
 from addons.email import campaign, versions
 from addons.inquiry import autoquote, customer_prices, documents, jobs
 from addons.inquiry.service import followup, quote_by_code
+from agentkit.contracts import Action, NotSent, Outcome, Proposal
 from reach import Reach
 from reports import Reports
 from routine import DAILY, Routine
@@ -790,27 +791,73 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
             return self.preview()            # it changed since it was shown: show it again
         if not email_config.can_send(cfg):
             return say("Connect a mailbox to send from. Nothing was sent.", B("Connect mailbox", "form", name="mail"))
-        folder = row.get("Folder") or self.paths().folder_for(row["Inquiry no"])
-        os.makedirs(folder, exist_ok=True)
-        written, pdf = documents.quotation_files(quote, cfg["inquiry"], folder)
         subject, body = autoquote.covering_mail(quote, cfg["inquiry"])
-        sender = email_config.cfg_for_sender(cfg, email_config.default_sender(cfg))
-        sent, failed = CB.mailer.send_bulk(sender, [{"email": row["Email"], "name": row.get("Contact person", "")}],
-                                           subject, body, [documents.attachment_for(written, pdf)])
-        if failed or not sent:
-            for f in (written, pdf):
-                if f and os.path.exists(f):
-                    os.remove(f)             # or the number looks used
-            return say(f"Not sent: {failed[0][1] if failed else 'the server took nothing'}", view="inquiries")
-        register.mark_quoted(row, quote.number, quote.total)
+        inquiry, email, key = row["Inquiry no"], row["Email"], f"quote:{row['Inquiry no']}"
+
+        def send(_action):                   # the ledger lets one caller in, once
+            try:
+                folder = row.get("Folder") or self.paths().folder_for(inquiry)
+                os.makedirs(folder, exist_ok=True)
+                written, pdf = documents.quotation_files(quote, cfg["inquiry"], folder)
+                attached = documents.attachment_for(written, pdf)
+                sender = email_config.cfg_for_sender(cfg, email_config.default_sender(cfg))
+                kept = self._read("quotes_sent.json")        # for "It went", which may come after a restart
+                kept[key] = {"inquiry": inquiry, "number": quote.number, "total": str(quote.total),
+                             "subject": subject, "body": body, "file": pdf or written}
+                self._write("quotes_sent.json", json.dumps(kept))
+            except Exception as e:           # noqa: BLE001 — nothing has left yet
+                raise NotSent(str(e)) from e
+            try:
+                jobs._send(sender, [{"email": email, "name": row.get("Contact person", "")}], subject, body, [attached])
+            except NotSent:
+                for f in (written, pdf):
+                    if f and os.path.exists(f):
+                        os.remove(f)         # or the number looks used
+                raise
+            jobs._after_sending(lambda: self.quote_went(key))        # it has gone: writing it down cannot undo that
+            return Outcome.DONE
+
+        # The key is the one Prism Today's own list uses, so the two can never both send it.
+        action = Action(jobs.SEND_QUOTE, key, f"Send {self._name(row)} their quotation, Rs. {quote.total:,.2f}",
+                        amount=Decimal(str(quote.total)), recipients=(email,),
+                        payload={"inquiry": inquiry, "total": str(quote.total)})
+        done = self.desk.send(Proposal(action, "quotes", "inquiry:" + inquiry, email, subject, body),
+                              jobs.JOBS[jobs.SEND_QUOTE], send)
+        if done.sent:
+            self.draft = None
+            return say(f"Sent quotation {quote.number} to {email}.", B("Any enquiries?", "check"), view="inquiries")
+        if done.state == "unsure":
+            self.draft = None
+            return say(f"I can't tell whether the quotation reached {email}. I have not sent it again. Please look in "
+                       "your Sent folder, then tell me.", B("It went", "work_went", key=key, went=True),
+                       B("It didn't", "work_went", key=key, went=False), view="inquiries")
+        if done.state == "done":             # sent before, and the register did not take it then
+            self.draft = None
+            jobs._after_sending(lambda: self.quote_went(key))
+            return say("That quotation has already gone. I did not send it again.", B("Any enquiries?", "check"), view="inquiries")
+        return say(f"Not sent: {done.why}", view="inquiries")
+
+    def quote_went(self, key: str) -> None:
+        """A quotation reached the customer: the register, the follow-up record and the spare copy."""
+        kept = self._read("quotes_sent.json")
+        sent = kept.get(key)
+        if not sent:
+            return
+        register = CB.get_register()
+        rows = self.rows()
+        seen = register.row_keys(rows)
+        row = register.find(rows, sent["inquiry"])
+        if row is None or row.get("Quotation no"):
+            return
+        register.mark_quoted(row, sent["number"], Decimal(sent["total"]))
         register.save_merged(rows, self.paths().register_csv, seen)
-        followup.log_sent(self.folder, "quotation", row, subject, body)
-        try:                                 # a spare copy: the mail has gone, so a failure here must not hide that
-            CB.config.save_artifact(pdf or written, quote.number, kind="quote", task=row["Inquiry no"].replace("/", "-"))
+        followup.log_sent(self.folder, "quotation", row, sent["subject"], sent["body"])
+        try:
+            CB.config.save_artifact(sent["file"], sent["number"], kind="quote", task=sent["inquiry"].replace("/", "-"))
         except Exception:                    # noqa: BLE001
-            logging.getLogger("prism.webchat").exception("no copy of %s was kept in Artifacts", quote.number)
-        self.draft = None
-        return say(f"Sent quotation {quote.number} to {row['Email']}.", B("Any enquiries?", "check"), view="inquiries")
+            logging.getLogger("prism.webchat").exception("no copy of %s was kept in Artifacts", sent["number"])
+        del kept[key]
+        self._write("quotes_sent.json", json.dumps(kept))
 
     def cancel(self) -> dict:
         if self.pending and self.pending["kind"] == "wabroadcast":
