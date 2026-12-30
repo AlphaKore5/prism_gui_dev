@@ -24,6 +24,7 @@ import email_config
 import inquiry_config
 import licensing
 import send_ledger
+import server_mail
 import setup_steps as S
 import leads_web
 from leads_web import place as leads_place
@@ -893,8 +894,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         gone, self.out["recipients"] = len(self.out["recipients"]) - len(kept), kept
         return f"{gone} left out: marked do not contact, or removed, in Leads.\n" if gone else ""
 
-    def outreach_server(self, followups: bool = True) -> dict:
-        """The same send through Email Outreach's own server sender: its hours, its pace, its follow-ups."""
+    def outreach_server(self, followups: bool = True, now: bool = False) -> dict:
+        """The same send through Email Outreach's own server sender: its hours, its pace, its follow-ups. `now` = any hour, at the owner's own pace."""
         import contextlib
         import mail_web as M
         from addons.email import server_box as SB
@@ -908,12 +909,16 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         if limits.get("versions"):
             wordings = wordings[:int(limits["versions"])]
         box = dict(start["box"], followups=self._followups(wordings[0], limits.get("followups")) if followups else [])
+        if now:
+            policy = email_config.send_policy(self.cfg())
+            box.update(days=list(range(7)), start_hour=0, end_hour=24, daily_cap=policy["max_per_day"], gap_min_seconds=policy["gap_seconds"],
+                       gap_max_seconds=policy["gap_seconds"] + policy["jitter_seconds"], start_at=0)
         senders = start["senders"][:int(limits["addresses"])] if limits.get("addresses") else start["senders"]
         try:
-            asked = M.ask(w, {**d, **wordings[0], "versions": wordings[1:], "server": True, "box": box, "from": senders[0] if senders else "",
+            asked = M.ask(w, {**d, **wordings[0], "versions": wordings[1:], "server": True, "once": now, "box": box, "from": senders[0] if senders else "",
                               "rotation": {a: box["daily_cap"] for a in senders}})
         except (M.Problem, M.server_send.ServerSendError) as e:
-            return say(f"It cannot go that way yet: {e}", B("Send them now instead", "confirm_send"), view="outreach")
+            return say(f"It cannot go that way yet: {e}", *([] if server_mail.on() else [B("Send them now instead", "confirm_send")]), view="outreach")
         self.pending = {"id": secrets.token_hex(6), "kind": "byserver", "ask": asked["id"]}
         day, more = 0, []
         for n, f in enumerate(box["followups"][:SB.MAX_FOLLOWUPS], 1):
@@ -922,6 +927,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         return say(left + "\n".join(f"{a}: {b}" for a, b in asked["lines"]) + ("\n\n" + "\n\n".join(more) if more else "")
                    + "\n\n" + "\n".join([asked["note"], *asked["warn"]]) + "\n\nHand it over?",
                    B("Yes, send", "confirm", id=self.pending["id"]), *([B("Without follow-ups", "outreach_server", followups=False)] if more else []),
+                   *([B("In office hours, with follow-ups", "outreach_server"), B("Change the pace", "form", name="pace")] if now else []),
                    B("Don't send", "cancel"), view="outreach")
 
     def _followups(self, mail: dict, limit) -> list:
@@ -948,6 +954,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         return say(done["say"], view="outreach")
 
     def confirm_send(self) -> dict:
+        if server_mail.on():
+            return self.outreach_server(followups=False, now=True)
         left = self._leave_out()
         cfg = self.cfg()
         policy = email_config.send_policy(cfg)

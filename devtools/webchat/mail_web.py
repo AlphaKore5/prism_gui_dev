@@ -25,6 +25,7 @@ import core_bridge as CB
 import email_config
 import licensing
 import send_ledger
+import server_mail
 from addons.email import campaign, domaincheck, listcheck, reminders as R, sent_log, server_send, versions as V
 from addons.email import reminder_dialog as RD, server_box as SB
 from addons.email.dialog import EmailComposeDialog as Desk
@@ -195,8 +196,9 @@ class Compose:
         p = d.get("policy") or {}
         self._policy = {"gap_seconds": _float(p.get("gap_seconds"), 0.5, 3600, 2.0), "jitter_seconds": _float(p.get("jitter_seconds"), 0, 3600, 0.0),
                         "max_per_run": _int(p.get("max_per_run"), 0, 100000), "max_per_day": _int(p.get("max_per_day"), 0, 100000)}
+        self.once = bool(d.get("once"))                         # this pace is for this send only
         self._start = _float(d.get("start_at"), 0, 4e9, 0.0)
-        self._copy, self._server = bool(d.get("copy", True)), bool(d.get("server"))
+        self._copy, self._server = bool(d.get("copy", True)), bool(d.get("server")) or server_mail.on()
         info = w.chat.mail_server
         limits = (info.get("plan") or {}).get("limits") or {}
         self.server_box = _Card(d.get("box"), self.recipients, (info.get("today") or {}).get(self.sender.get("address", "").lower()))
@@ -568,7 +570,7 @@ def compose(w: Web, data: dict) -> dict:
     """What the page starts from: the saved pace, and the card's settings from last time."""
     saved = {**SB.DEFAULTS, "copy_to_sent": email_config.save_to_sent(w.cfg), "followups": [], **email_config.server_settings(w.cfg)}
     return {"senders": [a["address"] for a in email_config.active_senders(w.cfg)], "policy": email_config.send_policy(w.cfg),
-            "copy": email_config.save_to_sent(w.cfg), "server": email_config.send_from_server(w.cfg), "box": saved,
+            "copy": email_config.save_to_sent(w.cfg), "server": email_config.send_from_server(w.cfg) or server_mail.on(), "only_server": server_mail.on(), "box": saved,
             "pace_open": email_config.send_policy(w.cfg) != email_config.send_policy({}) or not email_config.save_to_sent(w.cfg),
             "zones": SB.ZONES, "days": SB.DAY_NAMES, "presets": SB.PRESETS, "max_followups": SB.MAX_FOLLOWUPS, "safe_a_day": SB.SAFE_A_DAY,
             "can_write": w.chat.has_ai()}
@@ -786,6 +788,8 @@ def ask(w: Web, data: dict) -> dict:
 
 
 def _remember(w: Web, c: Compose) -> None:
+    if c.once:
+        return
     def change(cfg):
         cfg = email_config.with_send_policy(cfg, c.policy())
         cfg = email_config.with_save_to_sent(cfg, c.server_box.values()["copy_to_sent"] if c.from_server() else c.save_to_sent())

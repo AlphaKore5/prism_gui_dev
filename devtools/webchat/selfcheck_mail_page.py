@@ -40,6 +40,8 @@ def worker():
             raise server_send.ServerSendError("no server in this check")
         CB.mailer.send_bulk = send_bulk
         CB.mailer.verify = lambda cfg: ""
+        import server_mail
+        server_mail.on = lambda: bool(os.environ.get("HOSTED_MAIL"))     # this check is of Prism on a person's own computer, which sends directly
         server_send.set_transport(refuse)
         listcheck.mail_domain_status = lambda domain: listcheck.OK
         return app, chat

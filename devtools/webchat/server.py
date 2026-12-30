@@ -182,6 +182,8 @@ def make_chat(home: str):
     lock_passwords(CB.config, home)
     import ai_server
     ai_server.install()
+    import server_mail
+    server_mail.install()
     import chat
     return app, chat.Chat(os.path.join(home, "chat"))
 

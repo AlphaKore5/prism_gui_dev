@@ -283,6 +283,7 @@ async function openDraft() {
     for (const a of d.senders) if (s.caps && s.caps[a]) d.caps[a] = s.caps[a];
     Object.assign(d.policy, s.policy); Object.assign(d.box, s.box);
     for (const o of [d, d.box]) if (o.start_at && o.start_at < Date.now() / 1000) o.start_at = 0;
+    d.server = d.server || d.only_server;
     d.again = s.saved_at;
     if (r.lost.length) toast(`${r.lost.join(", ")} is no longer here. Attach it again.`, true);
   }
@@ -461,7 +462,7 @@ function drawPace() {
     startBox(D), tick(D, "copy", "Keep a copy in the Sent folder"), h("p", { id: "today", class: "mute small" })];
   const open = box.querySelector("details") ? box.querySelector("details").open : D.server || D.pace_open;
   box.replaceChildren(h("details", { class: "card", open }, h("summary", null, "Pace and limits", h("small", null, D.server ? "from Prism's server" : "from this web page's server")),
-    h("div", { class: "toggle" }, h("span", null, h("b", null, "Send from Prism's server"), h("small", null, "Office hours, daily limit, follow-ups, several addresses and versions.")),
+    D.only_server ? null : h("div", { class: "toggle" }, h("span", null, h("b", null, "Send from Prism's server"), h("small", null, "Office hours, daily limit, follow-ups, several addresses and versions.")),
       h("input", { type: "checkbox", role: "switch", "aria-label": "Send from Prism's server", checked: D.server, onchange: e => { D.server = e.target.checked; again(); } })),
     inner, h("p", { id: "pace", class: "mute" })));
   if (D.server) { drawVersions(); if (!D.info) loadServerInfo(); }

@@ -16,6 +16,7 @@ Everyone opens one link on a phone or computer, and types the team password and 
    - Region: Singapore, or the one your licence server uses
    - Dockerfile Path: `devtools/webchat/Dockerfile`
    - Leave Root Directory empty
+   Free also blocks the mail ports (25, 465, 587), so on this site every mail leaves from Prism's paid server (server_mail.py); the key needs Email Outreach.
 4. Compute plan: **1 CPU, 2 GB** ($25 a month) for full use, about 8 people. **Free** for the WhatsApp test, one or two people.
 5. Environment variables: add `PRISM_TEAM_PASSWORD`, 12 letters or more. Type it on Render only, never in the code or a chat.
 6. **Advanced → Add disk**: mount path `/data`, size 10 GB ($2.50 a month). Not possible on Free. Without a disk or a database everything is lost at each update. With a database you need no disk.
