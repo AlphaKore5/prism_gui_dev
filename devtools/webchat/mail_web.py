@@ -1123,10 +1123,12 @@ def reminder_round(chat, cancel_only: bool = False) -> None:
                 return
             try:
                 run_once(cfg, lambda: False, cancel_only)
+                chat.job_ok("reminders")
             finally:
                 lock.unlock()
-        except Exception:                                   # noqa: BLE001 — the next round tries again
+        except Exception as e:                              # noqa: BLE001 — the next round tries again
             LOG.exception("deadline reminders failed")
+            chat.job_failed("reminders", str(e) or type(e).__name__)
 
 
 def watch(chat) -> None:

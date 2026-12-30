@@ -158,6 +158,10 @@ class Work:
                 LOG.exception("the posts could not be read")
                 group["problem"] = f"I could not read this: {e}"
             groups.append(group)
+        failing = self.problems()
+        if failing:
+            groups.insert(0, {"page": "home", "title": "Not working", "figures": [], "problem": "", "more": 0,
+                              "tasks": [_task("alert:" + job, name + " is failing", why, "failed", "home") for job, name, why in failing]})
         left = self.setup_tasks()
         if left:
             groups.append({"page": "settings", "title": "Setup left", "tasks": [_task("setup:" + key, label, "needed" if must else "", "setup", "settings", _b("Set up", "change_detail", key=key))
@@ -411,7 +415,9 @@ def watch(chat, lock) -> None:
                 LOG.warning("WhatsApp's contacts could not be read onto the people list")
             with lock:
                 chat.work_round()
+            chat.job_ok("work")
             chat.routine_round()                            # outside the lock: writing and searching take time
-        except Exception:                                   # noqa: BLE001 — a file open in Excel: the next minute tries again
+        except Exception as e:                              # noqa: BLE001 — a file open in Excel: the next minute tries again
             LOG.exception("could not look at today's work; nothing was sent")
+            chat.job_failed("work", str(e) or type(e).__name__)
         time.sleep(60)

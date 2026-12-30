@@ -383,4 +383,99 @@ chat.out["about"] = "our new catalogue"                      # a mail being writ
 assert "Attached" in chat.upload("attach", "tray.dxf", dxf(4))["text"]
 chat.out.update(about="", files=[])
 
+# ── a send that may or may not have left is never sent again alone ──
+import time as clock_time                                    # noqa: E402
+from failures import maybe_went                              # noqa: E402
+
+assert maybe_went("Connection unexpectedly closed: timed out") and maybe_went("Couldn't reach Prism's server")
+assert not maybe_went("550 no such mailbox")
+
+
+def slow_for(address):
+    def send(cfg, recipients, *a, **k):
+        TRIES.append(recipients[0]["email"])
+        return ([], [(recipients[0]["email"], "timed out")]) if recipients[0]["email"] == address else ([recipients[0]["email"]], [])
+    return send
+
+
+def wait_for_send():
+    for _ in range(200):
+        if not chat.job["running"]:
+            return
+        clock_time.sleep(0.1)
+    raise AssertionError("the send did not finish")
+
+
+chat.out.update(recipients=[{"email": "a@bulk.example", "name": "A"}, {"email": "b@bulk.example", "name": "B"}],
+                versions=[("Bulk check", "Hello")], files=[], about="x")
+import email_config                                          # noqa: E402
+chat.save(email_config.with_send_policy(chat.cfg(), {"gap_seconds": 0.5, "jitter_seconds": 0, "max_per_day": 1000, "max_per_run": 0}))
+CB.mailer.send_bulk = slow_for("b@bulk.example")
+chat.pending = {"id": "bulk", "kind": "campaign", "count": 2}
+chat.confirm("bulk")
+wait_for_send()
+r = show("one did not answer", chat.progress())
+assert not chat.out["recipients"], "a timed-out person must not stay on the list"
+assert "can't tell" in r["text"] and "b@bulk.example" in r["text"] and chat.job["failed"] == 0, r["text"]
+press(r, "They didn't get it")
+assert [x["email"] for x in chat.out["recipients"]] == ["b@bulk.example"]
+assert "nobody to put back" in chat.put_back()["text"]
+chat.out.update(recipients=[], versions=[], about="")
+
+CB.mailer.send_bulk = slow_for("c@ans.example")
+chat.pending = {"id": "ans", "kind": "answer", "answer": "none", "to": "c@ans.example", "name": "C", "subject": "Re: x", "body": "y"}
+r = chat.confirm("ans")
+assert "can't tell" in r["text"] and [b["label"] for b in r["buttons"]] == ["It went", "It didn't: send again"], r
+tries = len(TRIES)
+assert press(r, "It went")["text"].startswith("Done") and len(TRIES) == tries
+
+
+def unreachable(*a, **k):
+    error = RuntimeError("no reply")
+    error.reason = "unreachable"
+    raise error
+
+
+real_wa, chat._wa = chat._wa, unreachable
+chat.pending = {"id": "w", "kind": "wa", "chat": 7, "text": "hello"}
+assert "can't tell" in chat.confirm("w")["text"]
+chat.pending = {"id": "b", "kind": "wabroadcast", "campaign": 1, "tag": "", "name": "n"}
+assert "can't tell" in chat.confirm("b")["text"]
+chat._wa = real_wa
+CB.mailer.send_bulk = fake_send
+
+# ── a daily job that keeps failing is said, once a day ──
+
+
+def told():
+    return [n["text"] for n in chat.notes if "is failing" in n["text"] or "is working again" in n["text"]]
+
+
+def mailed(count):
+    for _ in range(100):
+        if len(SENT) >= count:
+            return True
+        clock_time.sleep(0.1)
+    return False
+
+
+chat.notes.clear()
+chat.job_ok("mail")
+chat.notes.clear()
+sent = len(SENT)
+chat.job_failed("posts", "the writer did not answer")
+chat.job_failed("posts", "the writer did not answer")
+assert not told() and not chat.problems()
+chat.job_failed("posts", "the writer did not answer")
+assert len(told()) == 1 and "Writing your posts is failing" in told()[0] and mailed(sent + 1), (told(), len(SENT) - sent)
+chat.job_failed("posts", "the writer did not answer")
+assert len(told()) == 1, "once a day"
+assert chat.work()["groups"][0]["title"] == "Not working"
+chat.job_ok("posts")
+assert told()[-1] == "Writing your posts is working again." and not chat.problems()
+assert all(g["title"] != "Not working" for g in chat.work()["groups"])
+chat.job_failed("mail", "s@aarav.example: Authentication failed")        # a sign-in problem is said at once
+assert "Reading your mail is failing" in told()[-1]
+chat.job_ok("mail")
+
 print("\nALL CHECKS PASSED")

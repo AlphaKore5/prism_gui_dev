@@ -18,6 +18,7 @@ from email.message import EmailMessage
 from email.utils import format_datetime
 
 import core_bridge as CB
+from failures import maybe_went
 import email_config
 import licensing
 import people
@@ -495,7 +496,12 @@ class Reach:
         account = email_config.default_sender(cfg)
         sent, failed = CB.mailer.send_bulk(email_config.cfg_for_sender(cfg, account), [{"email": p["to"], "name": p["name"]}], p["subject"], p["body"], [])
         if not sent:
-            return _say(f"Not sent: {failed[0][1] if failed else 'the server took nothing'}")
+            why = failed[0][1] if failed else "the server took nothing"
+            if maybe_went(why):
+                self.pending = dict(p, id=secrets.token_hex(6))          # only the owner's look decides a second send
+                return _say(f"I can't tell whether your reply reached {p['to']}. Please look in your Sent folder.",
+                            _b("It went", "answer_done", id=p["answer"]), _b("It didn't: send again", "confirm", id=self.pending["id"]))
+            return _say(f"Not sent: {why}")
         send_ledger.record(cfg, to=[{"email": p["to"], "name": p["name"]}], subject=p["subject"], body=p["body"], sent=sent, failed=failed, attachments=[], sender=account.get("address", ""))
         self.book.settle(p["answer"], "replied")
         return _say(f"Sent to {p['to']}.")

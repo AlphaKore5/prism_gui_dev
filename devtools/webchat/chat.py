@@ -30,6 +30,7 @@ import leads_web
 from leads_web import place as leads_place
 from cards import Cards, doubt_card, draft_card
 from drawing_web import Drawings, wants_drawing
+from failures import Alerts, maybe_went
 from lookup import Lookup, price_from
 from more import COMMAND, FIND_EMAIL, PAGES, More, locked, lock_to_plan, mail_place, wa_place
 from addons.email import campaign, versions
@@ -80,7 +81,7 @@ def say(text, *buttons, view="", **more):
     return out
 
 
-class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards, Drawings):
+class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards, Drawings, Alerts):
     def __init__(self, data: str):
         self.data = data
         self.first_folder = os.path.join(data, "Inquiries")
@@ -530,7 +531,10 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
             settings["accounts"] = boxes
             self.save(merge(before, cfg, CB.config.load()))
         self.want_mail = False
-        if not errors:
+        if errors:
+            self.job_failed("mail", " ".join(errors))
+        else:
+            self.job_ok("mail")
             jobs.mail_checked(paths.root)
         if errors and not new and not answers:
             return say("I could not read the mail. " + " ".join(errors), view="settings")
@@ -1016,6 +1020,9 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
         try:
             done = M.send(M.Web(self, contextlib.nullcontext()), {"id": p["ask"]})
         except (M.Problem, M.server_send.ServerSendError) as e:
+            if maybe_went(e):
+                return say("I can't tell whether Prism's server took the send. Look in Email Outreach, under Sent, before you "
+                           "ask again, or people may get it twice.", view="outreach")
             return say(f"Not sent: {e}", view="outreach")
         if done["started"]:
             self.out.update(recipients=[], versions=[])
@@ -1054,7 +1061,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
         people = self.out["recipients"][:p["count"]]
         texts, files = list(self.out["versions"]), [{"path": f, "name": os.path.basename(f)} for f in self.out["files"]]
         files = [dict(f, mime="application/pdf" if f["name"].lower().endswith(".pdf") else "application/octet-stream") for f in files]
-        self.job = {"running": True, "sent": 0, "failed": 0, "total": len(people), "stop": False, "note": ""}
+        self.job = {"running": True, "sent": 0, "failed": 0, "total": len(people), "stop": False, "note": "", "unsure": []}
         job = self.job
 
         def run():
@@ -1074,12 +1081,15 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
                                                        subject, body, files)
                     room[account["address"]] -= 1
                     job["sent"] += len(sent)
-                    job["failed"] += len(failed)
+                    unsure = bool(failed) and maybe_went(failed[0][1])
+                    job["failed"] += 0 if unsure else len(failed)
                     if failed:
                         job["note"] = str(failed[0][1])
                     send_ledger.record(cfg, to=[person], subject=subject, body=body, sent=sent, failed=failed,
                                        attachments=[f["name"] for f in files], sender=account["address"])
-                    if sent:             # off the list, so nobody gets it twice
+                    if unsure:
+                        job["unsure"].append(person)
+                    if sent or unsure:   # off the list, so nobody gets it twice
                         self.out["recipients"] = [r for r in self.out["recipients"] if r["email"] != person["email"]]
                         self.remember()  # also after a restart
                     if failed and i == 0:
@@ -1088,10 +1098,13 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
                 job["note"] = str(e)
             finally:
                 job["running"] = False
-                done = [p for p in people if p["email"] not in {r["email"] for r in self.out["recipients"]}]
+                left = {r["email"] for r in self.out["recipients"]} | {p["email"] for p in job["unsure"]}
+                done = [p for p in people if p["email"] not in left]
                 offer = self.offer_list(done, f"Sent to {job['sent']} people.") if done else {}
                 if offer:
                     self.notes.append(offer)
+                if job["unsure"]:
+                    self.notes.append(self.progress())
 
         threading.Thread(target=run, daemon=True).start()
         return say(f"Sending to {len(people)} people. Keep this window's program running.",
@@ -1100,8 +1113,24 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
     def progress(self) -> dict:
         j = self.job
         state = "Still sending." if j["running"] else "Finished."
-        return say(f"{state} Sent {j['sent']} of {j['total']}, failed {j['failed']}." + (f" {j['note']}" if j["note"] else ""),
-                   *([B("How far?", "progress"), B("Stop", "stop")] if j["running"] else []), view="outreach")
+        unsure = j.get("unsure") or []
+        may = (f"\nI can't tell whether {len(unsure)} of them arrived: " + ", ".join(p["email"] for p in unsure[:5])
+               + (" and more" if len(unsure) > 5 else "") + ". I took them off the list so nobody gets it twice. "
+               "Please look in your Sent folder.") if unsure else ""
+        back = [B("They didn't get it: put them back", "put_back")] if unsure and not j["running"] else []
+        return say(f"{state} Sent {j['sent']} of {j['total']}, failed {j['failed']}." + (f" {j['note']}" if j["note"] else "") + may,
+                   *([B("How far?", "progress"), B("Stop", "stop")] if j["running"] else back), view="outreach")
+
+    def put_back(self) -> dict:
+        """The owner looked: these did not arrive, so they go back on the list to be sent."""
+        unsure = [] if self.job["running"] else self.job.get("unsure") or []
+        if not unsure:
+            return say("There is nobody to put back.", view="outreach")
+        listed = {r["email"] for r in self.out["recipients"]}
+        self.out["recipients"] += [p for p in unsure if p["email"] not in listed]
+        self.job["unsure"] = []
+        self.remember()
+        return say(f"Put back: {len(unsure)}. Nothing has been sent yet.", B("Send", "confirm_send"), view="outreach")
 
     def stop(self) -> dict:
         self.job["stop"] = True
@@ -1142,6 +1171,9 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
         try:
             self._wa("messages/send_text", conversation_id=p["chat"], text=p["text"], client_ref=p["id"])
         except Exception as e:                                  # noqa: BLE001
+            if maybe_went(e):
+                return say("I can't tell whether it went. Look at the chat before you send it again.", view="whatsapp",
+                           wa={"tab": "inbox", "args": {"conversation_id": str(p["chat"])}})
             return say(f"Not sent: {e}", view="whatsapp")
         return say("Sent on WhatsApp.", view="whatsapp")
 
@@ -1285,7 +1317,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
                "post_see", "post_change", "post_ok", "post_done", "post_drop", "post_back", "post_picture", "festival_list",
                "approvals", "calendar", "report",
                "wa_list", "wa_blank", "outreach_server", "confirm_send",
-               "list_mail", "list_wa", "wa_make", "wa_refile", "lookup_open", "lookup_make", "set_lines", "drawing_unit", "drawing_rates")
+               "list_mail", "list_wa", "wa_make", "wa_refile", "lookup_open", "lookup_make", "set_lines", "drawing_unit", "drawing_rates", "put_back")
 
     def do(self, name: str, args: dict) -> dict:
         if name not in self.ACTIONS:

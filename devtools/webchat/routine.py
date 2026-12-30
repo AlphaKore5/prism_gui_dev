@@ -162,6 +162,7 @@ class Routine:
         if why.startswith("The price of this search has changed"):
             self._put(leads={**state, "agreed": None, "asked": f"{many}|{self._daily_from()}"})
             return self.notes.append(_say("The daily search costs more now, so I did not run it.", _b("See the price", "daily_leads")))
+        self.job_failed("leads", why)
         tried = {"day": today, "n": tried["n"] + 1, "at": now.isoformat()}
         over = tried["n"] >= TRIES
         self._put(leads={**state, "tried": tried, **({"ran": today} if over else {})})
@@ -170,6 +171,8 @@ class Routine:
 
     def _daily_found(self, people: list, words: str) -> None:
         asked, self.hunt = self.hunt, ""
+        if people:
+            self.job_ok("leads")
         if not people:
             return self.notes.append(_say(f"Today's search ({asked}) brought nobody new. {words}"))
         ids = []
@@ -204,6 +207,7 @@ class Routine:
             return
         self._put(posts={"day": today, "n": state["n"] + 1, "at": now.isoformat()})
         self._write_post(*due)                                              # the sidebar and the chat say it is ready
+        self.job_ok("posts")
         self._put(posts={"day": today, "n": 0, "at": ""})
 
     def _mail_round(self, now: datetime) -> None:
@@ -224,8 +228,10 @@ class Routine:
         for job in (self._report_round, self._leads_round, self._posts_round, self._mail_round):
             try:
                 job(now)
-            except Exception:                                               # noqa: BLE001 — tried again, a few times a day
+            except Exception as e:                                          # noqa: BLE001 — tried again, a few times a day
                 LOG.exception("%s failed", job.__name__)
+                self.job_failed({"_leads_round": "leads", "_posts_round": "posts", "_mail_round": "reminders"}.get(job.__name__, "report"),
+                                str(e) or type(e).__name__)
 
     # ── while you were away ──────────────────────────────────────────────
     def here(self, force: bool = False) -> None:

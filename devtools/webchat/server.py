@@ -116,8 +116,9 @@ def watch_mail(chat) -> None:
                 NEWS.pop()
             NEWS.append(found)
             del NEWS[:-50]
-        except Exception:               # noqa: BLE001 — the next round tries again
+        except Exception as e:          # noqa: BLE001 — the next round tries again
             logging.getLogger("prism.webchat").exception("mail check failed")
+            chat.job_failed("mail", str(e) or type(e).__name__)
 
 
 def check_key(key: str, release=None) -> dict:
