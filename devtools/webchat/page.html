@@ -59,6 +59,15 @@
   iframe { width:100%; min-width:480px; height:420px; border:1px solid var(--line); border-radius:12px; margin-top:10px; }
   table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; }
   th { color:var(--mute); font-weight:500; font-size:12px; }
+  .quote h3 { margin:0; font-size:16px; font-weight:600; } .quote .about { margin:2px 0 0; color:var(--mute); font-size:13px; }
+  .quote .n { text-align:right; white-space:nowrap; } .quote td small { display:block; color:var(--mute); font-size:11px; }
+  .quote tr.total td { border-bottom:0; padding-top:3px; padding-bottom:3px; } .quote tr.total:last-child td { font-weight:600; font-size:14px; }
+  .bubble.wide { width:100%; }
+  .quote td input { width:104px; font:inherit; text-align:right; padding:3px 7px; border:1px solid var(--edge); border-radius:8px; }
+  .quote .warn { margin-top:12px; padding:9px 13px; border-radius:12px; background:#FFF6DF; color:#7A5300; }
+  .quote .mail { margin-top:12px; padding:10px 13px; border-radius:12px; background:var(--well); white-space:pre-wrap; overflow-wrap:anywhere; max-height:150px; overflow-y:auto; }
+  .quote .terms { margin-top:10px; font-size:13px; color:var(--mute); } .quote .terms label { display:block; margin-top:6px; }
+  .quote .terms input { font:inherit; color:var(--ink); width:340px; max-width:100%; margin-left:6px; padding:6px 10px; border:1px solid var(--edge); border-radius:8px; }
   th, td { border-bottom:1px solid var(--line); padding:7px 10px 7px 0; text-align:left; vertical-align:top; }
   .bubble form label, .card form label { display:block; margin-top:10px; font-size:12px; color:var(--mute); }
   form input { font:inherit; width:340px; max-width:100%; padding:8px 11px; border:1px solid var(--edge); border-radius:8px; }
@@ -254,16 +263,74 @@ function add(who, reply) {
   if (reply.wa && reply.wa.now) return openWA(reply.wa);
   if (reply.mail) return openMail(reply.mail);
   if (reply.leads) return openLeads(reply.leads);
-  msg.scrollIntoView({ block: reply.doc || reply.table ? "start" : "end" });
+  msg.scrollIntoView({ block: reply.card || reply.doc || reply.table ? "start" : "end" });
+}
+
+const rupee = v => (v < 0 ? "−" : "") + "₹" + Math.abs(Number(v)).toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(Number(v)) ? 0 : 2, maximumFractionDigits: 2 });
+
+// A quotation as a card: what came in, the lines, what to check, the reply. open(true) turns the figures into boxes.
+function quoteCard(q, doc) {
+  const box = el("div", null, "quote"), table = el("table"), head = el("tr"), terms = el("div", null, "terms");
+  box.append(el("h3", q.title));
+  q.about.forEach(a => box.append(el("p", a, "about")));
+  ["Item", "Qty", "Rate", "Amount"].forEach((c, i) => head.append(el("th", c, i ? "n" : "")));
+  table.append(head);
+  const rows = q.lines.map(line => {
+    const tr = el("tr"), item = el("td", line.item), qty = el("td", null, "n"), rate = el("td", null, "n");
+    item.append(el("small", "Price from: " + line.source));
+    tr.append(item, qty, rate, el("td", line.amount ? rupee(line.amount) : "—", "n"));
+    table.append(tr);
+    return { line, qty, rate };
+  });
+  for (const [label, value] of q.totals) {
+    const tr = el("tr", null, "total"), name = el("td", label, "n"); name.colSpan = 3;
+    tr.append(name, el("td", rupee(value), "n")); table.append(tr);
+  }
+  box.append(table);
+  q.warnings.forEach(w => box.append(el("div", "⚠ " + w.charAt(0).toUpperCase() + w.slice(1), "warn")));
+  const boxes = [];                                   // [line number, "qty" or "rate", the input]
+  const input = (value, label, hint) => { const i = el("input"); i.value = value; i.placeholder = hint || ""; i.inputMode = "decimal"; i.autocomplete = "off"; i.setAttribute("aria-label", label); return i; };
+  const words = {};
+  const open = editing => {
+    boxes.length = 0;
+    rows.forEach(({ line, qty, rate }, n) => {
+      const on = editing && line.editable, all = q.edit === "all";
+      if (on) { const i = input(line.qty, "Quantity of " + line.item, "how many?"); qty.replaceChildren(i); boxes.push([n, "qty", i]); }
+      else qty.textContent = line.qty ? line.qty + " " + line.unit : "—";
+      if (on && all) { const i = input(line.rate, "Rate of " + line.item); rate.replaceChildren(i); boxes.push([n, "rate", i]); }
+      else rate.textContent = rupee(line.rate);
+    });
+    terms.replaceChildren();
+    if (q.terms) for (const key of ["payment", "delivery"]) {
+      const name = key[0].toUpperCase() + key.slice(1);
+      if (editing) { const label = el("label", name + " "), i = el("input"); i.value = q.terms[key]; label.append(i); terms.append(label); words[key] = i; }
+      else terms.append(el("div", name + ": " + q.terms[key]));
+    }
+  };
+  open(q.edit === "quantities");
+  box.append(terms);
+  if (q.mail) box.append(el("div", "To: " + q.mail.to + "\nSubject: " + q.mail.subject + "\n\n" + q.mail.body, "mail"));
+  if (doc) { const a = el("a", "See the PDF"); a.href = doc; a.target = "_blank"; a.style.cssText = "display:inline-block;margin-top:10px"; box.append(a); }
+  const save = () => {
+    const lines = [];
+    rows.forEach(({ line }, n) => { if (line.editable) lines[n] = {}; });
+    boxes.forEach(([n, key, i]) => lines[n][key] = i.value.trim());
+    const args = { row: q.row, rev: q.rev, lines: lines.filter(Boolean), payment: words.payment ? words.payment.value : "", delivery: words.delivery ? words.delivery.value : "" };
+    add("me", { text: "Save changes" });
+    call("/do", { do: "set_lines", args, label: "Save changes" });
+  };
+  return { box, open, save };
 }
 
 function card(reply, cls) {
   const bubble = el("div", null, cls);
-  bubble.append(el("div", reply.text, "text"));
+  const quote = reply.card ? quoteCard(reply.card, reply.doc) : null;
+  bubble.append(quote ? quote.box : el("div", reply.text, "text"));
+  if (quote) bubble.classList.add("wide");
   if (reply.file) { const v = el("video"); fetch(reply.file).then(r => r.blob()).then(b => v.src = URL.createObjectURL(b)); v.controls = true; v.style.cssText = "display:block;max-height:420px;margin-top:10px"; const a = el("a", "Download the reel"); a.href = reply.file; a.download = "reel.mp4"; bubble.append(v, a); }
   if (reply.image) { const v = el("img"); v.src = reply.image; v.alt = "The picture for this post"; v.style.cssText = "display:block;max-width:100%;max-height:420px;margin-top:10px;border-radius:10px"; const a = el("a", "Download the picture"); a.href = reply.image; a.download = "post"; bubble.append(v, a); }
   for (const f of reply.files || []) { const a = el("a", "🎬 " + f.name); a.href = f.url; a.download = f.name; a.style.cssText = "display:block;margin-top:8px"; bubble.append(a); }
-  if (reply.doc) { const f = el("iframe"); f.src = reply.doc; f.title = "Quotation"; const a = el("a", "Open the PDF"); a.href = reply.doc; a.target = "_blank"; bubble.append(f, a); }
+  if (reply.doc && !quote) { const f = el("iframe"); f.src = reply.doc; f.title = "Quotation"; const a = el("a", "Open the PDF"); a.href = reply.doc; a.target = "_blank"; bubble.append(f, a); }
   for (const t of [reply.table, reply.table2]) if (t && t.rows.length) {
     const table = el("table"), head = el("tr");
     t.columns.forEach(c => head.append(el("th", c)));
@@ -293,9 +360,19 @@ function card(reply, cls) {
   if (reply.buttons && reply.buttons.length) {
     const row = el("div", null, "row");
     for (const b of reply.buttons) {
-      const button = el("button", b.label, b.label.startsWith("Yes") ? "yes" : "");
+      const button = el("button", b.label, b.primary || b.label.startsWith("Yes") ? "yes" : "");
       button.type = "button";
       button.onclick = () => {
+        if (b.do === "save") return quote && quote.save();
+        if (b.do === "edit") {                        // the figures become boxes, with their own two buttons
+          if (!quote) return;
+          const own = el("div", null, "row"), keep = el("button", "Save changes", "yes"), back = el("button", "Back");
+          keep.type = back.type = "button";
+          keep.onclick = quote.save;
+          back.onclick = () => { quote.open(false); own.remove(); row.hidden = false; };
+          quote.open(true); row.hidden = true; own.append(keep, back); row.after(own);
+          return;
+        }
         if (b.do === "upload") return pick(b.args.kind);
         if (b.do === "view" && b.args.name === "whatsapp") return openWA(b.args);
         if (b.do === "view" && b.args.name === "outreach") return openMail(b.args);

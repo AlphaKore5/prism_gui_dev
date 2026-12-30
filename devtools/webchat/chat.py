@@ -28,6 +28,8 @@ import server_mail
 import setup_steps as S
 import leads_web
 from leads_web import place as leads_place
+from cards import Cards, doubt_card, draft_card
+from lookup import Lookup, price_from
 from more import COMMAND, FIND_EMAIL, PAGES, More, locked, lock_to_plan, mail_place, wa_place
 from addons.email import campaign, versions
 from addons.inquiry import autoquote, customer_prices, documents, jobs
@@ -77,7 +79,7 @@ def say(text, *buttons, view="", **more):
     return out
 
 
-class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
+class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards):
     def __init__(self, data: str):
         self.data = data
         self.first_folder = os.path.join(data, "Inquiries")
@@ -356,6 +358,11 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                 return self.later()
             if low in ("done", "did it", "ho gaya"):
                 return self.step_done(key)
+            found = self.lookup_instead(said)
+            if found:
+                found["text"] += "\n\nMy setup question is still open. Answer it when you like."
+                self.asking = "profile:" + key          # the question stays open
+                return found
             looked = self.report_words(said) or self.routine_words(said)     # "calendar" is not the name of a business
             if looked:
                 return looked
@@ -419,7 +426,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         if about_people:
             return about_people
         if self.asking == "qty":
-            return self.set_quantities(said)
+            return self.lookup_instead(said) or self.set_quantities(said)          # "INQ-7" is a search, not 7 pieces
         if self.asking in ("reel", "post"):
             todo, self.asking = getattr(self, self.asking), ""
             return todo(said)
@@ -462,6 +469,9 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
             return self.prepare()
         if low in {"hi", "hello", "namaste", "help", "kem cho"}:
             return self.hello()
+        found = self.lookup(said)              # a name or a number on file
+        if found:
+            return found
         if self.has_ai():
             got = self.ai_json(
                 "A business owner typed a line to their sales assistant. Pick the intent from: check (any new enquiries), "
@@ -657,7 +667,9 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
             self.asking = "qty"
             listed = "\n".join(f"{n}. {l.description}" for n, l in enumerate(lines, 1))
             return say("Before I make it, I am not sure: " + "; ".join(doubts) + f".\n\n{listed}\n\n"
-                       "How many of each? Type the numbers in order, like 24, or 100, 500.", view="inquiries")
+                       "How many of each? Type the numbers in order, like 24, or 100, 500.",
+                       {"label": "Use these quantities", "do": "save", "args": {}, "primary": True}, B("Cancel", "cancel"),
+                       view="inquiries", card=doubt_card(row, self._name(row), bool(message), lines, doubts, self.new_rev()))
         return self.preview()
 
     def _ai_lines(self, asked, items):
@@ -709,11 +721,13 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         self.docs[doc] = pdf
         self.pending = {"id": secrets.token_hex(6), "kind": "quote", "total": str(quote.total),
                         "row": row["Inquiry no"], "number": quote.number}
-        listed = "\n".join(f"• {l.description}: {l.quantity} {l.unit} × {l.rate}" for l in quote.lines)
+        listed = "\n".join(f"• {l.description}: {l.quantity} {l.unit} × {l.rate}\n   Price from: {price_from(l.basis)}" for l in quote.lines)
         return say(f"Quotation for {self._name(row)}\n{listed}\nTotal with GST: Rs. {quote.total:,.2f}\n\n"
                    f"Are you sure you want to send this to {row.get('Email', '')}?",
-                   B("Yes, send", "confirm", id=self.pending["id"]), B("Change something", "hint"),
-                   B("Don't send", "cancel"), view="inquiries", doc=f"/doc/{doc}")
+                   {**B("Send quotation", "confirm", id=self.pending["id"]), "primary": True}, B("Change a price", "edit"),
+                   B("Don't send", "cancel"), view="inquiries", doc=f"/doc/{doc}",
+                   card=draft_card(row, self._name(row), bool(self._message(row)), quote, self.draft["lines"],
+                                   *autoquote.covering_mail(quote, cfg["inquiry"]), self.new_rev()))
 
     def change(self, said: str) -> dict:
         if not self.draft:
@@ -734,6 +748,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                 if found and len(lines) == 1:
                     edits.setdefault("set", [{"n": 1}])[0][word] = found.group(1).replace(",", "")
         before = [(l.quantity, l.rate, l.description) for l in lines], dict(self.draft["terms"])
+        typed = {Decimal(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", said)}
 
         def num(value):
             try:
@@ -748,8 +763,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                 if num(e.get("qty")):
                     lines[n].quantity = num(e["qty"])
                 # a price the owner did not type is never taken from the AI
-                if num(e.get("rate")) and str(num(e["rate"]).normalize()) in said.replace(",", ""):
-                    lines[n].rate = num(e["rate"])
+                if num(e.get("rate")) in typed:
+                    lines[n].rate, lines[n].basis = num(e["rate"]), "your price"
         for n in sorted({int(x) for x in edits.get("remove") or []}, reverse=True):
             if 0 < n <= len(lines) and len(lines) > 1:
                 del lines[n - 1]
@@ -761,6 +776,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         if off and off < 100:
             for l in lines:
                 l.rate = quoting.rupees(l.rate * (100 - off) / 100)
+                l.basis = f"{l.basis}, less {off}%"
         for key in ("payment", "delivery"):
             if edits.get(key):
                 self.draft["terms"][key] = str(edits[key])[:200]
@@ -1263,7 +1279,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                "post_see", "post_change", "post_ok", "post_done", "post_drop", "post_back", "post_picture", "festival_list",
                "approvals", "calendar", "report",
                "wa_list", "wa_blank", "outreach_server", "confirm_send",
-               "list_mail", "list_wa", "wa_make", "wa_refile")
+               "list_mail", "list_wa", "wa_make", "wa_refile", "lookup_open", "lookup_make", "set_lines")
 
     def do(self, name: str, args: dict) -> dict:
         if name not in self.ACTIONS:

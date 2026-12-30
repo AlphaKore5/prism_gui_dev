@@ -43,6 +43,10 @@ INBOX = [mail(1, "Hiren Mehta <purchase@mehta.example>", "Enquiry", "Please quot
 def fake_ai(role, prompt, **kw):
     if '"lines":[' in prompt:
         return '{"lines":[]}'
+    if '"set":[' in prompt and '"change rate to 300"' in prompt:
+        return '{"set":[{"n":1,"rate":300}]}'
+    if '"set":[' in prompt and '"give 5% discount"' in prompt:
+        return '{"discount_percent":5}'
     if '"set":[' in prompt:
         return '{"set":[{"n":1,"qty":250,"rate":999}]}'
     if "Rewrite this email" in prompt:
@@ -104,12 +108,58 @@ q = show("yes prepare", chat.text("yes"))
 assert q.get("doc") and "73,160" in q["text"] and not SENT, "a draft must be shown, and nothing sent"
 q = show("change", chat.text("make the qty 250"))
 assert "91,450" in q["text"], "qty changed; the AI's own rate 999 must be ignored"
-old = button(q, "Yes, send")["args"]["id"]
+old = button(q, "Send quotation")["args"]["id"]
 assert not SENT
 show("yes", chat.text("yes"))
 assert len(SENT) == 1 and SENT[0][0] == "purchase@mehta.example" and SENT[0][2][0].endswith(".pdf")
 show("yes again", chat.confirm(old))
 assert len(SENT) == 1, "one yes, one send"
+
+# the one box: a name or a number brings up what is on file, and nothing is sent by looking
+mehta, om = chat.rows()[0], chat.rows()[1]
+for typed_line in ("mehta", "show quotation for Mehta", mehta["Quotation no"], mehta["Inquiry no"].replace("-", " ")):
+    r = show(f"look up {typed_line}", chat.text(typed_line))
+    assert mehta["Quotation no"] in r["text"] and r.get("doc"), f"{typed_line!r} did not show the quotation"
+    assert "250" in r["text"] and "77,500.00" in r["text"] and "91,450.00" in r["text"], "the figures on the sheet"
+    assert "Price from: your price list" in r["text"]
+r = show("both ask for BR-12", chat.text("BR-12"))
+assert [b["do"] for b in r["buttons"]] == ["lookup_open", "lookup_open", "view"], "two enquiries, so ask which"
+r = press(r, "Om")
+assert "no quotation yet" in r["text"] and chat.pending is None
+r = show("make it from there", press(r, "Make the quotation"))
+assert "not sure" in r["text"], "Om wrote 2 dozen, so the quantity is asked about"
+assert r["card"]["edit"] == "quantities" and r["card"]["lines"][0]["qty"] == "", "an unsure quantity is left for the owner"
+r = show("then 24", chat.text("24"))
+assert chat.pending and "8,779.20" in r["text"]
+assert "Price from: your price list" in r["text"], "every line says where its price came from"
+r = show("a round price", chat.text("change rate to 300"))
+assert "8,496.00" in r["text"] and "Price from: a price you gave" in r["text"], "a typed price ending in 0 must be taken"
+r = show("discount", chat.text("give 5% discount"))
+assert "8,071.20" in r["text"] and "Price from: a price you gave, less 5%" in r["text"]
+card = r["card"]
+assert card["mail"]["to"] == "om@om.example" and card["totals"][-1] == ["Total with GST", "8071.20"]
+fix = lambda qty, rate, **more: chat.do("set_lines", {"row": card["row"], "rev": card["rev"], "lines": [{"qty": qty, "rate": rate}], **more})
+for bad in ("", "0", "-5", "nan", "Infinity", "ten"):
+    assert "Nothing was changed" in fix("24", bad)["text"], f"{bad!r} was taken as a price"
+old_card, old_yes = dict(card), button(r, "Send quotation")["args"]["id"]
+r = show("fixed on the card", fix("10", "1,000", payment="Full advance"))
+card = r["card"]
+assert card["totals"][-1] == ["Total with GST", "11800.00"] and card["terms"]["payment"] == "Full advance"
+assert card["lines"][0]["source"] == "a price you gave, less 5%" or card["lines"][0]["source"] == "a price you gave"
+assert "no longer open" in chat.confirm(old_yes)["text"] and len(SENT) == 1, "an old card cannot send"
+assert "no longer open" in chat.do("set_lines", {"row": old_card["row"], "rev": old_card["rev"], "lines": [{"qty": "1", "rate": "1"}]})["text"]
+chat.text("mehta")
+assert chat.pending is None, "a draft that left the screen cannot be sent by a later yes"
+chat.text("yes")
+assert len(SENT) == 1
+chat.lookup_make(om["Inquiry no"])
+assert chat.asking == "qty"
+assert "91,450.00" in chat.text("mehta")["text"] and chat.asking == "", "a name is not a quantity"
+chat.lookup_make(om["Inquiry no"])
+assert "found nothing" in chat.text("INQ-7")["text"] and chat.pending is None, "nor is a number with INQ on it"
+assert "found nothing" in chat.text("INQ/26-27/0099")["text"]
+assert chat.lookup("find Zebra Traders") is None and chat.lookup("open whatsapp templates") is None
+assert chat.lookup("thank you very much") is None
 
 chat.open(chat.rows()[1]["Inquiry no"])
 r = show("2 dozen", chat.prepare())
@@ -162,6 +212,8 @@ for name in PHRASES:                                     # the real methods back
     delattr(chat, name)
 r = show("first question", chat.__class__.hello(chat))
 assert chat.asking == "profile:sells", "the business name is already known from setup: " + chat.asking
+r = show("a name while setup asks", chat.text("mehta"))
+assert "91,450.00" in r["text"] and chat.asking == "profile:sells" and not chat.detail("sells"), "not saved as what they sell"
 r = chat.text("brackets and fasteners")
 assert chat.detail("sells") == "brackets and fasteners"
 typed = {"phone": "98250 00000", "website": "aarav.example", "signature": "Rahul Shah", "address": "Plot 12, GIDC Makarpura",
@@ -240,7 +292,7 @@ def enquiry(uid, address):
 
 def yes_send(no):
     chat.open(no)
-    return chat.confirm(button(chat.prepare(), "Yes, send")["args"]["id"])
+    return chat.confirm(button(chat.prepare(), "Send quotation")["args"]["id"])
 
 
 def quoted(no):
