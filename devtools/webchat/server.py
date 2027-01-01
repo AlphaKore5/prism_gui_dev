@@ -224,7 +224,7 @@ def handler(chat, port: int, token: str, screen=None):
             if self.path.split("#")[0] == "/wa":          # the WhatsApp dashboard, on the web
                 import wa_web
                 with open(os.path.join(HERE, "wa.html"), encoding="utf-8") as f:
-                    page = f.read().replace("__TOKEN__", token).replace("__MODE__", wa_web.mode())
+                    page = f.read().replace("__TOKEN__", token).replace("__MODE__", wa_web.mode()).replace("__BETA__", os.environ.get("PRISM_WEB_BETA", ""))
                 # sets one customer's browser drafts apart from another's; says nothing about who they are
                 page = page.replace("__WHO__", hashlib.sha256(os.path.expanduser("~").encode()).hexdigest()[:10])
                 return self._send(200, page.encode(), "text/html; charset=utf-8")
