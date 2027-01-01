@@ -454,6 +454,7 @@ async function start() {
   document.getElementById("newCampaign").onclick = () => newCampaign();
   const back = document.getElementById("back");
   if (EMBEDDED) { back.hidden = false; back.onclick = () => parent.postMessage({ wa: "back" }, location.origin); }
+  else if (BETA) { back.hidden = false; back.textContent = "← Prism"; back.title = "The rest of Prism, in beta testing, and Log out"; back.onclick = () => location.assign("/"); }
   let last = ""; try { last = localStorage.getItem("wa-last") || ""; } catch (e) { /* start at the Inbox */ }
   const [tab, args] = placeOf(location.hash) || placeOf(last) || ["inbox", {}];
   go(tab, args, "replaceState");

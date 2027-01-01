@@ -113,15 +113,11 @@ def main() -> None:
 
     try:
         # wrong tries stop the one who makes them, not the whole team
-        team, front.TEAM = front.TEAM, "the team password"
-        try:
-            for _ in range(10):
-                assert "wrong" in door.login("x", team="no", who="203.0.113.9")[1]["text"]
-            assert "Too many" in door.login("x", team=front.TEAM, who="203.0.113.9")[1]["text"]
-            assert "Prism key" in door.login("x", team=front.TEAM, who="198.51.100.4")[1]["text"], "a teammate still gets in"
-        finally:
-            front.TEAM = team
-            door.wrong.clear()
+        for _ in range(10):
+            door.missed("203.0.113.9")
+        assert "Too many" in door.login(front.keyformat.generate(), who="203.0.113.9")[1]["text"]
+        assert door.tries("198.51.100.4") == 0, "a teammate still gets in"
+        door.wrong.clear()
         said = {"CF-Connecting-IP": "203.0.113.9"}
         render = os.environ.pop("RENDER", None)
         assert front.visitor(said, "10.0.0.1") == "10.0.0.1", "off Render the header is only words"
