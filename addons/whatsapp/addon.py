@@ -37,6 +37,7 @@ MANIFEST = Addon(
     panel="addons.whatsapp.panel:WhatsAppPanel",
     dialog="addons.whatsapp.dialog:WhatsAppDialog",
     kind="whatsapp",
+    agent="addons.whatsapp.agent:AGENT",    # Prism Today
     run_prefixes=("WhatsApp — ", "/whatsapp "),
     # "Add to pipeline" in a chat's profile: it asks whoever keeps the sales pipeline (Leads & Outreach), by intent, so WhatsApp has no pipeline of its own.
     wants=(names.TRACK_DEAL, names.ADD_LEADS),

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>WhatsApp · Prism</title>
+<link rel="icon" href="/logo.svg">
+<link rel="stylesheet" href="/wa-static/style.css">
+<link rel="manifest" href="/wa-static/wa.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="/wa-static/icon-512.png">
+<meta name="theme-color" content="#EEEDEA">
+<meta name="apple-mobile-web-app-title" content="Prism WhatsApp">
+</head>
+<body>
+<header>
+  <button id="back" class="ghost small" hidden title="Back to Prism Today">← Prism Today</button>
+  <div class="grow"><h1>WhatsApp<span id="where"></span></h1><p class="blurb">Every conversation, contact and broadcast on your WhatsApp number.</p></div>
+  <button id="find" class="ghost" title="Find a page, a person, a template or a flow (Ctrl or ⌘ + K)">Find</button>
+  <button id="plans" hidden title="See every plan and ask for a bigger one.">Plans</button>
+  <button id="aitools" class="ghost">AI tools</button>
+  <button id="newCampaign" class="primary">New campaign</button>
+</header>
+<div id="tabbar"><nav id="tabs" aria-label="WhatsApp pages"></nav><span id="conn" class="pill">Connecting…</span></div>
+<div id="guide"></div>
+<main id="main"></main>
+<nav id="bottom" aria-label="WhatsApp pages"></nav>
+<div id="toast" hidden></div>
+<script>
+const TOKEN = "__TOKEN__";
+const MODE = "__MODE__";
+const WHO = "__WHO__";
+const BETA = "__BETA__";
+const EMBEDDED = window.parent !== window;
+</script>
+<script src="/wa-static/core.js"></script>
+<script src="/wa-static/pages1.js"></script>
+<script src="/wa-static/pages2.js"></script>
+<script src="/wa-static/pages3.js"></script>
+<script src="/wa-static/chatkit.js"></script>
+<script src="/wa-static/inbox.js"></script>
+<script src="/wa-static/find.js"></script>
+<script src="/wa-static/contacts.js"></script>
+<script src="/wa-static/templates.js"></script>
+<script src="/wa-static/agents.js"></script>
+<script src="/wa-static/flowsteps.js"></script>
+<script src="/wa-static/settings.js"></script>
+<script src="/wa-static/settings2.js"></script>
+<script src="/wa-static/growth.js"></script>
+<script src="/wa-static/flows.js"></script>
+<script src="/wa-static/shop.js"></script>
+<script src="/wa-static/reports.js"></script>
+<script src="/wa-static/more.js"></script>
+<script>start();</script>
+</body>
+</html>

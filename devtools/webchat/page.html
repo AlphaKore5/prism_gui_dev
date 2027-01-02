@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1, viewport-fit=cover">
+<title>Prism</title>
+<style>
+  @font-face { font-family:Geist; src:url(/geist-Regular.ttf); font-weight:400; }
+  @font-face { font-family:Geist; src:url(/geist-Medium.ttf); font-weight:500; }
+  @font-face { font-family:Geist; src:url(/geist-SemiBold.ttf); font-weight:600 800; }
+  :root { --stone:#EEEDEA; --ink:#111110; --mute:#6B6A65; --faint:#A9A8A3; --line:#E6E5E1; --edge:#D8D7D2; --well:#F6F5F2; --red:#C8161D; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; font:14px/1.5 Geist, system-ui, -apple-system, "Segoe UI", "Nirmala UI", sans-serif; color:var(--ink);
+         background:var(--stone) radial-gradient(rgba(0,0,0,.07) 1px, transparent 1.2px) 0 0/18px 18px; height:100dvh; display:flex; flex-direction:column;
+         padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }          /* clear of an iPhone's home line and camera */
+  body.typing { position:fixed; left:0; right:0; top:var(--vt); height:var(--vh); padding-bottom:0; }          /* phone keyboard open in a WhatsApp chat (chatkit.js): only as tall as what is left */
+  #frame { flex:1; display:flex; min-height:0; }
+  button { font:inherit; color:inherit; cursor:pointer; border:1px solid var(--line); background:var(--well); border-radius:999px; padding:6px 15px; }
+  button:hover { border-color:var(--edge); background:#fff; }
+  button:focus-visible, input:focus-visible { outline:2px solid rgba(0,0,0,.4); outline-offset:2px; }
+
+  nav { width:258px; margin:14px 0 14px 14px; background:#fff; border:1px solid var(--line); border-radius:18px; padding:14px 11px; display:flex; flex-direction:column; gap:2px; overflow-y:auto; }
+  .brand { display:flex; gap:12px; align-items:center; padding:0 8px 8px; }
+  .brand img { width:24px; height:32px; object-fit:contain; }
+  .brand b { font-size:19px; font-weight:600; line-height:1.1; display:block; }
+  .brand small { font-size:10px; letter-spacing:.12em; color:var(--mute); }
+  .head { font-size:11px; letter-spacing:.08em; color:var(--mute); padding:12px 9px 6px; }
+  .head::before { content:""; display:inline-block; width:6px; height:6px; background:var(--red); margin-right:7px; vertical-align:1px; }
+  nav button { display:flex; align-items:center; gap:12px; text-align:left; border-radius:12px; border-color:transparent; background:none; padding:8px 12px; color:#2a2a28; }
+  nav button:hover { background:var(--well); border-color:transparent; }
+  nav button.cur { background:var(--stone); font-weight:500; color:var(--ink); }
+  nav button span { width:18px; text-align:center; color:var(--mute); }
+  .dot { border-radius:50%; background:radial-gradient(circle at 40% 35%, #ff5b4d, var(--red)); color:#fff; display:grid; place-items:center; flex:none; }
+  nav #new { background:linear-gradient(#333331, var(--ink)); color:#fff; border-radius:999px; padding:5px; font-weight:500; margin-bottom:4px; box-shadow:0 4px 12px rgba(0,0,0,.2); }
+  #new .dot { width:32px; height:32px; font-size:17px; color:#fff; }
+  nav hr { border:0; border-top:1px solid var(--line); margin:10px 8px; }
+  .foot { margin-top:auto; border-top:1px solid var(--line); padding-top:8px; }
+  .foot { padding-left:12px; } .foot b, .foot small { display:block; font-weight:500; } .foot small { color:var(--mute); font-weight:400; font-size:12px; }
+  nav button.soon { color:var(--mute); } nav button.soon i { margin-left:auto; font-style:normal; font-size:11px; filter:grayscale(1); opacity:.5; }
+  #timer { display:flex; gap:20px; flex-wrap:wrap; color:var(--mute); margin-bottom:12px; }
+  #timer input[type=number] { width:56px; font:inherit; border:1px solid var(--edge); border-radius:6px; padding:1px 5px; }
+
+  main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #scroll { flex:1; overflow-y:auto; padding:18px 24px; }
+  .col { max-width:700px; margin:0 auto; }
+  #hello { text-align:center; margin:7vh 0 22px; }
+  #hello .hi { font-size:20px; margin:0; }
+  #hello h1 { font-size:48px; font-weight:800; margin:0; line-height:1.15; text-transform:uppercase; overflow-wrap:anywhere; }
+  #hello .sub { font-size:18px; margin:2px 0 0; }
+  #hello .sub em { color:var(--faint); font-style:normal; }
+  .msg { display:flex; margin-bottom:12px; }
+  .msg.me { justify-content:flex-end; }
+  .bubble, .card { background:#fff; border:1px solid var(--line); border-radius:18px; padding:14px 18px; max-width:100%; overflow-x:auto; }
+  .me .bubble { background:var(--ink); color:#fff; border-color:var(--ink); padding:9px 16px; }
+  .text { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  button.yes, button.yes:hover { background:var(--ink); color:#fff; border-color:var(--ink); }
+  iframe { width:100%; min-width:480px; height:420px; border:1px solid var(--line); border-radius:12px; margin-top:10px; }
+  table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; }
+  th { color:var(--mute); font-weight:500; font-size:12px; }
+  .quote h3 { margin:0; font-size:16px; font-weight:600; } .quote .about { margin:2px 0 0; color:var(--mute); font-size:13px; }
+  .quote .n { text-align:right; white-space:nowrap; } .quote td small { display:block; color:var(--mute); font-size:11px; }
+  .quote tr.total td { border-bottom:0; padding-top:3px; padding-bottom:3px; } .quote tr.total:last-child td { font-weight:600; font-size:14px; }
+  .bubble.wide { width:100%; }
+  .quote td input { width:104px; font:inherit; text-align:right; padding:3px 7px; border:1px solid var(--edge); border-radius:8px; }
+  .quote .warn { margin-top:12px; padding:9px 13px; border-radius:12px; background:#FFF6DF; color:#7A5300; }
+  .quote .mail { margin-top:12px; padding:10px 13px; border-radius:12px; background:var(--well); white-space:pre-wrap; overflow-wrap:anywhere; max-height:150px; overflow-y:auto; }
+  .quote .terms { margin-top:10px; font-size:13px; color:var(--mute); } .quote .terms label { display:block; margin-top:6px; }
+  .quote .terms input { font:inherit; color:var(--ink); width:340px; max-width:100%; margin-left:6px; padding:6px 10px; border:1px solid var(--edge); border-radius:8px; }
+  th, td { border-bottom:1px solid var(--line); padding:7px 10px 7px 0; text-align:left; vertical-align:top; }
+  .bubble form label, .card form label { display:block; margin-top:10px; font-size:12px; color:var(--mute); }
+  form input { font:inherit; width:340px; max-width:100%; padding:8px 11px; border:1px solid var(--edge); border-radius:8px; }
+
+  #live { flex:1; min-height:0; display:flex; flex-direction:column; padding:14px 14px 10px 14px; }
+  #live .bar { display:flex; gap:10px; align-items:center; margin-bottom:8px; color:var(--mute); font-size:13px; }
+  #wa { flex:1; min-height:0; display:flex; }
+  #wa iframe { flex:1; border:0; min-width:0; height:100%; margin:0; }
+  #liveBox { flex:1; min-height:0; overflow:auto; background:#fff; border:1px solid var(--line); border-radius:14px; }
+  #screen { display:block; outline:none; cursor:default; user-select:none; -webkit-user-drag:none; }
+  #panel h2 { font-size:26px; font-weight:400; margin:6px 0 14px; }
+  #panel .col { max-width:1000px; }
+
+  #composer { padding:6px 24px 16px; }
+  #bar { background:#fff; border:1px solid var(--line); border-radius:18px; padding:14px 16px 12px; box-shadow:0 6px 24px rgba(0,0,0,.06); }
+  #box { width:100%; border:0; outline:0; font:inherit; font-size:16px; padding:2px 0 12px; }
+  #bar .tools { display:flex; gap:8px; align-items:center; }
+  #bar .dot { margin-left:auto; width:42px; height:42px; border:5px solid #2a2a28; font-size:18px; padding:0; }
+  #try { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:10px; }
+  #try small { align-self:center; color:var(--mute); letter-spacing:.08em; }
+  #try button { background:rgba(255,255,255,.75); font-weight:500; font-size:13px; }
+  #wait { color:var(--mute); height:19px; font-size:13px; }
+  body > footer { background:#000; color:#8b8b86; font-size:11px; text-align:right; padding:4px 16px; }
+  #hello h1:empty { display:none; } #hello:has(h1:empty) .hi { font-size:36px; font-weight:700; }
+  #work { width:292px; margin:14px 14px 14px 0; background:#fff; border:1px solid var(--line); border-radius:18px; padding:14px; overflow-y:auto; flex:none; }
+  #work h2 { font-size:15px; margin:0; font-weight:600; } #work .top { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px; }
+  #work .top button { min-height:32px; padding:4px 12px; font-size:12px; }
+  #work h3 { font-size:12px; font-weight:600; margin:16px 0 6px; display:flex; justify-content:space-between; align-items:baseline; }
+  #work h3 button { border:0; background:none; color:var(--mute); padding:4px 0; font-size:12px; text-decoration:underline; }
+  #work p { margin:0; color:var(--mute); font-size:12px; overflow-wrap:anywhere; }
+  .task { border:1px solid var(--line); border-radius:12px; padding:9px 11px; margin-bottom:7px; }
+  .task b { font-weight:500; font-size:13px; display:flex; gap:7px; overflow-wrap:anywhere; }
+  .task b::before { content:""; flex:none; width:8px; height:8px; margin-top:6px; border-radius:50%; background:var(--faint); }
+  .task.yes b::before, .task.yours b::before, .task.failed b::before { background:var(--red); } .task.running b::before { background:#1f8a4c; }
+  .task .row { margin-top:7px; gap:6px; } .task .row button { padding:4px 12px; font-size:12px; min-height:32px; }
+  .task progress { width:100%; height:6px; margin-top:6px; accent-color:var(--ink); }
+  #workOpen { display:none; position:fixed; right:calc(12px + env(safe-area-inset-right)); top:calc(12px + env(safe-area-inset-top)); z-index:5; background:#fff; min-height:40px; }
+  body.nowork #work, body.wide #work { display:none; } body.nowork #workOpen, body.wide #workOpen { display:block; }      /* a manual screen needs the width */
+  @media (max-width:1180px) { #work { display:none; } #workOpen { display:block; } }
+  body.seework #work { display:block; position:fixed; inset:0 0 0 auto; z-index:7; margin:0; border-radius:18px 0 0 18px; width:min(330px, 100vw); padding:calc(14px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) 14px; box-shadow:0 0 40px rgba(0,0,0,.25); }
+  @media (max-width:760px), (max-width:950px) and (max-height:480px) { #work button { min-height:44px !important; } }
+  body.framed #workOpen { top:auto; bottom:34px; }
+  #menu { display:none; }
+  @media (max-width:760px), (max-width:950px) and (max-height:480px) { #menu { display:block; position:fixed; left:calc(12px + env(safe-area-inset-left)); top:calc(12px + env(safe-area-inset-top)); z-index:5; background:#fff; } nav { display:none; } nav.open { display:flex; position:fixed; inset:0 auto 0 0; z-index:6; margin:0; border-radius:0 18px 18px 0; box-shadow:0 0 60px rgba(0,0,0,.35); }
+    #scroll { padding-top:52px; } #live { padding-top:56px; } #hello { margin-top:3vh; } iframe { min-width:0; } }
+  @media (max-width:1024px), (pointer:coarse) { input:not([type=checkbox]):not([type=radio]), select, textarea { font-size:16px !important; } nav button, #bar button, .row button, #try button { min-height:44px; } }
+  @media (max-width:1180px) { body.framed:not(.seework) #workOpen { display:none; } }          /* it would cover the screen's own buttons; it is back on the chat */
+  @media (max-width:760px), (max-width:950px) and (max-height:480px) { body.framed #live { padding:56px 0 0; } body.framed > footer { display:none; } }
+.job { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid #eee; }
+.job > div:first-child { flex: 1 1 260px; } .job small { display: block; opacity: .65; }
+.choices { display: flex; gap: 6px; } .choices button { border: 1px solid #ddd; border-radius: 999px; padding: 6px 14px; background: #fff; cursor: pointer; }
+.choices button.on { background: #111; color: #fff; border-color: #111; }
+</style>
+</head>
+<body>
+<div id="frame">
+<button id="menu" type="button" aria-label="Open the menu">☰ Menu</button>
+<nav aria-label="Prism">
+  <div class="brand"><img src="/logo.svg" alt=""><div><b>Prism</b><small>BY ALPHAKORE</small></div></div>
+  <div class="head">WORK</div>
+  <button id="new"><i class="dot">✦</i>New task</button>
+  <button data-page="home" class="cur"><span>✧</span>Prism Today</button>
+  <button data-page="approvals"><span>✓</span>Approvals</button>
+  <button data-page="calendar"><span>▦</span>Calendar</button>
+  <button data-page="report"><span>▥</span>Report</button>
+  <button data-page="people"><span>☷</span>People</button>
+  <button data-soon="History" class="soon"><span>◷</span>History<i>🔒</i></button>
+  <button data-soon="Artifacts" class="soon"><span>▢</span>Artifacts<i>🔒</i></button>
+  <div class="head">ADD-ONS</div>
+  <button data-page="inquiries" data-need="inbox"><span>✉</span>Email Inquiries</button>
+  <button data-pick="drawing" data-need="boq"><span>▤</span>BOQ</button>
+  <button data-soon="Gerber" class="soon"><span>✳</span>Gerber<i>🔒</i></button>
+  <button data-soon="STEP" class="soon"><span>⬡</span>STEP<i>🔒</i></button>
+  <button data-page="outreach" data-need="email"><span>➤</span>Email Outreach</button>
+  <button data-page="leads" data-need="leads"><span>☺</span>Leads &amp; Outreach</button>
+  <button data-page="whatsapp" data-need="marketing"><span>✆</span>WhatsApp</button>
+  <button data-page="studio" data-need="reel"><span>▶</span>Reels &amp; Posts</button>
+  <hr>
+  <button data-page="settings"><span>⚙</span>Settings</button>
+  <button id="logout" hidden><span>⏻</span>Log out</button>
+  <div class="foot"><b>This computer</b><small>Web preview</small></div>
+</nav>
+<main>
+  <section id="live" hidden>
+    <div class="bar"><button type="button" id="toChat">← Ask Prism instead</button><span id="liveNote">This is your real Prism screen. Click and type as in the app.</span></div>
+    <div id="liveBox"><img id="screen" tabindex="0" alt="Prism screen" draggable="false"></div>
+  </section>
+  <section id="wa" hidden><iframe id="waFrame" title="WhatsApp"></iframe><iframe id="mailFrame" title="Email Outreach"></iframe><iframe id="leadsFrame" title="Leads"></iframe><iframe id="inqFrame" title="Email Inquiries"></iframe></section>
+  <div id="scroll">
+    <section id="home">
+      <div id="hello"><p class="hi" id="greet">Hello,</p><h1>__NAME__</h1><p class="sub">Let's turn ideas <em>into outcomes.</em></p></div>
+      <div id="log" class="col" aria-live="polite"></div>
+    </section>
+    <section id="panel" hidden><div class="col"><h2 id="title"></h2>
+      <div id="timer" hidden><label>Check mail every <input id="every" type="number" min="5" max="120" value="20"> min</label>
+        <label><input id="quiet" type="checkbox" checked> tell me when nothing is new</label></div><div id="page"></div></div></section>
+  </div>
+  <div id="composer"><div class="col">
+    <div id="wait"></div>
+    <form id="bar">
+      <input id="box" autocomplete="off" placeholder="What can I take care of today?" aria-label="Message">
+      <div class="tools">
+        <button type="button" data-pick="csv" data-plan="email marketing">📎 Attach list</button>
+        <button type="button" data-pick="attach" data-plan="email marketing boq">📎 Attach a file</button>
+        <button type="button" data-pick="rates" data-plan="inbox">Price list</button>
+        <button class="dot" aria-label="Send">➜</button>
+      </div>
+    </form>
+    <div id="try"><small>TRY:</small>
+      <button type="button" data-plan="inbox">Any enquiries?</button><button type="button" data-plan="inbox">Who is it from?</button>
+      <button type="button" data-plan="email">Mail my customers about our new catalogue</button>
+    </div>
+  </div></div>
+</main>
+<aside id="work" aria-label="Today's work"><div class="top"><h2>Today's work</h2><span><button type="button" id="pause">Pause</button> <button type="button" id="workClose" aria-label="Hide today's work">✕</button></span></div><div id="workList"><p>Looking…</p></div></aside>
+<button type="button" id="workOpen">Today's work</button>
+</div>
+<footer>Prism · by AlphaKore</footer>
+<input id="file" type="file" hidden>
+<script>
+const TOKEN = "__TOKEN__";
+const PLAN = __PLAN__;
+const $ = s => document.querySelector(s);
+const log = $("#log");
+let busy = false, timer = 0;
+
+// everything from mails and the AI goes in with textContent, never as HTML
+function el(tag, text, cls) { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; }
+
+const TITLES = { approvals: "Approvals", calendar: "Calendar", report: "Report", people: "People", inquiries: "Email Inquiries", outreach: "Email Outreach", leads: "Leads & Outreach", whatsapp: "WhatsApp", settings: "Settings", studio: "Reels & Posts" };
+
+const LIVE = {};                         // pages still shown as a picture of the desktop (screen.py): none now
+
+// WhatsApp is a real web dashboard (wa.html), opened here; Prism Today can point it at any tab: {tab, args}
+function openWA(where = {}) {
+  show("whatsapp");
+  const f = $("#waFrame"), tab = where.tab || "", args = where.args || {}, place = args.sub || args.section || args.conversation_id;          // no tab named: back to where they were
+  if (!f.src) f.src = "/wa" + (tab && "#" + tab) + (place ? "/" + encodeURIComponent(place) : "");
+  else if (tab) f.contentWindow.postMessage({ wa: "go", tab, args }, location.origin);
+}
+// Email Outreach too (mail.html): {tab: home | write | reminders | accounts | sent, args}
+function openMail(where = {}) {
+  show("outreach");
+  const f = $("#mailFrame"), tab = where.tab || "home", args = where.args || {};
+  if (!f.src) f.src = "/mail#" + tab + (args.sub ? "/" + args.sub : "");
+  else f.contentWindow.postMessage({ wa: "go", tab, args }, location.origin);
+}
+// Leads (mirror.html): {tab: people | companies | buyers | lists | deals | …, args: {find}}
+function openLeads(where = {}) {
+  show("leads");
+  const f = $("#leadsFrame"), tab = where.tab || "", args = where.args || {};
+  if (!f.src) f.src = "/leads" + (tab && "#" + tab);
+  else if (tab) f.contentWindow.postMessage({ wa: "go", tab, args }, location.origin);
+}
+// Email Inquiries (mirror.html): {tab: pipeline | client | mail | payments | replies | orders, record: an enquiry's number, or setup:0-4}
+function openInquiries(where = {}) {
+  show("inquiries");
+  const f = $("#inqFrame"), tab = where.tab || "", record = where.record || "";
+  if (!f.src) f.src = "/inquiries#" + tab + (record && "/" + encodeURIComponent(record));
+  else if (tab || record) f.contentWindow.postMessage({ wa: "go", tab, args: { record } }, location.origin);
+}
+window.addEventListener("message", e => {
+  if (e.origin === location.origin && e.data && e.data.wa === "back") open("home");
+  if (e.origin === location.origin && e.data && e.data.wa === "unread") document.title = (e.data.count ? `(${Number(e.data.count)}) ` : "") + "Prism";
+});
+let livePage = "", liveTag = "", liveTimer = 0;
+
+function show(page) {
+  const live = !!LIVE[page], framed = page === "whatsapp" || page === "outreach" || page === "leads" || page === "inquiries";
+  $("#live").hidden = !live; $("#scroll").hidden = live || framed;
+  $("#wa").hidden = !framed; $("#waFrame").hidden = page !== "whatsapp"; $("#mailFrame").hidden = page !== "outreach"; $("#leadsFrame").hidden = page !== "leads"; $("#inqFrame").hidden = page !== "inquiries";
+  if (!live) { livePage = ""; clearInterval(liveTimer); }
+  $("#home").hidden = page !== "home"; $("#panel").hidden = page === "home";
+  $("#composer").hidden = page !== "home"; document.body.classList.toggle("framed", framed); document.body.classList.toggle("wide", framed || live); document.body.classList.remove("seework");
+  $("#menu").hidden = framed;          // that page has its own way back
+  $("#timer").hidden = page !== "inquiries";
+  document.querySelectorAll("nav button").forEach(b => b.id !== "new" && b.classList.toggle("cur", b.dataset.page === page));
+}
+
+async function open(page, record = "") {
+  show(page);
+  if (page === "home") return;
+  if (LIVE[page]) return openLive(page, record);
+  if (page === "whatsapp") return openWA();
+  if (page === "outreach") return openMail();
+  if (page === "leads") return openLeads();
+  if (page === "inquiries") return openInquiries({ record });
+  $("#title").textContent = TITLES[page]; $("#page").replaceChildren(el("p", "Loading…"));
+  try { const reply = await send("/do", JSON.stringify({ do: "view", args: { name: page } })); $("#page").replaceChildren(card(reply, "card")); }
+  catch (e) { $("#page").replaceChildren(el("p", "I could not do that: " + e.message)); }
+}
+
+function add(who, reply) {
+  if (who === "me") { show("home"); $("#hello").hidden = true; }
+  const msg = el("div", null, "msg " + who);
+  msg.append(card(reply, "bubble")); log.append(msg);
+  if (reply.wa && reply.wa.now) return openWA(reply.wa);
+  if (reply.mail) return openMail(reply.mail);
+  if (reply.leads) return openLeads(reply.leads);
+  msg.scrollIntoView({ block: reply.card || reply.doc || reply.table ? "start" : "end" });
+}
+
+const rupee = v => (v < 0 ? "−" : "") + "₹" + Math.abs(Number(v)).toLocaleString("en-IN", { minimumFractionDigits: Number.isInteger(Number(v)) ? 0 : 2, maximumFractionDigits: 2 });
+
+// A quotation as a card: what came in, the lines, what to check, the reply. open(true) turns the figures into boxes.
+function quoteCard(q, doc) {
+  const box = el("div", null, "quote"), table = el("table"), head = el("tr"), terms = el("div", null, "terms");
+  box.append(el("h3", q.title));
+  q.about.forEach(a => box.append(el("p", a, "about")));
+  ["Item", "Qty", "Rate", "Amount"].forEach((c, i) => head.append(el("th", c, i ? "n" : "")));
+  table.append(head);
+  const rows = q.lines.map(line => {
+    const tr = el("tr"), item = el("td", line.item), qty = el("td", null, "n"), rate = el("td", null, "n");
+    item.append(el("small", line.note || "Price from: " + line.source));
+    tr.append(item, qty, rate, el("td", line.amount ? rupee(line.amount) : "—", "n"));
+    table.append(tr);
+    return { line, qty, rate };
+  });
+  for (const [label, value] of q.totals) {
+    const tr = el("tr", null, "total"), name = el("td", label, "n"); name.colSpan = 3;
+    tr.append(name, el("td", rupee(value), "n")); table.append(tr);
+  }
+  box.append(table);
+  q.warnings.forEach(w => box.append(el("div", "⚠ " + w.charAt(0).toUpperCase() + w.slice(1), "warn")));
+  const boxes = [];                                   // [line number, "qty" or "rate", the input]
+  const input = (value, label, hint) => { const i = el("input"); i.value = value; i.placeholder = hint || ""; i.inputMode = "decimal"; i.autocomplete = "off"; i.setAttribute("aria-label", label); return i; };
+  const words = {};
+  const open = editing => {
+    boxes.length = 0;
+    rows.forEach(({ line, qty, rate }, n) => {
+      const on = editing && line.editable, all = q.edit === "all";
+      if (on && q.edit !== "rates") { const i = input(line.qty, "Quantity of " + line.item, "how many?"); qty.replaceChildren(i); boxes.push([n, "qty", i]); }
+      else qty.textContent = line.qty ? line.qty + " " + line.unit : "—";
+      if (on && (all || q.edit === "rates")) { const i = input(line.rate, "Rate of " + line.item); rate.replaceChildren(i); boxes.push([n, "rate", i]); }
+      else rate.textContent = line.rate ? rupee(line.rate) : "—";
+    });
+    terms.replaceChildren();
+    if (q.terms) for (const key of ["payment", "delivery"]) {
+      const name = key[0].toUpperCase() + key.slice(1);
+      if (editing) { const label = el("label", name + " "), i = el("input"); i.value = q.terms[key]; label.append(i); terms.append(label); words[key] = i; }
+      else terms.append(el("div", name + ": " + q.terms[key]));
+    }
+  };
+  open(q.edit === "quantities");
+  box.append(terms);
+  if (q.mail) box.append(el("div", "To: " + q.mail.to + "\nSubject: " + q.mail.subject + "\n\n" + q.mail.body, "mail"));
+  if (doc) { const a = el("a", q.download ? "Download the Excel" : "See the PDF"); a.href = doc; if (q.download) a.download = q.download; else a.target = "_blank"; a.style.cssText = "display:inline-block;margin-top:10px"; box.append(a); }
+  const save = () => {
+    const lines = [];
+    rows.forEach(({ line }, n) => { if (line.editable) lines[n] = {}; });
+    boxes.forEach(([n, key, i]) => lines[n][key] = i.value.trim());
+    const args = { row: q.row, rev: q.rev, lines: lines.filter(Boolean), payment: words.payment ? words.payment.value : "", delivery: words.delivery ? words.delivery.value : "" };
+    add("me", { text: "Save changes" });
+    call("/do", { do: q.save || "set_lines", args, label: "Save changes" });
+  };
+  return { box, open, save };
+}
+
+// What may be sent without asking: each job with its two choices.
+function jobsCard(q) {
+  const box = el("div", null, "quote");
+  box.append(el("h3", q.title));
+  if (q.about) box.append(el("p", q.about, "about"));
+  for (const job of q.jobs) {
+    const row = el("div", null, "job"), words = el("div", job.name), choices = el("div", null, "choices");
+    words.append(el("small", job.note));
+    for (const [label, on] of [["Ask me first", false], ["Just do it", true]]) {
+      const b = el("button", label, job.on === on ? "on" : ""); b.type = "button"; b.setAttribute("aria-pressed", job.on === on);
+      b.onclick = () => { if (job.on === on) return; add("me", { text: job.name + ": " + label }); call("/do", { do: "autonomy_set", args: { job: job.key, on }, label }); };
+      choices.append(b);
+    }
+    row.append(words, choices); box.append(row);
+  }
+  q.rules.forEach(r => box.append(el("p", r, "about")));
+  return { box };
+}
+
+function card(reply, cls) {
+  const bubble = el("div", null, cls);
+  const quote = !reply.card ? null : reply.card.jobs ? jobsCard(reply.card) : quoteCard(reply.card, reply.doc);
+  bubble.append(quote ? quote.box : el("div", reply.text, "text"));
+  if (quote) bubble.classList.add("wide");
+  if (reply.file) { const v = el("video"); fetch(reply.file).then(r => r.blob()).then(b => v.src = URL.createObjectURL(b)); v.controls = true; v.style.cssText = "display:block;max-height:420px;margin-top:10px"; const a = el("a", "Download the reel"); a.href = reply.file; a.download = "reel.mp4"; bubble.append(v, a); }
+  if (reply.image) { const v = el("img"); v.src = reply.image; v.alt = "The picture for this post"; v.style.cssText = "display:block;max-width:100%;max-height:420px;margin-top:10px;border-radius:10px"; const a = el("a", "Download the picture"); a.href = reply.image; a.download = "post"; bubble.append(v, a); }
+  for (const f of reply.files || []) { const a = el("a", "🎬 " + f.name); a.href = f.url; a.download = f.name; a.style.cssText = "display:block;margin-top:8px"; bubble.append(a); }
+  if (reply.doc && !quote) { const f = el("iframe"); f.src = reply.doc; f.title = "Quotation"; const a = el("a", "Open the PDF"); a.href = reply.doc; a.target = "_blank"; bubble.append(f, a); }
+  for (const t of [reply.table, reply.table2]) if (t && t.rows.length) {
+    const table = el("table"), head = el("tr");
+    t.columns.forEach(c => head.append(el("th", c)));
+    table.append(head);
+    t.rows.forEach(r => { const tr = el("tr"); r.forEach(c => tr.append(el("td", c))); table.append(tr); });
+    bubble.append(table);
+  }
+  if (reply.form) {
+    const form = el("form");
+    for (const f of reply.form.fields) {
+      const label = el("label", f.label), input = el("input");
+      input.name = f.name; input.type = f.type; input.value = f.value; input.autocomplete = "off";
+      label.append(el("br"), input); form.append(label);
+    }
+    const row = el("div", null, "row"); row.append(el("button", "Save", "yes")); form.append(row);
+    form.onsubmit = e => {
+      e.preventDefault();
+      const values = Object.fromEntries(new FormData(form));
+      form.querySelectorAll("input[type=password]").forEach(i => i.value = "");   // never left on screen
+      show("home"); $("#hello").hidden = true;
+      call("/form", { name: reply.form.name, values });
+    };
+    bubble.append(form);
+  }
+  if (reply.wa) reply.buttons = [...(reply.buttons || []), { label: "Open in WhatsApp", do: "view", args: { name: "whatsapp", ...reply.wa } }];
+  if (reply.view === "outreach") reply.buttons = [...(reply.buttons || []), { label: "Open Email Outreach", do: "view", args: { name: "outreach" } }];
+  if (reply.buttons && reply.buttons.length) {
+    const row = el("div", null, "row");
+    for (const b of reply.buttons) {
+      const button = el("button", b.label, b.primary || b.label.startsWith("Yes") ? "yes" : "");
+      button.type = "button";
+      button.onclick = () => {
+        if (b.do === "save") return quote && quote.save();
+        if (b.do === "edit") {                        // the figures become boxes, with their own two buttons
+          if (!quote) return;
+          const own = el("div", null, "row"), keep = el("button", "Save changes", "yes"), back = el("button", "Back");
+          keep.type = back.type = "button";
+          keep.onclick = quote.save;
+          back.onclick = () => { quote.open(false); own.remove(); row.hidden = false; };
+          quote.open(true); row.hidden = true; own.append(keep, back); row.after(own);
+          return;
+        }
+        if (b.do === "upload") return pick(b.args.kind);
+        if (b.do === "view" && b.args.name === "whatsapp") return openWA(b.args);
+        if (b.do === "view" && b.args.name === "outreach") return openMail(b.args);
+        if (b.do === "view") return open(b.args.name, b.args.record || "");
+        if (b.do === "form" && cls === "card") return send("/do", JSON.stringify({ do: "form", args: b.args })).then(r => bubble.append(card(r, "card")));
+        add("me", { text: b.label });
+        call("/do", { do: b.do, args: b.args, label: b.label });
+      };
+      row.append(button);
+    }
+    bubble.append(row);
+  }
+  return bubble;
+}
+
+async function send(path, body, headers = {}) {
+  const res = await fetch(path, { method: "POST", headers: { "X-Prism": TOKEN, ...headers }, body });
+  if (!res.ok) throw new Error(res.status === 403 ? "Please reload this page." : "Error " + res.status);
+  return res.json();
+}
+
+async function call(path, data, headers, raw) {
+  if (busy) return add("bot", { text: "One moment, I am still working on the last one." });
+  busy = true; $("#wait").textContent = "Prism is working…";
+  try { const reply = await send(path, raw || JSON.stringify(data), headers); if (reply) add("bot", reply); if (path === "/form" && data.name === "key") location.reload(); }
+  catch (e) { add("bot", { text: "I could not do that: " + e.message }); }
+  finally { busy = false; $("#wait").textContent = ""; drawWork(); }
+}
+
+function pick(kind) {
+  const input = $("#file");
+  input.value = ""; input.accept = { attach: "", wafile: "", drawing: ".dxf,.dwg", rates: ".csv,.xlsx", csv: ".csv", customers: ".csv", logo: ".png,.jpg,.jpeg", policy: ".pdf,.docx,.txt,.csv,.xlsx" }[kind] ?? ".csv";
+  input.onchange = () => {
+    const file = input.files[0];
+    if (!file) return;
+    add("me", { text: "📎 " + file.name });
+    call("/upload", null, { "X-Kind": kind, "X-Filename": encodeURIComponent(file.name) }, file);
+  };
+  input.click();
+}
+
+$("#bar").onsubmit = e => {
+  e.preventDefault();
+  const text = $("#box").value.trim();
+  if (!text || busy) return;
+  $("#box").value = ""; add("me", { text }); call("/text", { text });
+};
+document.querySelectorAll("nav button[data-page]").forEach(b => b.onclick = () => open(b.dataset.page));
+document.querySelectorAll("nav button[data-soon]").forEach(b => b.onclick = () => {
+  show(""); $("#home").hidden = true; b.classList.add("cur");
+  $("#title").textContent = b.dataset.soon;
+  $("#page").replaceChildren(el("div", b.dataset.soon + " is not on the web yet. Use it in the Prism app.", "card"));
+});
+document.querySelectorAll("[data-pick]").forEach(b => b.onclick = () => pick(b.dataset.pick));
+document.querySelectorAll("#try button").forEach(b => b.onclick = () => { $("#box").value = b.textContent; $("#bar").requestSubmit(); });
+$("#new").onclick = () => { show("home"); log.replaceChildren(); $("#hello").hidden = false; call("/do", { do: "hello", args: {} }); };
+const nav = $("nav"); $("#menu").onclick = e => { e.stopPropagation(); nav.classList.add("open"); };          // phones: the menu slides in
+document.addEventListener("click", () => nav.classList.remove("open"));
+const hour = new Date().getHours();
+$("#greet").textContent = (hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening") + ($("#hello h1").textContent ? "," : "");
+
+// ── the real desktop screen ─────────────────────────────────────────────
+async function openLive(page, record = "") {
+  const box = $("#liveBox");
+  $("#liveNote").textContent = "Opening your " + TITLES[page] + " screen…";
+  const r = await send("/screen/open", JSON.stringify({ name: page, w: box.clientWidth - 2, h: box.clientHeight - 2, record }));
+  if (!r.ok) { $("#liveNote").textContent = TITLES[page] + " is not in your plan."; return; }
+  $("#liveNote").textContent = "This is your real Prism screen. Click and type as in the app.";
+  livePage = page; liveTag = ""; clearInterval(liveTimer);
+  liveTimer = setInterval(pull, 300); pull(); $("#screen").focus();
+}
+let pulling = false;
+async function pull() {
+  if (!livePage || pulling || document.hidden) return;
+  pulling = true;
+  try {
+    const res = await fetch("/screen?seen=" + liveTag, { headers: { "X-Prism": TOKEN } });
+    if (res.status === 200) {
+      liveTag = res.headers.get("X-Tag") || "";
+      const old = $("#screen").src; $("#screen").src = URL.createObjectURL(await res.blob());
+      if (old) URL.revokeObjectURL(old);
+    }
+    const events = await (await fetch("/screen/events", { headers: { "X-Prism": TOKEN } })).json();
+    events.forEach(happen);
+  } catch (e) { /* next time */ } finally { pulling = false; }
+}
+let queued = [], sending = false;
+function input(e) {
+  queued.push(e);
+  if (sending) return;
+  sending = true;
+  setTimeout(async () => {
+    const batch = queued; queued = [];
+    try { await send("/screen/input", JSON.stringify(batch)); } catch (err) {}
+    sending = false; if (queued.length) input(queued.pop()); setTimeout(pull, 60);
+  }, 16);
+}
+const img = $("#screen");
+const at = (e, t) => ({ t, x: e.offsetX, y: e.offsetY, b: e.button, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey });
+img.onmousedown = e => { e.preventDefault(); img.focus(); input(at(e, "down")); };
+img.onmouseup = e => { e.preventDefault(); input(at(e, "up")); };
+img.ondblclick = e => { e.preventDefault(); input(at(e, "dbl")); };
+img.oncontextmenu = e => e.preventDefault();
+let lastMove = 0;
+img.onmousemove = e => { const now = Date.now(); if (now - lastMove > (e.buttons ? 30 : 120)) { lastMove = now; input(at(e, "move")); } };
+img.addEventListener("wheel", e => { e.preventDefault(); input({ ...at(e, "wheel"), dy: e.deltaY }); }, { passive: false });
+img.onkeydown = e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v") return;      // the paste event brings the text
+  e.preventDefault();
+  if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) input({ t: "text", text: e.key });
+  else input({ t: "key", key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey });
+};
+img.addEventListener("paste", e => { e.preventDefault(); input({ t: "text", text: e.clipboardData.getData("text") }); });
+document.addEventListener("paste", e => { if (livePage && document.activeElement === img) { e.preventDefault(); input({ t: "text", text: e.clipboardData.getData("text") }); } });
+
+function happen(e) {
+  if (e.do === "open") window.open(e.url, "_blank", "noopener");
+  if (e.do === "say") $("#liveNote").textContent = e.text;
+  if (e.do === "download") { const a = el("a"); a.href = e.url; a.download = e.name; document.body.append(a); a.click(); a.remove();
+    $("#liveNote").textContent = "Downloaded " + e.name + "."; }
+  if (e.do === "pick") {
+    const f = $("#file"); f.value = ""; f.accept = e.accept || ""; f.multiple = !!e.many;
+    $("#liveNote").textContent = "Choose the file on your computer.";
+    const finish = async files => {
+      for (let i = 0; i < files.length; i++)
+        await send("/screen/upload", files[i], { "X-Pick": e.id, "X-Filename": encodeURIComponent(files[i].name), "X-Done": i === files.length - 1 ? "1" : "0" });
+      if (!files.length) await send("/screen/upload", "", { "X-Pick": e.id, "X-Done": "1" });
+      f.multiple = false; $("#liveNote").textContent = files.length ? "Sent " + files.length + " file(s) to Prism." : "Nothing chosen.";
+    };
+    f.onchange = () => finish(Array.from(f.files));
+    f.oncancel = () => finish([]);
+    f.click();
+  }
+}
+$("#toChat").onclick = () => open("home");
+
+// the server checks the mail; the page only collects what it found
+let wishes = {};
+async function collect() {
+  if (busy) return;
+  const wish = wishes; wishes = {};
+  busy = true;
+  try {
+    const found = await send("/tick", JSON.stringify(wish));
+    for (const reply of found || []) add("bot", reply);
+  } catch (e) { wishes = { ...wish, ...wishes }; /* the next round tries again */ }
+  finally { busy = false; }
+}
+$("#every").onchange = () => { wishes.every = Number($("#every").value) || 20; collect(); };
+$("#quiet").onchange = () => { wishes.quiet = $("#quiet").checked; collect(); };
+setInterval(collect, 30000);
+document.querySelectorAll("nav button[data-need]").forEach(b => {
+  if (PLAN.includes(b.dataset.need)) return;
+  b.classList.add("soon"); b.append(el("i", "🔒"));
+});
+document.querySelectorAll("[data-plan]").forEach(b => b.hidden = !b.dataset.plan.split(" ").some(p => PLAN.includes(p)));
+$("#try").hidden = !document.querySelector("#try button:not([hidden])");
+if (__HOSTED__) {
+  $("#logout").hidden = false;
+  $("#logout").onclick = async () => { await fetch("/logout", { method: "POST", headers: { "X-Login": "1" } }); location.reload(); };
+}
+
+// ── today's work: the same list the chat talks about, read from what the screens saved ──
+let workSeen = "", workBusy = false;
+function openTask(t) {
+  if (t.page === "whatsapp") return openWA(t.go);
+  if (t.page === "outreach") return openMail(t.go);
+  if (t.page === "leads") return openLeads(t.go);
+  if (t.page === "inquiries") return openInquiries(t.go);
+  open(t.page, t.go.record || "");
+}
+function drawTask(t) {
+  const box = el("div", null, "task " + t.state), row = el("div", null, "row");
+  box.append(el("b", t.text)); if (t.detail) box.append(el("p", t.detail));
+  if (t.progress) { const p = el("progress"); p.max = t.progress[1] || 1; p.value = t.progress[0]; p.setAttribute("aria-label", t.text); box.append(p); }
+  for (const b of t.buttons) {
+    const n = el("button", b.label, b.label === "Verify" || b.label === "Read it" ? "yes" : ""); n.type = "button"; n.setAttribute("aria-label", b.label + ": " + t.text);
+    n.onclick = () => { if (busy) return; add("me", { text: b.label + ": " + t.text }); call("/do", { do: b.do, args: b.args, label: b.label + ": " + t.text }); };
+    row.append(n);
+  }
+  const go = el("button", "Open"); go.type = "button"; go.setAttribute("aria-label", "Open: " + t.text); go.onclick = () => openTask(t); row.append(go);
+  box.append(row);
+  return box;
+}
+async function drawWork() {
+  if (workBusy || document.hidden) return;
+  workBusy = true;
+  try {
+    const seen = await send("/work", "{}"), now = JSON.stringify(seen);
+    if (now === workSeen) return;
+    workSeen = now;
+    if (document.activeElement !== $("#every") && !wishes.every) $("#every").value = seen.every || 20;       // it can be changed by chat too
+    if (!("quiet" in wishes)) $("#quiet").checked = seen.quiet !== false;
+    const list = $("#workList"), at = document.activeElement && list.contains(document.activeElement) ? document.activeElement.getAttribute("aria-label") : "";
+    list.replaceChildren(); let waiting = 0;
+    if (seen.problem) list.append(el("p", "I could not read today's work: " + seen.problem));
+    for (const g of seen.groups) {
+      const h = el("h3", g.title), all = el("button", g.more ? g.more + " more" : "Open"); all.type = "button"; all.setAttribute("aria-label", "Open " + g.title);
+      all.onclick = () => open(g.page); h.append(all); list.append(h);
+      waiting += g.tasks.filter(t => ["yes", "yours", "failed"].includes(t.state)).length + (g.page === "settings" ? 0 : g.more);
+      if (g.problem) list.append(el("p", g.problem));
+      else if (!g.tasks.length) list.append(el("p", g.figures.length ? g.figures.map(f => f[0] + ": " + f[1]).join(" · ") : "Nothing waiting."));
+      g.tasks.forEach(t => list.append(drawTask(t)));
+    }
+    if (seen.done.length) { list.append(el("h3", "Done today")); seen.done.forEach(d => list.append(el("p", "✓ " + d))); }
+    if (at) list.querySelector(`[aria-label="${CSS.escape(at)}"]`)?.focus();
+    $("#pause").textContent = seen.paused ? "Start again" : "Pause"; $("#pause").dataset.on = seen.paused ? "" : "1";
+    $("#workOpen").textContent = "Today's work" + (waiting ? ` (${waiting})` : "");
+  } catch (e) { /* the next look tries again */ } finally { workBusy = false; }
+}
+$("#pause").onclick = () => { if (busy) return; const on = !!$("#pause").dataset.on, label = on ? "Pause everything" : "Start again"; add("me", { text: label }); call("/do", { do: "work_pause", args: { on }, label }); };
+$("#workClose").onclick = () => { document.body.classList.remove("seework"); if (innerWidth > 1180 && !document.body.classList.contains("wide")) document.body.classList.add("nowork"); $("#workOpen").focus(); };
+$("#workOpen").onclick = () => { document.body.classList.remove("nowork"); document.body.classList.add("seework"); $("#workClose").focus(); };
+setInterval(drawWork, 10000);
+
+// what was said before a reload is one click away
+send("/do", JSON.stringify({ do: "history", args: {} })).then(old => {
+  if (!old.lines || !old.lines.length) return;
+  const b = el("button", "Show earlier chat"); b.type = "button";
+  b.onclick = () => { $("#hello").hidden = true; b.replaceWith(...old.lines.map(x => { const m = el("div", null, "msg " + (x.who === "me" ? "me" : "bot")), c = el("div", null, "bubble"); c.append(el("div", x.text, "text")); c.title = x.at; m.append(c); return m; })); };
+  log.prepend(b);
+}).catch(() => {}).finally(() => call("/do", { do: "hello", args: {} }));
+</script>
+</body>
+</html>

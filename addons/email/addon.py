@@ -25,6 +25,7 @@ MANIFEST = Addon(
     dialog="addons.email.dialog:EmailComposeDialog",
     panel="addons.email.panel:EmailPanel",
     kind="email",
+    agent="addons.email.agent:AGENT",       # Prism Today
     # No display prefix, only the slash command: Email's runs are titled by
     # their subject line, which is the customer's text and therefore cannot
     # be matched on. Worth stating rather than leaving as an apparent

@@ -1,0 +1,192 @@
+# What an owner might type in the bar, and what should happen. kind:target | sentence
+# Written by the developer, not collected from owners: replace and add to these during the pilot.
+
+page:payments | who owes me money?
+page:payments | who owes me
+page:payments | payments
+page:payments | show payments
+page:payments | outstanding bills
+page:payments | overdue
+page:payments | which bills are overdue
+page:payments | money pending
+page:payments | pending payment list
+page:payments | how much is due
+page:payments | collections
+page:payments | udhaar
+page:payments | udhaar kitna hai
+page:payments | kiska paisa baaki hai
+page:payments | baaki payment
+page:payments | paisa kab aayega
+page:payments | baki bill dikhao
+page:payments | vasooli
+page:payments | કોના પૈસા બાકી છે
+page:payments | બાકી પેમેન્ટ
+page:payments | ઉઘરાણી
+page:payments | paymnet
+page:payments | outstandng
+page:payments | who has not paid
+page:payments | who has to pay me
+
+page:quotes | quotes
+page:quotes | show my quotations
+page:quotes | enquiries
+page:quotes | new inquiries
+page:quotes | which quotes are waiting?
+page:quotes | pending quotations
+page:quotes | any new enquiry today
+page:quotes | who asked for a price
+page:quotes | quotation dikhao
+page:quotes | naya enquiry aaya kya
+page:quotes | quote pending hai
+page:quotes | bhav puchha kisne
+page:quotes | કોટેશન બતાવો
+page:quotes | નવી ઇન્ક્વાયરી
+page:quotes | quotatoin
+page:quotes | enquries
+page:quotes | orders waiting for reply
+page:quotes | rfq
+
+view:done | what did you do today
+view:done | what did you send
+view:done | everything you did
+view:done | sent today
+view:done | what went out today
+view:done | aaj kya kiya
+view:done | aaj kya bheja
+view:done | આજે શું કર્યું
+view:done | show sent mails
+view:done | todays activity
+
+view:records | all records
+view:records | show everything
+view:records | list all customers
+view:records | all bills and enquiries
+view:records | sab record dikhao
+view:records | બધા રેકોર્ડ
+
+view:rules | what do you do on your own
+view:rules | automatic settings
+view:rules | what can you send by yourself
+view:rules | change what you do automatically
+view:rules | auto send settings
+view:rules | khud kya kya karte ho
+
+view:files | files
+view:files | my folders
+view:files | which folders can you read
+view:files | add a folder
+view:files | meri files
+view:files | ફાઇલ
+
+view:know | what do you know
+view:know | what do you know about my business
+view:know | my business details
+view:know | change gst number
+view:know | company details
+view:know | what prices have you learned
+view:know | tumhe kya pata hai
+
+pause: | pause
+pause: | pause everything
+pause: | stop everything
+pause: | stop sending
+pause: | stop all
+pause: | hold all mails
+pause: | sab band karo
+pause: | abhi kuch mat bhejo
+pause: | બધું બંધ કરો
+pause: | dont send anything
+
+resume: | resume
+resume: | start again
+resume: | start sending again
+resume: | unpause
+resume: | chalu karo
+resume: | wapas shuru karo
+resume: | ચાલુ કરો
+
+addon:boq | boq
+addon:boq | make a boq
+addon:boq | bill of quantities
+addon:boq | i need a boq for this drawing
+addon:boq | boq banao
+addon:boq | tender estimate
+addon:gerber | gerber
+addon:gerber | pcb quote
+addon:gerber | check this circuit board
+addon:gerber | open gerber files
+addon:step | step file
+addon:step | 3d part
+addon:step | check my 3d model
+addon:step | step
+addon:email | email outreach
+addon:email | send a mail to many people
+addon:email | bulk email
+addon:email | email campaign
+addon:leads | leads
+addon:leads | find new buyers
+addon:leads | find customers
+addon:leads | naye customer dhundo
+addon:leads | prospect list
+addon:leads | find me more buyers like mehta
+addon:whatsapp | whatsapp
+addon:whatsapp | send a whatsapp message
+addon:whatsapp | whatsapp campaign
+addon:whatsapp | વોટ્સએપ
+
+rule_ask:payment | ask me before sending payment reminders
+rule_ask:payment | never send reminders automatically
+rule_ask:payment | dont send payment reminders without asking me
+rule_ask:payment | payment reminder bhejne se pehle puchho
+rule_ask:followup | ask me before following up
+rule_ask:followup | dont follow up without asking
+rule_ask:followup | never send follow ups by yourself
+rule_ask:quote | ask me before sending any quote
+rule_ask:quote | never send quotations automatically
+rule_ask:quote | quote bhejne se pehle mujhse puchho
+
+rule_auto:payment | always send payment reminders
+rule_auto:payment | send payment reminders automatically
+rule_auto:payment | payment reminder khud bhej diya karo
+rule_auto:followup | follow up automatically
+rule_auto:followup | always follow up on quiet quotes
+rule_auto:followup | send follow ups by yourself
+rule_auto:quote | send quotes automatically
+rule_auto:quote | always send quotations by yourself
+rule_auto:quote | quotation khud bhej do
+
+rule_never:Shah Traders | never remind Shah Traders
+rule_never:Shah Traders | dont send reminders to Shah Traders
+rule_never:Shah Traders | stop reminding shah traders
+rule_never:Shah Traders | Shah Traders ko reminder mat bhejo
+rule_never:Jay Industries | do not remind jay industries
+rule_never:Narmada Pumps | never follow up with Narmada Pumps
+
+rule_price:16 mm flange=480 | price of 16 mm flange is 480
+rule_price:16 mm flange=480 | charge 480 for 16 mm flange
+rule_price:L bracket=310 | rate of L bracket is Rs. 310
+rule_price:flat bar=82.50 | the price for flat bar is 82.50
+
+none: | write a poem about monsoon
+none: | make a presentation about our company
+none: | what is the weather
+none: | translate this letter into hindi
+none: | design a logo
+none: | hello
+none: | thank you
+none: | book a train ticket
+go:reel | make a video
+go:reel | I want a short video for my product
+go:reel | video
+go:runs | show my history
+go:runs | past tasks
+go:runs | what did we run last week
+go:artifacts | open artifacts
+go:artifacts | my saved outputs
+go:guide | how do I add a rate list
+go:guide | help
+go:guide | show me the tour
+go:config | open settings
+go:config | change language
+go:config | how many credits do I have
+go:config | my licence

@@ -511,6 +511,17 @@ def get_assets():
     return assets
 
 
+def get_image_gen():
+    """One finished picture, with the client's real logo placed on it."""
+    from core import image_gen
+    return image_gen
+
+
+def get_brandkit():
+    from core import brandkit
+    return brandkit
+
+
 def get_ffmpeg():
     from core import ffmpeg
     return ffmpeg

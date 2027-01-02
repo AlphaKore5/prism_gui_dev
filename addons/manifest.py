@@ -156,6 +156,10 @@ class Addon:
     agents: tuple[str, ...] = ()
 
     # ── talking to other add-ons ─────────────────────────────────────────
+    # Prism Today: where this add-on's pages and records are, as
+    # "module:object" (see agentkit/pages.py). Empty: it has none yet, and
+    # Today opens its own screen instead.
+    agent: str = ""
     offers: tuple[Offer, ...] = ()
     wants: tuple[str, ...] = ()
 

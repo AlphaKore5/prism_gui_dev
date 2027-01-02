@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>__TITLE__</title>
+<link rel="icon" href="/logo.svg">
+<style>
+  @layer base, app, own;                                /* the page, then the app's own look, then what one control sets for itself */
+  @layer base {
+  @font-face { font-family: Geist; src: url(/geist-Regular.ttf); }
+  @font-face { font-family: Geist; font-weight:500; src: url(/geist-Medium.ttf); }
+  @font-face { font-family: Geist; font-weight:600 700; src: url(/geist-SemiBold.ttf); }
+  @font-face { font-family:'Geist Mono'; src: url(/geist-mono.ttf); }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; font:14px/1.4 Geist, system-ui, -apple-system, "Segoe UI", "Nirmala UI", sans-serif; color:#111110; background:#EEEDEA; display:flex; flex-direction:column; overflow:hidden; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing:border-box; }
+  button, input, select, textarea { font:inherit; color:inherit; margin:0; }
+  #bar { display:flex; align-items:center; gap:10px; padding:8px 14px 0; }
+  #bar button { border:1px solid #E6E5E1; background:#F6F5F2; border-radius:999px; padding:6px 14px; cursor:pointer; }
+  [hidden] { display:none !important; }
+  main { flex:1; min-height:0; display:flex; padding:6px 14px 14px; }
+  main > * { flex:1; min-width:0; min-height:0; }
+  :focus-visible { outline:2px solid rgba(0,0,0,.5); outline-offset:1px; }
+  .k-box, .k-lay, .k-scroll, .k-stack, .k-split, .k-press, .k-label { min-width:0; }
+  .d-row, .d-col { display:flex; } .d-col { flex-direction:column; } .d-row { align-items:center; } .d-flow { display:flex; flex-wrap:wrap; }
+  .d-grid { display:grid; align-items:center; }
+  .d-row > .k-box, .d-row > .k-lay, .d-row > .k-scroll, .d-row > .k-stack, .d-row > .k-split { align-self:stretch; }
+  .d-row > .k-box.d-row, .d-row > .k-box[role=button] { align-self:center; }
+  .k-scroll { overflow:auto; display:flex; flex-direction:column; } .k-scroll > * { flex:1 0 auto; max-width:100%; }
+  .k-stack { display:flex; flex-direction:column; } .k-stack > * { flex:1 1 auto; min-height:0; }
+  .k-split { display:flex; gap:1px; } .k-split > * { min-width:0; min-height:0; }
+  .k-box { position:relative; }
+  .k-box.on-top { position:absolute; z-index:3; box-shadow:0 12px 40px rgba(0,0,0,.18); background:#fff; overflow:auto; }
+  .k-box._Scrim.on-top { inset:0 !important; width:auto !important; height:auto !important; background:rgba(15,15,14,.10); box-shadow:none; z-index:2; }
+  .k-box.InquiryDrawer.on-top { height:auto !important; bottom:0; border-radius:14px; }
+  .k-box.BoardCard { background:#fff; border:1px solid #E6E5E1; border-radius:12px; } .k-box.BoardCard:hover { border-color:#A9A8A3; } .k-box.BoardCard.on { border-color:#111110; box-shadow:0 0 0 .5px #111110; }
+  .n-tabStrip, .k-box.Segmented, .k-box.Tabs { flex-shrink:0 !important; }
+  .n-inquiryViewBar > .k-combo { min-width:128px; }
+  .k-table:has(td.typed) { height:auto !important; max-height:340px !important; flex:0 0 auto !important; } dialog .k-area { field-sizing:content; max-height:46vh; }
+  .rule-h { height:1px; background:#E6E5E1; } .rule-v { width:1px; background:#E6E5E1; }
+  .k-button { cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:7px; white-space:nowrap; flex-shrink:0; border:0; background:none; }
+  .k-button img { flex:none; } .k-button.off, .k-press.off, .k-check.off { opacity:.45; cursor:default; }
+  .k-button .more { width:0; height:0; border:4px solid transparent; border-top-color:currentColor; margin:4px -3px 0 0; }
+  .k-button.DarkPill { background:linear-gradient(#3a3a38,#0c0c0b) !important; color:#fff !important; border-radius:999px !important; padding:0 17px 0 4px !important; gap:8px; font:500 13px Geist !important; min-height:33px; box-shadow:0 6px 14px rgba(0,0,0,.16); }
+  .k-button.DarkPill:hover:not(.off) { background:linear-gradient(#4a4a48,#1c1c1b) !important; }
+  .k-button.DarkPill::before { content:"+"; content:"+" / ""; width:25px; height:25px; border-radius:50%; background:radial-gradient(#e5383b,#a3141a); font:400 19px/24px Geist; text-align:center; flex:none; }
+  ._TabButton.on { box-shadow:inset 0 -2px 0 #111110; }
+  .k-press { cursor:pointer; text-align:left; border:0; background:none; padding:0; }
+  .k-press.d-row { width:100%; } .d-flow > .k-press.d-row { width:auto; max-width:100%; }
+  [data-press] { cursor:pointer; }
+  .k-label { white-space:pre; } .k-label.wrap { white-space:pre-wrap; overflow-wrap:anywhere; } .k-label.cut { overflow:hidden; text-overflow:ellipsis; } .k-label.caps { text-transform:uppercase; }
+  .k-label.fixed { display:flex; align-items:center; justify-content:center; padding:0 !important; } .k-label.sel { user-select:text; } .k-label a { color:#1D4ED8; }
+  .k-img { display:flex; align-items:center; justify-content:center; flex-shrink:0; } .k-img img { display:block; }
+  .k-label.mark::before { content:""; position:absolute; left:9px; top:50%; width:6px; height:6px; margin-top:-3px; background:currentColor; } .k-label.mark { position:relative; }
+  .k-line, .k-area, .k-spin input, .k-combo, .k-date { border:1px solid #D8D7D2; border-radius:10px; padding:7px 10px; background:#fff; min-width:0; }
+  .k-line, .k-area { width:100%; } .d-row > .k-line { flex:1 1 160px; } .k-area { resize:vertical; min-height:60px; }
+  .k-combo { appearance:auto; max-width:100%; } .k-spin { display:inline-flex; align-items:center; gap:6px; border:0 !important; padding:0 !important; background:none !important; } .k-spin input { width:110px; }
+  .k-either { border:0 !important; padding:0 !important; background:none !important; } .k-either input { width:100%; border:1px solid #D8D7D2; border-radius:10px; padding:7px 10px; background:#fff; }
+  .k-check { display:inline-flex; gap:8px; align-items:flex-start; cursor:pointer; } .k-check input { margin:2px 0 0; accent-color:#111110; width:16px; height:16px; flex:none; }
+  .k-switch { appearance:none; width:38px; height:20px; border-radius:10px; background:#C9C8C3; position:relative; cursor:pointer; flex:none; border:0; padding:0; }
+  .k-switch::after { content:""; position:absolute; left:3px; top:3px; width:14px; height:14px; border-radius:50%; background:#fff; transition:left .15s; } .k-switch.on { background:#18181b; } .k-switch.on::after { left:21px; }
+  .k-bar { height:7px; border-radius:4px; background:#E6E5E1; overflow:hidden; min-width:60px; } .k-bar > i { display:block; height:100%; background:#111110; border-radius:4px; }
+  .k-busy { width:16px; height:16px; border:2px solid #D8D7D2; border-top-color:#111110; border-radius:50%; animation:turn .8s linear infinite; flex:none; }
+  @keyframes turn { to { transform:rotate(360deg); } }
+  @media (prefers-reduced-motion:reduce) { .k-busy { animation-duration:4s; } .k-switch::after { transition:none; } }
+  .k-table { overflow:auto; background:#fff; } .k-table table { width:100%; border-collapse:collapse; }
+  .k-table th { position:sticky; top:0; background:#fff; z-index:1; text-align:left; font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; color:#6B6A65; padding:9px 12px; border-bottom:1px solid #E6E5E1; white-space:nowrap; }
+  .k-table td { padding:8px 12px; border-bottom:1px solid #EFEEEA; font-size:13px; max-width:340px; }
+  .k-table.pick tbody tr { cursor:pointer; } .k-table.pick tbody tr:hover, .k-table tr.cur { background:#F6F5F2; }
+  .k-table td > b, .k-table td > span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .k-table td > b { font-weight:600; } .k-table td > span { color:#6B6A65; font-size:12px; }
+  .k-table td.pic { padding-left:52px; position:relative; } .k-table td.pic i { position:absolute; left:10px; top:50%; margin-top:-16px; width:32px; height:32px; border-radius:50%; background:#E6E5E1; font:600 11px/32px Geist; text-align:center; font-style:normal; }
+  .k-table .tone { display:inline-block; border-radius:999px; padding:2px 10px; font-size:11.5px; font-weight:600; border:1px solid transparent; } .k-table .tone.quiet { border-color:#D8D7D2; color:#6B6A65; }
+  .k-table button { cursor:pointer; background:#fff; border:1px solid #A9A8A3; border-radius:999px; font-size:11.5px; font-weight:600; padding:3px 11px; } .k-table button:hover { background:#111110; color:#fff; }
+  .k-table td.typed input { width:100%; min-width:64px; height:auto; border:1px solid #D8D7D2; border-radius:8px; padding:5px 8px; background:#fff; color:#111110; } .k-table td.typed:first-child input { min-width:34px; }
+  .k-tabs { display:flex; flex-direction:column; min-width:0; min-height:0; } .k-tabs > .strip { display:flex; gap:4px; overflow-x:auto; flex:none; border-bottom:1px solid #E6E5E1; } .k-tabs > .page { flex:1 1 auto; min-height:0; overflow:auto; display:flex; flex-direction:column; } .k-tabs > .page > * { flex:1 1 auto; }
+  .strip button { border:0; background:none; padding:10px 14px; cursor:pointer; white-space:nowrap; color:#6B6A65; } .strip button[aria-selected=true] { color:#111110; font-weight:600; box-shadow:inset 0 -2px 0 #111110; }
+  .k-list { overflow:auto; border:1px solid #E6E5E1; border-radius:10px; background:#fff; } .k-list button { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid #EFEEEA; background:none; padding:9px 12px; cursor:pointer; white-space:pre-wrap; overflow-wrap:anywhere; } .k-list button[aria-selected=true] { background:#F0EFEB; font-weight:600; }
+  .k-table input:not([type=text]) { width:16px; height:16px; accent-color:#111110; } .k-table th .pickmore { border:0; padding:2px 5px; }
+  dialog { border:0; padding:0; border-radius:16px; box-shadow:0 24px 70px rgba(0,0,0,.28); max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); background:#fff; color:inherit; overflow:hidden; }
+  dialog[open] { display:flex; flex-direction:column; } dialog::backdrop { background:rgba(17,17,16,.35); }
+  dialog > h2 { margin:0; padding:16px 20px 0; font-size:16px; font-weight:600; } dialog > .fill { flex:1 1 auto; min-height:0; overflow:auto; display:flex; flex-direction:column; } dialog > .fill > * { flex:1 1 auto; min-height:0; }
+  dialog .QMessageBox, dialog .QInputDialog { padding:16px 20px 18px !important; } dialog .QMessageBox .k-label, dialog .QInputDialog .k-label { white-space:pre-wrap; overflow-wrap:anywhere; max-width:520px; }
+  dialog .QMessageBox .k-img { display:none; }
+  .plain { cursor:pointer; border:1px solid #E6E5E1 !important; background:#F6F5F2 !important; border-radius:999px !important; padding:7px 16px !important; font-size:13.5px; } .plain.first { background:#111110 !important; color:#fff !important; }
+  .menu, .popup { position:fixed; z-index:50; background:#fff; border:1px solid #E6E5E1; border-radius:12px; box-shadow:0 14px 44px rgba(0,0,0,.2); max-height:70vh; max-width:calc(100vw - 16px); overflow:auto; margin:0; }
+  .menu { padding:6px; min-width:200px; } .menu button { display:flex; gap:8px; width:100%; text-align:left; border:0; background:none; padding:8px 10px; border-radius:8px; cursor:pointer; } .menu button:hover:not(:disabled), .menu button:focus { background:#F6F5F2; }
+  .menu button:disabled { color:#6B6A65; cursor:default; } .menu hr { border:0; border-top:1px solid #E6E5E1; margin:5px 0; } .menu .sub { padding-left:14px; } .menu .on::before { content:"✓"; }
+  .k-tour { position:fixed; right:22px; bottom:22px; z-index:40; box-shadow:0 14px 44px rgba(0,0,0,.25); border-radius:14px; background:#fff; } .ringed { outline:3px solid #1D4ED8 !important; outline-offset:3px; border-radius:8px; }
+  #toast { position:fixed; inset:auto auto 24px 50%; margin:0; border:0; transform:translateX(-50%); background:#111110; color:#fff; border-radius:12px; padding:10px 16px; z-index:99; max-width:90vw; } #toast a { color:#fff; }
+  #wait { margin:auto; color:#6B6A65; }
+  .n-resultRow { flex-wrap:wrap; } .n-resultRow > .k-lay { min-width:170px !important; } .d-row:has(> ._TabButton) { flex-wrap:wrap; }
+  @media (max-width:1000px) {                          /* phones and upright tablets: one column, the page itself scrolls */
+    body { overflow:auto; display:block; } main { padding:4px 8px 12px; display:block; }
+    .d-row { flex-wrap:wrap; } .k-press.d-row, .k-check.d-row { flex-wrap:nowrap; } .k-split:not(.down) { flex-direction:column; } .k-split > * { flex:0 0 auto !important; max-width:none !important; width:auto !important; }
+    .d-row:has(> ._TabButton) { flex-wrap:nowrap !important; overflow-x:auto; } .d-row:has(> ._TabButton) > * { flex:0 0 auto !important; }
+    main .d-col > *, main .k-stack > *, main .k-scroll > * { flex:0 0 auto !important; min-height:auto !important; } main .k-scroll { overflow:auto hidden; height:auto !important; } main .k-stack { height:auto !important; }
+    .k-box, .k-lay, .k-label, .k-scroll, .k-img { max-width:100% !important; } .d-row > * { min-width:0 !important; } .d-grid { grid-template-columns:minmax(0,1fr) !important; } .d-grid > * { grid-area:auto !important; }
+    .k-box.big, .k-scroll.big { width:100% !important; } .d-row > .k-button { flex:0 0 auto !important; } .n-resultRow > .k-lay { flex:1 1 65% !important; }
+    .k-label { white-space:pre-wrap; overflow-wrap:anywhere; } .k-label.cut { white-space:nowrap; }
+    .k-button { min-height:44px !important; } main .k-box.on-top { position:fixed; inset:0 !important; width:auto !important; height:auto !important; overflow:auto; z-index:30; }
+    .k-tour { left:10px; right:10px; bottom:10px; }
+    main .k-box .k-button, main .k-box .k-line, main .k-box .k-area, main .k-box .k-combo, main .k-box .k-date, dialog .k-button, dialog .k-line, dialog .k-combo, .k-spin input, .k-either input { min-height:44px !important; }
+    .strip button, .k-list button, .k-table td.typed input { min-height:44px !important; }
+    .k-line, .k-area, .k-combo, .k-spin input, .k-date, .k-either input, .k-table td.typed input { font-size:16px !important; }
+  }
+  @media (max-width:760px), (max-width:1000px) and (max-height:480px) {          /* a phone: the people come first, so the top is short and its buttons swipe sideways */
+    .n-pageSubtitle { display:none; } .n-pageTitle { font-size:22px !important; } .n-pageHeader { padding:4px 12px !important; gap:4px !important; }
+    main .n-resultsBar, .n-pageHeader > .d-row { flex-wrap:nowrap !important; overflow-x:auto; scrollbar-width:none; } main .n-resultsBar > *, .n-pageHeader > .d-row > * { flex:0 0 auto !important; }
+    main .n-resultsBar > .k-line { width:170px; order:-1; } .n-pageHeader > .d-row { max-width:100%; }
+    .k-box .n-tabStrip, .k-box .Tabs, .d-row:has(> .n-boardKpi) { flex-wrap:nowrap !important; overflow-x:auto; max-width:100%; scrollbar-width:none; } .n-tabStrip > * { flex:0 0 auto !important; }
+    .n-inquiryWorkspace .n-pageHeader > .d-row { flex-wrap:wrap !important; }
+    .n-boardKpi { flex:0 0 150px !important; }
+    .n-tabStrip button { padding-left:9px !important; padding-right:9px !important; }
+    main .LeadsWorkbench { padding:4px 8px 12px !important; } main .n-leadsNotice { padding:2px 12px !important; gap:0 !important; }
+  }
+  }
+</style>
+<style id="app"></style>
+</head>
+<body>
+<div id="bar" hidden><button type="button" id="back">← Prism Today</button></div>
+<main id="main"><p id="wait" role="status">Opening…</p></main>
+<div id="over"></div>
+<div id="toast" role="status" hidden></div>
+<script>const TOKEN = "__TOKEN__", BASE = "__BASE__";</script>
+<script src="/wa-static/mirror.js"></script>
+</body>
+</html>

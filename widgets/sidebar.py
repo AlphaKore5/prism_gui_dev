@@ -578,8 +578,9 @@ class Sidebar(QFrame):
     tour_requested = Signal()
     collapsed_toggled = Signal(bool)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, today: bool = False):
         super().__init__(parent)
+        self._today = today
         self.setObjectName("sidebar")
         self.setFixedWidth(258)           # 17.5rem at 1366
         self._collapsed = False
@@ -682,7 +683,13 @@ class Sidebar(QFrame):
         # the one screen with nothing lit.
         self._register("workbench", self.new_task_btn)
 
-        for i, (key, label, icon_name, tip) in enumerate(PRIMARY):
+        # Prism Today, when switched on, sits just under Home. Home stays the
+        # dashboard it always was.
+        self._primary = list(PRIMARY)
+        if self._today:
+            self._primary.insert(1, ("today", i18n.t("Prism Today"), "sparkles",
+                                     i18n.t("One bar: ask for anything, and see what needs you")))
+        for i, (key, label, icon_name, tip) in enumerate(self._primary):
             small = key != "home"
             btn = nav_button(i18n.t(label), icon_name, small=small,
                              tip=i18n.t(tip))
@@ -1539,7 +1546,7 @@ class Sidebar(QFrame):
             self.new_task_btn.setToolTip(i18n.t("Describe something you want done"))
 
         # Primary nav buttons
-        for key, label, icon_name, tip in PRIMARY:
+        for key, label, icon_name, tip in self._primary:
             btn = self._nav.get(key)
             if btn:
                 if c:
