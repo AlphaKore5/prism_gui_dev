@@ -35,7 +35,8 @@ from widgets import controls as C
 from widgets import icons
 
 CHANNEL = {B.LIST: "Company list", B.TENDER: "Public tender", B.HIRING: "Hiring", B.NEWS: "Company news", B.FUNDING: "Funding",
-           B.ASKING: "Asked online", B.PROJECTS: "Posted a project", B.SWITCHERS: "Unhappy with a competitor"}
+           B.ASKING: "Asked online", B.PROJECTS: "Posted a project", B.SWITCHERS: "Unhappy with a competitor",
+           B.LOCAL: "Local business", B.ADS: "Running ads"}
 KIND = {B.DECLARED: "They asked or invited bids", B.INFERRED: "Likely fit, from what they did"}
 TABS = (("buyer", "Buyer"), ("page", "The page"), ("fields", "All fields"))
 TWO_COLUMNS_MIN = 900  # the card's info boxes sit beside its tabs only from this width (expanded); above them below it
@@ -300,7 +301,10 @@ class BuyerPanel(QWidget):
     def _fill_left(self, h: B.Hit) -> None:
         lay = self.left_lay
         box, col = _widget(i18n.t("Buyer information"))
-        for icon_name, text in (("building", h.who or h.title), ("globe", h.source or h.url)):
+        facts = [("building", h.who or h.title), ("globe", h.website or h.source or h.url)]
+        if h.phone:
+            facts.insert(1, ("phone", h.phone))
+        for icon_name, text in facts:
             row = QHBoxLayout()
             row.setSpacing(theme.SPACE_2)
             row.addWidget(self._icon(icon_name), 0, Qt.AlignTop)
@@ -312,7 +316,8 @@ class BuyerPanel(QWidget):
         words = i18n.t("Found by searching " + {B.LIST: "company profiles", B.TENDER: "public tenders", B.HIRING: "job posts",
                                                   B.NEWS: "company news", B.FUNDING: "funding news",
                                                   B.ASKING: "online posts", B.PROJECTS: "projects posted on Freelancer.com",
-                                                  B.SWITCHERS: "bad reviews of a competitor's app"}[h.channel])
+                                                  B.SWITCHERS: "bad reviews of a competitor",
+                                                  B.LOCAL: "Google Maps", B.ADS: "ad libraries"}[h.channel])
         col.addWidget(_label(words, "pMuted"))
         lay.addWidget(box)
 

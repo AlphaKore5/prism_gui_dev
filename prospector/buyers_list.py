@@ -18,8 +18,8 @@ those companies. Fit is a gate, not a bonus; a signal on a company that does not
                         stays on the list, said plainly: "fits, nothing recent found".
 
 Qt-free. The two outside calls are an object with `companies(text, where, n)` and `signals(name)`, so a test needs no
-network. Exa company search needs the owner's own Exa key; the credit pool has no company-list call yet, so a pooled
-hunt skips this source and says so.
+network. There are two: Lister (the owner's own Exa key) and TregLister (the owner's free Treg token, which works on
+the credit pool too). With neither, the hunt skips this source and says so: the pool has no company-list call yet.
 """
 from __future__ import annotations
 
@@ -126,15 +126,106 @@ class Lister:
         return None if provider.errored else found
 
 
-def make_lister(cfg: dict):
-    """A Lister on the owner's own Exa key, or None: with no key, or on the credit pool, which has no company-list
-    call yet."""
-    from . import gateway, signals
-    eff = gateway.effective_cfg(cfg or {})
-    if gateway.is_pool(eff.get("exa_api_key")):
+# The countries Treg names by code that a plain "IN" would be misread for.
+_COUNTRY = {"IN": "India", "US": "United States", "GB": "United Kingdom", "AE": "United Arab Emirates"}
+
+
+class TregLister:
+    """The company list through the owner's free Treg token. Treg's company search often gives only a name and a web
+    address, so a details call says what each one does and how big it is; a news search finds what it did lately.
+    The free limit is about 30 a day for each tool, so the details calls are capped."""
+
+    DETAILS_MAX = 18                # details calls in one hunt
+    DETAILS_PER_SEARCH = 8
+
+    def __init__(self, key: str, offer=None, send=None):
+        self.key, self.offer, self.send = key, offer, send
+        self.left = self.DETAILS_MAX
+        self.errors: list = []       # sentences for the owner, each said once
+        self._seen: set = set()
+
+    def _call(self, tool: str, body: dict):
+        from . import treg_sources
+        try:
+            return treg_sources.call(tool, body, key=self.key, send=self.send)
+        except treg_sources.TregError as e:
+            if str(e) not in self.errors:
+                self.errors.append(str(e))
+            if isinstance(e, treg_sources.TregLimit) and tool.endswith("enrich"):
+                self.left = 0
+            return None
+
+    def companies(self, text: str, where: str, n: int):
+        """Profiles for one kind of company, or None when the search itself failed."""
+        body = {"q": f"{text} in {where}", "limit": max(1, min(int(n), 25))}
+        offer = self.offer
+        if offer is not None:
+            code = B.country_code(offer)
+            if code:
+                body["country"] = code
+            if offer.max_staff:
+                body["employees_max"] = int(offer.max_staff)
+        out = self._call("treg.companies.search", body)
+        if out is None:
+            return None
+        rows, asked = [], 0
+        for c in out.get("companies") or out.get("results") or []:
+            if not isinstance(c, dict):
+                continue
+            host = B.host_of(str(c.get("domain") or c.get("website") or ""))
+            if not host or host in self._seen:
+                continue
+            self._seen.add(host)
+            if not c.get("description") and self.left > 0 and asked < self.DETAILS_PER_SEARCH:
+                self.left, asked = self.left - 1, asked + 1
+                more = self._call("treg.companies.enrich", {"domain": host})
+                c = {**c, **{k: v for k, v in (more or {}).items() if v}}
+            row = treg_profile(c, host)
+            if row:
+                rows.append(row)
+        return rows
+
+    def signals(self, name: str, exclude=()):
+        """Dated news (Signal objects) about one company, or None when the lookup failed."""
+        from . import treg_sources
+        from .models import Signal
+        out = self._call("treg.web.search.news", {"q": f'"{name}"', "limit": 5})
+        if out is None:
+            return None
+        skip = {str(x).casefold() for x in exclude}
+        return [Signal(title=r["title"], snippet=r["text"][:300], url=r["url"], published=r.get("publishedDate", ""),
+                       source=B.host_of(r["url"]))
+                for r in treg_sources.rows("treg_news", out) if B.host_of(r["url"]) not in skip]
+
+
+def treg_profile(c: dict, host: str) -> "dict | None":
+    """One company answer as the profile `list_first` reads; None without a name and something to quote."""
+    name = " ".join(str(c.get("name") or c.get("organization") or "").split())
+    description = " ".join(str(c.get("description") or "").split())
+    industry = " ".join(str(c.get("industry") or "").split())
+    if not name or not (description or industry):
         return None
-    key = signals.exa_key(eff)
-    return Lister(key) if key else None
+    staff = re.search(r"\d[\d,]*", str(c.get("employees") or c.get("employee_count") or c.get("size") or ""))
+    country = str(c.get("country") or "").strip()
+    hq = " ".join(str(c.get("location") or c.get("city") or "").split())
+    country = _COUNTRY.get(country.upper(), country)
+    if country and country.casefold() not in hq.casefold():
+        hq = f"{hq}, {country}" if hq else country
+    return {"name": name[:120], "domain": host, "url": "https://" + host,
+            "headcount": int(staff.group(0).replace(",", "")) if staff else None, "hq": hq,
+            "description": (description or industry)[:600], "growth": None, "posts": []}
+
+
+def make_lister(cfg: dict, offer=None):
+    """The company list this config can ask: the owner's own Exa key first (its profiles are richer), then their free
+    Treg token. None with neither: the credit pool has no company-list call yet."""
+    from . import gateway, signals, treg_sources
+    eff = gateway.effective_cfg(cfg or {})
+    key = "" if gateway.is_pool(eff.get("exa_api_key")) else signals.exa_key(eff)
+    if key:
+        return Lister(key)
+    token = treg_sources.api_key(eff)
+    return TregLister(token, offer) if token else None
 
 
 # ── the gate ──────────────────────────────────────────────────────────────────

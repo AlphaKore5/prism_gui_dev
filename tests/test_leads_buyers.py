@@ -718,7 +718,8 @@ class TheController(unittest.TestCase):
         self.assertTrue(self.page.find_btn.isEnabled())
 
     def test_on_the_pool_every_credit_is_asked_for_first(self):
-        with mock.patch.object(G, "pooled", return_value=True), mock.patch.object(BC, "BuyerHuntWorker") as W:
+        with mock.patch.object(G, "pooled", return_value=True), mock.patch.object(BC, "BuyerHuntWorker") as W, \
+                mock.patch.object(G, "asked", return_value=True):        # the server has said what it can do
             self.host.answer = False
             self.ctl._hunt(OFFER, "s", _types(), (B.TENDER, B.HIRING), False)
             W.assert_not_called()

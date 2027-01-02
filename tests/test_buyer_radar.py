@@ -250,7 +250,8 @@ class TheLayoutBreathes(unittest.TestCase):
         self.page = BP.BuyersPage()
         self.addCleanup(self.page.deleteLater)
 
-    def test_the_places_to_look_sit_in_two_rows_of_four(self):
+    def test_the_places_to_look_sit_in_rows_of_four(self):
+        # Ten places since 2-Jan-2027 (Local businesses, Running ads now): three rows, never a wider one.
         grid = self.page.channel_boxes[B.LIST].parentWidget().layout()
         rows = set()
         for ch, box in self.page.channel_boxes.items():
@@ -260,7 +261,7 @@ class TheLayoutBreathes(unittest.TestCase):
                     for j in range(item.layout().count()):
                         if item.layout().itemAt(j).widget() is box:
                             rows.add(item.layout().getItemPosition(j)[0])
-        self.assertEqual(rows, {0, 1})
+        self.assertEqual(rows, {0, 1, 2})
 
     def test_a_wide_list_keeps_its_buttons_beside_an_open_card(self):
         self.page._body.resize(1800, 800)

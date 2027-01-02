@@ -289,7 +289,7 @@ class TheHunt(unittest.TestCase):
         offer = _offer()
         res = B.hunt(offer, "s", self.types, (B.LIST,), lambda q: [], None, today=TODAY, lister=None)
         self.assertEqual(res.hits, [])
-        self.assertTrue(any("needs your own Exa key" in n for n in res.notes))
+        self.assertTrue(any("Treg token or your own Exa key" in n for n in res.notes))
 
     def test_the_intent_check_can_skip_a_company_search_before_it_is_paid_for(self):
         offer = _offer()
