@@ -41,7 +41,7 @@ KID = "u1"
 CHANGED = "_internal/style.qss"
 ADDED = "_internal/added-by-an-update.txt"
 #: Everything the updater is made of; read from the installed executable.
-UPDATER_MODULES = ("app_meta", "channel", "flavour", "paths", "licensing", "updater",
+UPDATER_MODULES = ("app_meta", "channel", "client_profiles", "flavour", "paths", "licensing", "updater",
                    "update_manifest", "apply_update")
 
 

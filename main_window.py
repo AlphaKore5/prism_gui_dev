@@ -31,6 +31,7 @@ import core_bridge as CB
 import docexport
 import flavour
 import diagnostics
+import client_profiles
 import i18n
 from widgets.loader import LoadingDialog
 import identity
@@ -350,7 +351,8 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Prism")
+        who = client_profiles.current().get("name")
+        self.setWindowTitle(f"Prism — {who}" if who else "Prism")
         self._fit_to_screen()
         self.setStatusBar(PrismStatusBar())
         # The family line at the right of the status bar, as in the preview.
@@ -938,7 +940,7 @@ class MainWindow(QMainWindow):
         self.sidebar.set_entitlements(state.features, state.usable)
         title, detail = self._plan_summary(state)
         self.sidebar.set_plan(title, detail, state.usable)
-        self.sidebar.set_profile(identity.display_name(self.cfg))
+        self.sidebar.set_profile(client_profiles.current().get("name") or identity.display_name(self.cfg))
         if state.usable:
             self.statusBar().showMessage("Ready.")
         else:
@@ -1624,10 +1626,21 @@ class MainWindow(QMainWindow):
     def _run_in_flight(self) -> bool:
         return self.work_stack.currentIndex() == RUNNING and not self._run_finished
 
+    def _switch_client(self):
+        """Close this client and open the client screen. Whatever is running here stops, so ask first."""
+        if self._run_in_flight() and QMessageBox.question(
+                self, i18n.t("Switch client"),
+                i18n.t("Prism is still working for this client. Stop it and switch?")) != QMessageBox.Yes:
+            return
+        if self.close():
+            client_profiles.relaunch()
+
     def _handle_command(self, key: str):
         if self._not_in_build(key):
             return
-        if key == "home":
+        if key == "switch-client":
+            self._switch_client()
+        elif key == "home":
             self._show_screen("home")
         elif key == "workbench":
             # If Home had text or attachments, transfer them over

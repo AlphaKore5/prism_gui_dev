@@ -42,6 +42,8 @@ ROOT_FILES = {
     # the calls noted after pressing Call: Leads and Inquiry both write and show it, so it sits at the root like
     # send_ledger.py (27-Dec-2026)
     "call_log.py",
+    # an intern's clients: main.py opens the chosen one before anything reads "~" (2-Jan-2027)
+    "client_profiles.py", "INTERN-CLIENTS-PLAN.md",
     "i18n.py", "identity.py", "inquiry_config.py", "main_window.py",
     "output_folders.py", "plans.py", "pulse.py", "quality.py", "roles.py", "send_ledger.py",
     "support_kb.py", "theme.py", "uninstall.py", "viewer.py", "viewer_data.py",

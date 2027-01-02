@@ -86,6 +86,7 @@ from typing import Any, Callable
 
 import app_meta
 import channel
+import client_profiles
 import paths
 
 from . import (authorization, client, device, keyformat, keys, lease as _lease_mod,
@@ -426,7 +427,9 @@ def activate(key: str) -> LicenseState:
     response = client.activate(
         normalised, device_fingerprint(),
         app_version=app_meta.VERSION,
-        hostname_label=_hostname())
+        hostname_label=_hostname(),
+        # A client opened by an intern stays the intern's, also when Prism re-activates by itself.
+        **({"intern_key": client_profiles.intern_key()} if client_profiles.current() else {}))
     return _apply(response, key=normalised)
 
 
@@ -512,7 +515,7 @@ def adoptable_licence_folder() -> str:
     token that verifies for THIS computer. "" otherwise.
     """
     try:
-        if not channel.is_dev() or state().status != NONE:
+        if not channel.is_dev() or client_profiles.current() or state().status != NONE:
             return ""
         real = _real_licence_folder()
         if os.path.normcase(os.path.abspath(real)) == \

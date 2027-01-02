@@ -24,10 +24,11 @@ import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDesktopServices, QFont
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 import app_meta
+import client_profiles
 import i18n
 from widgets.loader import busy_button
 import licensing
@@ -108,6 +109,7 @@ class _ActivateWorker(_Worker):
     # Every seat is taken — carries the server's list of the machines holding
     # them, so the dialog can offer to free one rather than just say no.
     seats_full = Signal(str, object)
+    intern = Signal()                   # the key belongs to an intern, who is now signed in
 
     def __init__(self, key: str, parent=None, release_device_id: int | None = None):
         super().__init__(parent)
@@ -120,7 +122,18 @@ class _ActivateWorker(_Worker):
         try:
             if self._release is not None:
                 licensing.release_device(self._key, self._release)
-            self.ok.emit(licensing.activate(self._key))
+            try:
+                state = licensing.activate(self._key)
+            except licensing.ServerError as e:
+                if e.code != "INTERN_KEY":
+                    raise
+                if client_profiles.current():
+                    self.failed.emit(i18n.t("This is an intern key, not this client's licence key."))
+                    return
+                client_profiles.sign_in(self._key)
+                self.intern.emit()
+                return
+            self.ok.emit(state)
         except licensing.ServerError as e:
             devices = e.detail.get("devices") if isinstance(e.detail, dict) else None
             if e.code == "SEAT_LIMIT_REACHED" and devices:
@@ -792,6 +805,7 @@ class LicenseDialog(PrismDialog):
         self.message.setVisible(False)
         self.seats_box.setVisible(False)
         self._worker = _ActivateWorker(self.key_edit.text(), self)
+        self._worker.intern.connect(self._on_intern)
         self._worker.ok.connect(self._on_activated)
         self._worker.failed.connect(self._on_failed)
         self._worker.seats_full.connect(self._on_seats_full)
@@ -809,6 +823,14 @@ class LicenseDialog(PrismDialog):
         self._say(f"Activated for {state.customer or 'you'} — {names}. "
                   f"{max(state.days_left, 0)} days remaining.", ok=True)
         self.accept()
+
+    def _on_intern(self):
+        """An intern signed in: Prism opens again, on the client screen."""
+        self._busy(False)
+        self._worker.wait()
+        client_profiles.relaunch()
+        self.reject()
+        QApplication.quit()
 
     def _on_failed(self, message: str):
         self._busy(False)

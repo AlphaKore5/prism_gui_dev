@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 
 import channel
+import client_profiles
 import paths
 
 KINDS = ("artifacts", "step", "gerber")
@@ -45,7 +46,7 @@ def chosen(cfg: dict | None, kind: str, engine_default: str = "") -> str:
     mine = configured(cfg, kind)
     if mine:
         return os.path.abspath(os.path.expanduser(mine))
-    if engine_default and not channel.is_dev():
+    if engine_default and not channel.is_dev() and not client_profiles.current():
         return engine_default
     return usual_dir(kind)
 
