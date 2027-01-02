@@ -42,5 +42,7 @@ MANIFEST = Addon(
     wants=(names.TRACK_DEAL, names.ADD_LEADS),
     # Lets Email inquiry automation bring a customer's WhatsApp enquiry into its register: it hands over an intent name, this add-on
     # answers with plain data (who wrote, when, what), and neither knows the other's modules.
-    offers=(Offer(names.CHAT_ENQUIRIES, "addons.whatsapp.contract:chat_enquiries", "Add from WhatsApp"),),
+    offers=(Offer(names.CHAT_ENQUIRIES, "addons.whatsapp.contract:chat_enquiries", "Add from WhatsApp"),
+            # The Analytics screen asks for this number-by-number account of the last N days and draws it beside Leads and Email.
+            Offer(names.REPORT_MESSAGING, "addons.whatsapp.contract:report_numbers", "WhatsApp")),
 )

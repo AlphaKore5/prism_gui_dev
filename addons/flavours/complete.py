@@ -7,7 +7,8 @@ from addons.bom.addon import MANIFEST as _bom              # noqa: E402
 from addons.email.addon import MANIFEST as _email              # noqa: E402
 from addons.leads.addon import MANIFEST as _leads              # noqa: E402
 from addons.whatsapp.addon import MANIFEST as _whatsapp              # noqa: E402
+from addons.analytics.addon import MANIFEST as _analytics              # noqa: E402
 from addons.reel.addon import MANIFEST as _reel              # noqa: E402
 from addons.motion.addon import MANIFEST as _motion              # noqa: E402
 
-MANIFESTS = (_inquiry, _boq, _gerber, _step, _bom, _email, _leads, _whatsapp, _reel, _motion)
+MANIFESTS = (_inquiry, _boq, _gerber, _step, _bom, _email, _leads, _whatsapp, _analytics, _reel, _motion)

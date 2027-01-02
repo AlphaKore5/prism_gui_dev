@@ -33,5 +33,7 @@ MANIFEST = Addon(
     engine=("mailer",),
     offers=(Offer(names.SEND_MAIL,
                   "addons.email.contract:compose_with_files",
-                  "Send this"),),
+                  "Send this"),
+            # The Analytics screen asks for this account of what was sent over the last N days.
+            Offer(names.REPORT_MAILING, "addons.email.contract:report_numbers", "Email")),
 )
