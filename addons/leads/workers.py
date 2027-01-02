@@ -1227,8 +1227,12 @@ class BuyerHuntWorker(_Worker):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, offer, summary: str, types: list, channels, cfg: dict, preview: bool = False, memory=None):
+    def __init__(self, offer, summary: str, types: list, channels, cfg: dict, preview: bool = False, memory=None,
+                 extra_places: bool = True):
         super().__init__()
+        # False when the price was quoted without the extra places: they are then not searched, whatever the server
+        # says a moment later — a run never charges for what the person did not agree to.
+        self.extra_places = bool(extra_places)
         self.offer, self.summary, self.types = offer, summary, list(types or [])
         self.channels, self.cfg, self.preview = tuple(channels or ()), _run_cfg(cfg), bool(preview)
         self.memory = list(memory or [])                 # what the owner already judged (buyers_learn)
@@ -1237,23 +1241,34 @@ class BuyerHuntWorker(_Worker):
         try:
             from prospector import buyers, gateway
             from prospector import buyers_list
-            search = buyers.make_search(self.cfg, self.channels)
-            if search is None:
-                raise buyers.BuyersError(
-                    "Finding buyers needs an Exa key. Add it under Search settings, or ask "
-                    "Alphakore to switch on credits.")
             # Freelancer.com alone needs no server lookup (free, keyless); anything else, or nothing picked, does.
-            if gateway.pooled() and not (self.channels and set(self.channels) <= {buyers.PROJECTS}):
+            online = not (self.channels and set(self.channels) <= {buyers.PROJECTS})
+            if gateway.pooled() and online:
                 # Asked BEFORE the hunt: a server without the hunt lookup would still have charged for the model's
                 # check of the planned searches, then failed every search (PR #18 review, 25-Nov-2026).
                 try:
                     gateway.status()
                 except gateway.GatewayError:
                     pass
-                if not gateway.ready("hunt"):
-                    raise buyers.BuyersError(
-                        "Finding buyers isn't switched on for your account yet. Nothing was charged — "
-                        "contact Alphakore and we'll turn it on.")
+            search = buyers.make_search(self.cfg, self.channels)
+            if search is None:
+                raise buyers.BuyersError(
+                    "Finding buyers needs a free Treg token (paste it under Where to look) or an Exa key (Search "
+                    "settings). Or ask Alphakore to switch on credits.")
+            treg = buyers.treg_ready(self.cfg) and self.extra_places
+            exa = buyers.exa_ready(self.cfg)
+            if gateway.pooled() and online and not gateway.ready("hunt"):
+                needs_exa = not treg or any(q.source == "exa" for q in buyers.plan_queries(
+                    self.offer, self.types, self.channels, preview=self.preview, treg=True, exa=True))
+                if needs_exa:
+                    if not treg:
+                        raise buyers.BuyersError(
+                            "Finding buyers isn't switched on for your account yet. Nothing was charged — "
+                            "contact Alphakore and we'll turn it on.")
+                    exa = False                     # tenders are asked of the extra web search instead
+            lister = buyers_list.make_lister(self.cfg, self.offer)
+            if not treg and isinstance(lister, buyers_list.TregLister):
+                lister = None
             gateway.reset()
             res = buyers.hunt(
                 self.offer, self.summary, self.types, self.channels, search,
@@ -1261,10 +1276,10 @@ class BuyerHuntWorker(_Worker):
                                 on_wait=lambda secs, why: self.waiting.emit(f"{why} ({int(secs)}s)…")),
                 preview=self.preview,
                 on_progress=lambda i, n, q: self.progress.emit(i, n, q.channel),
-                cancelled=self.isInterruptionRequested, monid=buyers.monid_ready(self.cfg),
-                lister=buyers_list.make_lister(self.cfg), memory=self.memory)
+                cancelled=self.isInterruptionRequested, monid=buyers.monid_ready(self.cfg), treg=treg, exa=exa,
+                lister=lister, memory=self.memory)
             res.stats["credits"] = gateway.used()
-            if gateway.exhausted():
+            if gateway.exhausted() and gateway.exhausted() not in res.notes:
                 res.notes.append(gateway.exhausted())
             self.done.emit(res)
         except Exception as e:                          # noqa: BLE001
@@ -1293,21 +1308,32 @@ class BuyerReplyWorker(_Worker):
 class BuyerEmailWorker(_Worker):
     """Write the first e-mail to the organisation behind a card, then look for the address its own website
     publishes (prospector.contact_find: never guessed). `done` carries {"company", "domain", "email", "found_on",
-    "subject", "body"}; `failed` a sentence for the owner. Prism never sends it: the owner does."""
+    "subject", "body"}; `failed` a sentence for the owner. Prism never sends it: the owner does.
+
+    With the owner's free Treg token it also asks who decides there (`titles`, from the card's kind of buyer) and that
+    person's e-mail, given only when it checks as valid: "person" in what `done` carries."""
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, offer, summary: str, hit, cfg: dict):
+    def __init__(self, offer, summary: str, hit, cfg: dict, titles=()):
         super().__init__()
         self.offer, self.summary, self.hit, self.cfg = offer, summary, hit, _run_cfg(cfg)
+        self.titles = tuple(titles or ())
 
     def run(self):
         try:
-            from prospector import buyers, contact_find
+            from prospector import buyers, contact_find, treg_sources
             mail = buyers.draft_email(self.offer, self.summary, self.hit, buyers.make_ask(self.cfg))
             where = contact_find.find(mail["company"], self.cfg, website=buyers._own_site(self.hit)) \
                 if mail["company"] else {"company": "", "domain": "", "email": "", "found_on": "", "phones": []}
-            self.done.emit({**where, "company": mail["company"] or where["company"],
+            if self.hit.phone:                       # the listing's own number comes first
+                where = {**where, "phones": [self.hit.phone] + [p for p in where.get("phones") or []
+                                                                if p != self.hit.phone]}
+            person = {}
+            domain = where.get("domain") or buyers.host_of(buyers._own_site(self.hit))
+            if domain and treg_sources.available(self.cfg):
+                person = treg_sources.find_person(domain, self.titles, key=treg_sources.api_key(self.cfg))
+            self.done.emit({**where, "company": mail["company"] or where["company"], "person": person,
                             "subject": mail["subject"], "body": mail["body"]})
         except Exception as e:                          # noqa: BLE001
             self.failed.emit(str(e) or "Couldn't write the e-mail.")

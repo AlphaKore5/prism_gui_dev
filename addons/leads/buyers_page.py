@@ -32,24 +32,26 @@ import i18n
 import theme
 from addons.leads import result_rows as RR
 from prospector import buyers as B
+from prospector import gateway
 from widgets import controls as C
 
 DOCK_MIN = 1100      # the body is at least this wide: the panel sits beside the list
 PANEL_W = 700         # the docked panel's width
 FULL_ROWS_MIN = 820   # the list beside the panel keeps its full rows (pills, Accept) while it is at least this wide
 CHANNEL_LABEL = {B.LIST: "Companies like your customer", B.TENDER: "Public tender", B.HIRING: "Hiring", B.NEWS: "Company news", B.FUNDING: "Funding",
-                 B.ASKING: "Asked online", B.PROJECTS: "Posted a project", B.SWITCHERS: "Unhappy with a competitor"}
+                 B.ASKING: "Asked online", B.PROJECTS: "Posted a project", B.SWITCHERS: "Unhappy with a competitor",
+                 B.LOCAL: "Local businesses", B.ADS: "Running ads now"}
 CHANNEL_HELP = {
-    B.LIST: "Companies that fit the size and place of your customer, then checked for a recent sign they are growing. "
-            "Needs your own Exa key.",
+    B.LIST: "Companies that fit the size and place of your customer, then checked for a recent sign they are growing.",
+    B.LOCAL: "Businesses of your customer's kind in your town, from Google Maps, with their phone numbers.",
+    B.ADS: "Companies paying for ads right now, so they have a marketing budget.",
     B.TENDER: "Open bids and quotation requests from public buyers. The strongest sign, and it expires: closed bids are dropped.",
     B.HIRING: "Companies hiring for the job that uses what you sell.",
     B.NEWS: "New plants and expansions: a reason to call, not a request.",
     B.FUNDING: "Companies that just raised money, so they are buying.",
     B.ASKING: "People who posted that they need it. Rare for niche B2B, so it is off unless you turn it on.",
     B.PROJECTS: "Projects posted this week on Freelancer.com, with their budget and how many have bid. Free, no key.",
-    B.SWITCHERS: "People who left a 1- or 2-star review of a competitor's app in the last 30 days. Needs the "
-                 "competitors' Google Play links and your Monid key."}
+    B.SWITCHERS: "People who left a bad review of a competitor: on Google, G2, Capterra or its Google Play app."}
 _KIND_PILL = {B.DECLARED: ("They asked", "ok"), B.INFERRED: ("Likely fit", "info")}
 
 
@@ -122,6 +124,7 @@ class BuyersPage(QWidget):
     replyRequested = Signal(object)                 # buyers.Hit: write the reply the owner will send
     emailRequested = Signal(object)                 # buyers.Hit: write an e-mail to its own address
     againToggled = Signal(bool)                     # "Look again every 3 days" was ticked or unticked
+    tregSaved = Signal(str)                         # a Treg token typed on the page, to be kept
     huntPicked = Signal(str)                        # the id of an earlier hunt, from the Hunts menu
 
     def __init__(self, parent=None):
@@ -135,6 +138,8 @@ class BuyersPage(QWidget):
         self._tab = "total"                     # Total | New | Accepted | Put away
         self._compact = False                   # the panel is docked beside the list: rows are short
         self._monid = False                     # Monid's sources (Indeed, Google News, Reddit, HN) are on
+        self._treg = False                      # the extra places can be searched
+        self._shared = False                    # through Prism's server (the credit pool)
         self._ideal = ""                        # who exactly buys it, from the offer's reading
         self._company_kinds, self._max_staff = (), 0     # what the buying companies do, and the largest that fits
         self._competitors = ""                  # kinds of organisation that sell the same thing, from the offer's reading
@@ -183,6 +188,7 @@ class BuyersPage(QWidget):
         self.panel.emailRequested.connect(self.emailRequested)
         self.panel.expandToggled.connect(lambda _on: self._place_panel())
         self.set_monid(False)                       # says how to turn Monid on, and syncs the buttons
+        self.set_treg(False, shared=gateway.pooled())
 
     # ── the header: title, toolbar and tabs, as Find people has them ──────────
     def _build_header(self) -> QWidget:
@@ -369,9 +375,20 @@ class BuyersPage(QWidget):
         srow.setColumnStretch(4, 1)
         v.addLayout(srow)
         self.rivals_edit = QLineEdit()
-        self.rivals_edit.setPlaceholderText(i18n.t("Competitors' Google Play links, separated by commas"))
+        self.rivals_edit.setPlaceholderText(i18n.t("Your competitors: names or Google Play links, separated by commas"))
         self.rivals_edit.textChanged.connect(self._sync)
         v.addWidget(self.rivals_edit)
+        self.treg_note = C.label("", level="SUPPORT", colour=theme.NEUTRAL[700], wrap=True)
+        v.addWidget(self.treg_note)
+        token = QHBoxLayout()
+        token.setSpacing(theme.SPACE_3)
+        self.treg_edit = QLineEdit()
+        self.treg_edit.setEchoMode(QLineEdit.Password)            # never on screen
+        self.treg_edit.returnPressed.connect(self._save_treg)
+        self.treg_btn = C.button(i18n.t("Save token"), "secondary", on_click=self._save_treg)
+        token.addWidget(self.treg_edit, 1)
+        token.addWidget(self.treg_btn)
+        v.addLayout(token)
         self.again_box = QCheckBox(i18n.t("Look again every 3 days, when you open Find buyers"))
         self.again_box.toggled.connect(self.againToggled)
         v.addWidget(self.again_box)
@@ -436,6 +453,36 @@ class BuyersPage(QWidget):
             self.set_status(i18n.t("Describe what you sell first."))
             return
         self.readRequested.emit(offer)
+
+    def _save_treg(self) -> None:
+        value = self.treg_edit.text().strip()
+        if value:
+            self.tregSaved.emit(value)
+
+    def set_treg(self, on: bool, shared: bool = False) -> None:
+        """Say whether the extra places are on, and what the owner gets or has to do for them. `shared` is the credit
+        pool: Prism's server searches them, so there is no token to paste and no provider to name."""
+        self._treg = bool(on)
+        self._shared = bool(shared)
+        self.treg_edit.setVisible(not shared)
+        self.treg_btn.setVisible(not shared)
+        self.treg_edit.clear()
+        self.monid_note.setVisible(not on and not shared)     # the extra places are asked first: the line would mislead
+        if shared:
+            n = gateway.rate("buyer_search", 1)
+            self.treg_note.setText(
+                i18n.t("Google Maps, ads, jobs, news, posts and reviews are searched too. Each of these searches "
+                       "costs {n} credit, only when it finds something.").format(n=n) if on else "")
+        else:
+            self.treg_note.setText(
+                i18n.t("Your free Treg token is saved. Google Maps, ads, jobs, news, Reddit, X and reviews are searched "
+                       "at no cost. Treg allows about 30 searches a day for each and 50 an hour in all: about one full search an hour.") if on else
+                i18n.t("Add a free Treg token (get one at treg.to, no card) to search Google Maps, ads, Reddit, X and "
+                       "reviews at no cost."))
+        self.treg_note.setVisible(bool(self.treg_note.text()))
+        self.treg_edit.setPlaceholderText(i18n.t("Paste a new token to replace it") if on
+                                          else i18n.t("Paste your Treg token"))
+        self._sync()
 
     def _hunt_now(self, preview: bool) -> None:
         self.huntRequested.emit(self.offer(), self._summary, self.types(), self.channels(), preview)
@@ -533,8 +580,9 @@ class BuyersPage(QWidget):
         self.preview_btn.setEnabled(can)
         self.run_btn.setEnabled(can)
         if picked and chans:
-            full = B.estimate(self.offer(), picked, chans, monid=self._monid)
-            quick = B.estimate(self.offer(), picked, chans, preview=True, monid=self._monid)
+            full = B.estimate(self.offer(), picked, chans, monid=self._monid, treg=self._treg, shared=self._shared)
+            quick = B.estimate(self.offer(), picked, chans, preview=True, monid=self._monid, treg=self._treg,
+                               shared=self._shared)
             self.estimate.setText(i18n.t("The full search makes about {s} web searches and {m} AI reads. "
                                          "The quick preview makes {q} searches.").format(
                 s=full["searches"], m=full["model_calls"], q=quick["searches"]))
@@ -687,7 +735,8 @@ class BuyersPage(QWidget):
             actions.append((i18n.t("Not a fit"), False,
                             lambda _=False, c=h: self.decisionRequested.emit([c.id], B.NOT_A_FIT, "")))
         row = RR.ResultRow(RR.RowSpec(key=idx, name=h.who or h.title, company=i18n.t(CHANNEL_LABEL[h.channel]),
-                                      subline=h.why or h.snippet, pills=pills, actions=actions,
+                                      subline=" · ".join(x for x in (h.phone, h.why or h.snippet) if x),
+                                      pills=pills, actions=actions,
                                       checkable=False))
         row.clicked.connect(lambda _i, c=h: self.open_card(c))
         return row

@@ -85,7 +85,22 @@ class EmailDialog(PrismDialog):
         self.phones.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.phones.setVisible(bool(numbers))
         self.body.addWidget(self.phones)
-        self.to_edit = QLineEdit(self.mail.get("email") or "")
+        person = self.mail.get("person") or {}
+        who = ", ".join(x for x in (person.get("name"), person.get("title")) if x)
+        self.person = C.label(i18n.t("Who to contact: {p}").format(p=who) if who else "", level="SUPPORT",
+                              colour=theme.NEUTRAL[700], wrap=True)
+        self.person.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.person.setVisible(bool(who))
+        self.body.addWidget(self.person)
+        checked = person.get("email") or ""
+        self.use_person = self.button(i18n.t("Use their address ({e})").format(e=checked), on_click=self.use_theirs)
+        self.use_person.setVisible(bool(checked) and checked != self.mail.get("email"))
+        self.body.addWidget(self.use_person)
+        spent = int(person.get("charged") or 0)
+        if checked and spent:
+            self.body.addWidget(C.label(i18n.t("Their checked address cost {n} credits.").format(n=spent),
+                                        level="SUPPORT", colour=theme.NEUTRAL[700], wrap=True))
+        self.to_edit = QLineEdit(self.mail.get("email") or checked)
         self.to_edit.setPlaceholderText(i18n.t("To"))
         self.body.addWidget(self.to_edit)
         self.subject_edit = QLineEdit(self.mail.get("subject") or "")
@@ -105,6 +120,9 @@ class EmailDialog(PrismDialog):
         self.footer.add_secondary(self.mail_btn)
         self.footer.set_primary(self.save_btn)
         self.resize(660, 560)
+
+    def use_theirs(self) -> None:
+        self.to_edit.setText((self.mail.get("person") or {}).get("email") or "")
 
     def current(self) -> dict:
         return {**self.mail, "email": self.to_edit.text().strip(), "subject": self.subject_edit.text().strip(),

@@ -34,7 +34,8 @@ from prospector import gateway
 from addons.leads import buyers_store as BS
 from addons.leads.buyers_page import BuyersPage
 from addons.leads.store import StoreError
-from addons.leads.workers import BuyerEmailWorker, BuyerHuntWorker, BuyerOfferWorker, BuyerReplyWorker
+from addons.leads.workers import (BuyerEmailWorker, BuyerHuntWorker, BuyerOfferWorker, BuyerReplyWorker,
+                                  CreditsWorker)
 
 
 class BuyersController(QObject):
@@ -45,6 +46,8 @@ class BuyersController(QObject):
         self.host, self.page = host, page
         self._read_worker = None
         self._hunt_worker = None
+        self._status_worker = None              # asking the server what it can search
+        self._status_then = None
         self._reply_worker = None
         self._reply_dialog = None
         self._email_worker = None
@@ -61,6 +64,32 @@ class BuyersController(QObject):
         page.emailRequested.connect(self._email)
         page.againToggled.connect(self._set_again)
         page.huntPicked.connect(self._pick_hunt)
+        page.tregSaved.connect(self._save_treg)
+
+    # ── what the server can search ────────────────────────────────────────────
+    def _ask_server(self, then) -> bool:
+        """On the pool, which places are switched on and what they cost is the server's answer: ask once, off the UI
+        thread, before it is shown or priced. True while waiting, and `then` runs when it arrives (or fails)."""
+        if not gateway.pooled() or gateway.asked():
+            return False
+        if self._status_worker is not None:
+            return True
+        self._status_worker = CreditsWorker()
+        self._status_then = then
+        self._status_worker.done.connect(lambda _status: self._after_status())
+        self._status_worker.failed.connect(lambda _why: self._after_status())
+        self._status_worker.start()
+        return True
+
+    def _after_status(self) -> None:
+        self._status_worker, then = None, self._status_then
+        self._status_then = None
+        if then:
+            then()
+
+    def _show_sources(self) -> None:
+        self.page.set_monid(B.monid_ready(self.host.cfg))
+        self.page.set_treg(B.treg_ready(self.host.cfg), shared=gateway.pooled())
 
     # ── where it is kept ──────────────────────────────────────────────────────
     def folder(self) -> str:
@@ -70,7 +99,8 @@ class BuyersController(QObject):
     def on_shown(self) -> None:
         """The tab was opened: put back the offer the owner last described and
         the newest hunt, once."""
-        self.page.set_monid(B.monid_ready(self.host.cfg))
+        if not self._ask_server(self._show_sources):
+            self._show_sources()
         if self._loaded:
             return
         self._loaded = True
@@ -164,6 +194,11 @@ class BuyersController(QObject):
     def _cr(n: int) -> str:
         return i18n.t("1 credit") if int(n) == 1 else i18n.t("{n} credits").format(n=f"{int(n):,}")
 
+    def _save_treg(self, token: str) -> None:
+        """Keep the owner's free Treg token, beside the other search settings."""
+        self.host._save_cfg("treg_token", token)
+        self.page.set_treg(B.treg_ready(self.host.cfg))
+
     # ── step one: read the offer ──────────────────────────────────────────────
     def _read(self, offer) -> None:
         if self._read_worker is not None or self._hunt_worker is not None:
@@ -206,15 +241,25 @@ class BuyersController(QObject):
         self.page.set_busy(False, why or i18n.t("Couldn't read what you sell."))
 
     # ── step two: the hunt ────────────────────────────────────────────────────
-    def _hunt(self, offer, summary: str, types: list, channels, preview: bool, _chained: bool = False) -> None:
+    def _hunt(self, offer, summary: str, types: list, channels, preview: bool, _chained: bool = False,
+              _asked: bool = False) -> None:
         if self._hunt_worker is not None or self._read_worker is not None:
             return
+        if not _asked and set(channels or ()) - {B.PROJECTS}:
+            def go():
+                self.page.set_busy(False, "")
+                self._hunt(offer, summary, types, channels, preview, _chained, _asked=True)
+            if self._ask_server(go):
+                self.page.set_busy(True, i18n.t("Checking your account…"))
+                return
         if offer.rivals != BS.load_offer(self.folder())[0].rivals and summary:
             try:                                        # the competitor links are kept from the first search that uses them
                 BS.save_offer(self.folder(), offer, summary, types)
             except StoreError:
                 pass
-        if not _chained and B.LIST in set(channels or ()) and not offer.company_kinds:
+        treg = B.treg_ready(self.host.cfg)
+        by_kind = {B.LIST, B.LOCAL} if treg else {B.LIST}        # searched by what the buying companies do
+        if not _chained and by_kind & set(channels or ()) and not offer.company_kinds:
             # An offer read before the company list existed cannot be searched for companies: read it again first,
             # then run this hunt, instead of running and saying so afterwards (22-Nov-2026).
             self._after_read = (tuple(channels), bool(preview))
@@ -224,9 +269,17 @@ class BuyersController(QObject):
             return
         monid = B.monid_ready(self.host.cfg)
         self.page.set_monid(monid)
-        est = B.estimate(offer, types, channels, preview=preview, monid=monid)
+        self.page.set_treg(treg, shared=gateway.pooled())
+        exa = B.exa_ready(self.host.cfg)
+        est = B.estimate(offer, types, channels, preview=preview, monid=monid, treg=treg, exa=exa,
+                         free_list=treg and (gateway.pooled() or not exa), shared=gateway.pooled())
         if not est["searches"]:
-            if B.LIST in set(channels or ()) and not offer.company_kinds:
+            if not treg and set(channels or ()) and set(channels) <= {B.LOCAL, B.ADS}:
+                self.page.set_status(
+                    i18n.t("Those places aren't switched on for your account yet. Nothing was charged.")
+                    if gateway.pooled() else
+                    i18n.t("Those places need a free Treg token. Paste it under Where to look and press Save token."))
+            elif by_kind & set(channels or ()) and not offer.company_kinds:
                 self.page.set_status(i18n.t("Prism couldn't tell what kind of companies your customers are. "
                                             "Say more about who buys it in your description and try again."))
             else:
@@ -235,16 +288,20 @@ class BuyersController(QObject):
         if gateway.pooled():
             search = gateway.rate("hunt", 1)
             read = gateway.rate("ai_qualify", 1)
-            paid = est["searches"] - est.get("free", 0)          # Freelancer.com searches cost nothing
-            top = paid * search + est["model_calls"] * read
-            if not self.confirm(i18n.t("Quick preview") if preview else i18n.t("Find my buyers"), [
-                    i18n.t("It will run {n} web searches and {m} AI reads — up to {c}.").format(
-                        n=paid, m=est["model_calls"], c=self._cr(top)),
-                    i18n.t("A search that finds nothing is not charged.")]):
+            more, details = est.get("more", 0), est.get("details", 0)
+            paid = est["searches"] - est.get("free", 0) - more   # Freelancer.com searches cost nothing
+            top = (paid * search + more * gateway.rate("buyer_search", 1) + details * gateway.rate("company_lookup", 1)
+                   + est["model_calls"] * read)
+            lines = [i18n.t("It will run {n} web searches and {m} AI reads — up to {c}.").format(
+                         n=paid + more, m=est["model_calls"], c=self._cr(top))]
+            if details:
+                lines.append(i18n.t("It also looks up company details for up to {n} companies.").format(n=details))
+            lines.append(i18n.t("A search that finds nothing is not charged."))
+            if not self.confirm(i18n.t("Quick preview") if preview else i18n.t("Find my buyers"), lines):
                 return
         self.page.set_busy(True, i18n.t("Searching…"))
         self._hunt_worker = BuyerHuntWorker(offer, summary, types, channels, self.host.cfg, preview,
-                                            memory=self._memory())
+                                            memory=self._memory(), extra_places=treg)
         self._hunt_worker.progress.connect(lambda i, n, ch: self.page.set_busy(
             True, i18n.t("Searching {i} of {n}…").format(i=i, n=n)))
         self._hunt_worker.waiting.connect(lambda why: self.page.set_busy(True, i18n.t(why)))
@@ -314,9 +371,10 @@ class BuyersController(QObject):
                                                                    "company's address on its website — about {c}.")
                                                             .format(c=self._cr(price))]):
                 return
-        offer, summary, _types = BS.load_offer(self.folder())
+        offer, summary, types = BS.load_offer(self.folder())
         self.page.set_busy(True, i18n.t("Writing the e-mail and looking for their address…"))
-        self._email_worker = BuyerEmailWorker(offer, summary, hit, self.host.cfg)
+        titles = next((t.who_decides for t in types if t.key == hit.buyer_type), [])
+        self._email_worker = BuyerEmailWorker(offer, summary, hit, self.host.cfg, titles)
         self._email_worker.done.connect(lambda mail, h=hit: self._on_email(h, mail))
         self._email_worker.failed.connect(self._on_email_failed)
         self._email_worker.start()
@@ -342,6 +400,9 @@ class BuyersController(QObject):
         if mail.get("company"):
             lead.company = mail["company"]
         lead.email = (mail.get("email") or "").strip()
+        person = mail.get("person") or {}
+        if person.get("name") and lead.email and lead.email == person.get("email"):
+            lead.name, lead.title = person["name"], person.get("title") or ""
         if mail.get("domain"):
             lead.extra["website"] = mail["domain"]
         if not self.host._keep_as_contacts([lead], "buyers"):

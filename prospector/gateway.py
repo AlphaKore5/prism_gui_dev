@@ -381,7 +381,7 @@ def rate(action: str, default: int = 1) -> int:
 # than it and has no route for it, so it is NOT ready, and never asked: asking 404s, and a screen that offered it
 # would quote a price for a lookup that cannot run (PR #18 review, 25-Nov-2026). Unknown — the server not asked
 # yet — is not ready either: the screen asks again once the status arrives.
-NEWER_OPS = ("apollo", "mobile", "hunt", "mobile_exa", "person_check", "qualify_exa", "people_free", "hunter")
+NEWER_OPS = ("apollo", "mobile", "hunt", "mobile_exa", "person_check", "qualify_exa", "people_free", "hunter", "buyer_search")
 
 
 def ready(op: str) -> bool:
@@ -503,6 +503,29 @@ def _rows(op: str, **params) -> list | None:
         return None
     rows = (out.get("result") or {}).get("results")
     return rows if isinstance(rows, list) else None
+
+
+def buyer_tool(tool: str, args: dict) -> dict:
+    """One of Find buyers' extra places, searched by the server on our account: what came back, maybe empty.
+    Charged only when it found something. Raises GatewayError."""
+    return (_call("buyer-search", tool=tool, args=dict(args)).get("result") or {}).get("output") or {}
+
+
+def buyer_contact(domain: str, titles) -> dict:
+    """{"name", "title", "email", "charged"} of one decision maker at `domain`, or {}. Charged only for an
+    e-mail address that checked as valid."""
+    try:
+        out = _call("buyer-contact", domain=domain, titles=[str(t)[:80] for t in list(titles or ())[:5]])
+    except GatewayError:
+        return {}
+    person = (out.get("result") or {}).get("person") or {}
+    return {**person, "charged": int(out.get("charged", 0) or 0)} if person else {}
+
+
+def asked() -> bool:
+    """Whether the server has said, since start-up, what it can do and what that costs."""
+    with _lock:
+        return bool(_state["ready"]) or _state["outdated"]
 
 
 def company_rows(name: str) -> list | None:

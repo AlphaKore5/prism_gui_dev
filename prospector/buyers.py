@@ -49,11 +49,18 @@ PROJECTS = "projects"
 # People who left a 1- or 2-star review of a competitor's app in the last 30 days: unhappy with what they use now
 # (28-Nov-2026 test: 9 such reviews of AiSensy, Interakt and Wati in a month). Needs the competitors' Google Play apps.
 SWITCHERS = "switchers"
-CHANNELS = (LIST, TENDER, HIRING, NEWS, FUNDING, ASKING, PROJECTS, SWITCHERS)
+# Two sources that need the owner's free Treg token (prospector/treg_sources.py):
+# businesses of a kind in the owner's town, from Google Maps, with their phone numbers ...
+LOCAL = "local"
+# ... and companies paying for ads right now (the Meta and LinkedIn ad libraries): they have a marketing budget.
+ADS = "ads"
+CHANNELS = (LIST, LOCAL, TENDER, HIRING, NEWS, FUNDING, ADS, ASKING, PROJECTS, SWITCHERS)
+LOCAL_READ = 24                 # local businesses the model reads in one hunt, beside SCORE_CAP for the other cards
+LOCAL_INTENT_FLOOR = 30         # a Maps listing shows no need; fit decides, so a fitting one is not hidden as "weak"
 RIVALS_MAX = 4                  # competitor apps read per hunt: two calls each (1-star and 2-star)
 DECLARED, INFERRED = "declared", "inferred"
 KIND_OF = {LIST: INFERRED, TENDER: DECLARED, ASKING: DECLARED, HIRING: INFERRED, NEWS: INFERRED, FUNDING: INFERRED,
-           PROJECTS: DECLARED, SWITCHERS: INFERRED}
+           PROJECTS: DECLARED, SWITCHERS: INFERRED, LOCAL: INFERRED, ADS: INFERRED}
 # What a hunt searches unless the owner changes it. LIST comes first: companies that FIT the customer, found in a
 # company index and gated on size and place before any signal is searched (22-Nov-2026: signal-first searches of
 # the open web found news about companies that were never customers). News, funding, tenders and "asked online"
@@ -163,6 +170,8 @@ class Hit:
     reason: str = ""
     replies: int = -1              # replies a post has, or bids a project has; -1 when the source does not say
     budget: str = ""               # a project's budget as the poster gave it ("₹1,500–12,500"); "" when none
+    phone: str = ""                # the business's published number, when the source gives one (Google Maps)
+    website: str = ""              # the organisation's OWN site, when the source says which it is
 
     @property
     def score(self) -> int:
@@ -354,7 +363,7 @@ def offer_prompt(offer: Offer) -> str:
         'seller\'s own kind of business>"],\n'
         ' "max_staff": <the largest headcount (a number) that still fits as a customer, or 0 when size does not matter>,\n'
         ' "competitors": ["<kinds of organisation that SELL the same or a similar thing: never buyers>"],\n'
-        ' "channels": ["<which of list, tender, hiring, news, funding, asking fit THIS seller>"],\n'
+        ' "channels": ["<which of list, local, tender, hiring, news, funding, ads, asking fit THIS seller>"],\n'
         ' "buyer_types": [{"name": "<a kind of buyer, 2-5 words>",\n'
         '   "why": "<one line: why this kind of buyer needs it>",\n'
         '   "who_decides": ["<job titles>"],\n'
@@ -364,7 +373,9 @@ def offer_prompt(offer: Offer) -> str:
         '   "triggers": ["<events that mean they are buying soon: new plant, funding, a tender>"],\n'
         '   "exclude": ["<kinds of company to skip: competitors, resellers>"]}]}\n'
         "channels: list (companies that match the customer, found in a company index) fits almost every seller of a "
-        "B2B product; tender only when this seller's buyers buy through public tenders; hiring when the buyer hires for the "
+        "B2B product; local (businesses of a kind in one town, from Google Maps) when buyers are shops, factories, "
+        "clinics or other places with an address; ads (companies advertising right now) when a marketing budget means "
+        "they buy; tender only when this seller's buyers buy through public tenders; hiring when the buyer hires for the "
         "job that uses the product; news for expansions; funding when fresh money means buying; asking only for "
         "products people discuss online. Pick the ones that fit, usually two or three.\n"
         f"Give 3 to {MAX_TYPES} buyer types. Prefer buyers a small seller can really win. "
@@ -459,13 +470,62 @@ def _location(offer: Offer) -> str:
     return ""
 
 
-def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, monid: bool = False) -> list:
+def _places(offer: Offer, limit: int) -> list:
+    """The towns or states the owner named, without the country alone; the whole of where they sell when none."""
+    found = [p.strip()[:60] for p in re.split(r"[,/;]", offer.regions or "")
+             if p.strip() and p.strip().casefold() not in ("india", "bharat", "in")]
+    return found[:limit] or [_where(offer)]
+
+
+def country_code(offer: Offer) -> str:
+    """The ISO code of the one country the owner sells in (India when they named none); "" when they named several."""
+    from . import places
+    codes = places.countries_in(offer.regions or "India")
+    if len(codes) == 1:
+        return next(iter(codes))
+    return "" if codes else "IN"
+
+
+def rival_reads(offer: Offer, *, monid: bool, treg: bool) -> tuple:
+    """(reads, unread) for "Unhappy with a competitor". A read is (source, what to ask, what the owner pasted): a
+    Google Play app through Monid, a G2 or Capterra page or a plain company name through Treg. `unread` are the
+    entries no available source can read."""
+    reads, unread = [], []
+    for item in offer.rivals or ():
+        raw = str(item).strip()
+        if not raw:
+            continue
+        low, pkg = raw.casefold(), app_id(raw)
+        g2 = re.search(r"g2\.com/products/([a-z0-9-]+)", low)
+        if g2:
+            found = [("treg_g2", g2.group(1), g2.group(1))] if treg else []
+        elif "capterra." in low and "/p/" in low:
+            found = [("treg_capterra", raw, raw.rstrip("/").split("/")[-1])] if treg else []
+        elif pkg:
+            found = [("playstore", pkg, raw)] if monid else []
+        elif treg and "://" not in low:
+            found = [("treg_g2", _slug(raw), raw), ("treg_mapreviews", raw, raw)]
+        else:
+            found = []
+        if found:
+            reads.extend(found)
+        else:
+            unread.append(raw)
+    return tuple(reads[:RIVALS_MAX * 2]), tuple(unread)
+
+
+def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, monid: bool = False,
+                 treg: bool = False, exa: bool = True) -> list:
     """One search per enabled buyer type per channel (two for "asked online" on Monid: Reddit and Hacker News).
     A preview is the cheap first look: the first two types, fewer rows, at most four searches.
 
     `monid` says Monid's sources are available. With it, hiring is Indeed jobs, news and funding are Google News,
     and "asked online" is Reddit and Hacker News: sources that return the company, the date and the text.
-    Without it every channel is an Exa search, as before. Tenders are always Exa: Monid has no Indian tenders."""
+    Without it every channel is an Exa search, as before. Tenders are always Exa: Monid has no Indian tenders.
+
+    `treg` says the owner has a free Treg token. Treg's sources cost nothing, so they are used before Monid's; they
+    also add "local" (Google Maps) and "ads". Tenders stay on Exa while `exa` is there (its page text names closing
+    dates; a Treg snippet often does not) and use Treg's web search when it is not."""
     wanted = [c for c in CHANNELS if c in set(channels or ())]
     live = [t for t in types if t.enabled]
     if preview:
@@ -474,12 +534,24 @@ def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, 
     where = _where(offer)
     loc = _location(offer)
     out = []
-    if SWITCHERS in wanted and monid:
-        # Not per buyer type: one read per competitor app and star rating, the newest 30 days.
-        for pkg, label in rival_apps(offer)[0][:2 if preview else RIVALS_MAX]:
-            for stars in (1, 2):
-                out.append(Query(SWITCHERS, "", pkg, 10 if preview else 25, 30, source="playstore", stars=stars,
-                                 label=label))
+    if SWITCHERS in wanted and (monid or treg):
+        # Not per buyer type: one read per competitor. A Play app is read by star rating, the newest 30 days.
+        reads = rival_reads(offer, monid=monid, treg=treg)[0]
+        for source, what, label in reads[:2 if preview else RIVALS_MAX * 2]:
+            if source == "playstore":
+                for stars in (1, 2):
+                    out.append(Query(SWITCHERS, "", what, 10 if preview else 25, 30, source="playstore",
+                                     stars=stars, label=label))
+            else:
+                out.append(Query(SWITCHERS, "", what, 10, 0, source=source, location=loc, label=label))
+    kinds_all = [k for k in (offer.company_kinds or ()) if str(k).strip()]
+    if LOCAL in wanted and treg:
+        # One Maps search per kind of company and town. The rows are capped so the model can read them all.
+        kinds, towns = kinds_all[:2 if preview else 4], _places(offer, 1 if preview else 2)
+        each = 5 if preview else max(6, LOCAL_READ // max(1, len(kinds) * len(towns)))
+        for kind in kinds:
+            for town in towns:
+                out.append(Query(LOCAL, "", f"{kind} in {town}", each, 0, source="treg_maps", location=town))
     if LIST in wanted:
         # No fallback to a buyer type's name: "Founder / Owner" as a company search finds nothing worth reading (22-Nov-2026).
         kinds = [k for k in (offer.company_kinds or ()) if str(k).strip()]
@@ -488,26 +560,40 @@ def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, 
     for t in live:
         need = (t.needs or [t.name])[0]
         for ch in wanted:
-            if ch in (LIST, SWITCHERS):
-                continue                                   # planned above: from the company kinds, from the rival apps
+            if ch in (LIST, LOCAL, SWITCHERS):
+                continue                                   # planned above: from the company kinds, from the rivals
             if ch == TENDER:
                 text = (f"open tender or request for quotation inviting bids for {need}, "
                         f"{where}, bid submission closing date")
-                out.append(Query(ch, t.key, text, num, 0))
+                out.append(Query(ch, t.key, text, num, 0, source="treg_web" if treg and not exa else "exa"))
+            elif ch == ADS:
+                if treg:
+                    # What the buying companies do finds their ads; a type's name ("Manufacturers") finds the
+                    # ads of firms selling TO them.
+                    words = kinds_all[live.index(t) % len(kinds_all)] if kinds_all else t.name
+                    out.append(Query(ch, t.key, words, num, 0, source="treg_ads"))
+                    if not preview:
+                        out.append(Query(ch, t.key, words, num, 0, source="treg_liads"))
             elif ch == HIRING:
                 role = (t.hiring_roles or t.who_decides or [t.name])[0]
-                if monid:
+                if treg:
+                    out.append(Query(ch, t.key, role, num, 30, source="treg_jobs", location=loc or where))
+                elif monid:
                     out.append(Query(ch, t.key, role, num, 30, source="indeed", location=loc))
                 else:
                     out.append(Query(ch, t.key, f"job opening for {role} at a {t.name} in {where}", num, 120))
             elif ch == NEWS:
                 trig = (t.triggers or ["expansion"])[0]
-                if monid:
+                if treg:
+                    out.append(Query(ch, t.key, f"{t.name} {trig} {loc or where}", num, 0, source="treg_news"))
+                elif monid:
                     out.append(Query(ch, t.key, f"{t.name} {trig} {loc}".strip(), num, 0, source="gnews", location=loc))
                 else:
                     out.append(Query(ch, t.key, f"{t.name} in {where} announces {trig}", num, 180))
             elif ch == FUNDING:
-                if monid:
+                if treg:
+                    out.append(Query(ch, t.key, f"{t.name} raises funding {loc or where}", num, 0, source="treg_news"))
+                elif monid:
                     out.append(Query(ch, t.key, f"{t.name} raises funding {loc}".strip(), num, 0, source="gnews", location=loc))
                 else:
                     out.append(Query(ch, t.key, f"{t.name} in {where} raises a funding round", num, 180))
@@ -515,30 +601,60 @@ def plan_queries(offer: Offer, types: list, channels, *, preview: bool = False, 
                 # Freelancer.com matches words, not sentences: the need in a few words, no "how do I".
                 out.append(Query(ch, t.key, " ".join(need.split()[:6]), num, 7, source="freelancer"))
             elif ch == ASKING:
-                if monid:
+                if treg:
+                    # These search words, not sentences: the need in a few of them.
+                    short = " ".join(need.split()[:5])
+                    out.append(Query(ch, t.key, f"how do I {short}", num, 0, source="treg_reddit"))
+                    out.append(Query(ch, t.key, short, num, 0, source="treg_x"))
+                    if not preview:
+                        out.append(Query(ch, t.key, short, num, 0, source="treg_threads"))
+                elif monid:
                     out.append(Query(ch, t.key, f"how do I {need}", num, 0, source="reddit"))
                     out.append(Query(ch, t.key, need, num, 0, source="hn"))
                 else:
                     # A buyer's own words about the problem. "Supplier" or "vendor" finds the SELLERS.
                     out.append(Query(ch, t.key, f"how do small businesses {need}? what tool do you use, {where}", num, 365))
-    return out[:4] if preview and LIST not in wanted else out[:6] if preview else out
+    return out[:4] if preview and not {LIST, LOCAL} & set(wanted) else out[:6] if preview else out
 
 
-def estimate(offer: Offer, types: list, channels, *, preview: bool = False, monid: bool = False) -> dict:
-    """What a hunt will ask for, before it runs: {"searches", "model_calls"}.
-    The model reads at most SCORE_CAP cards, SCORE_BATCH to a call."""
-    q = plan_queries(offer, types, channels, preview=preview, monid=monid)
-    free = sum(1 for x in q if x.source == "freelancer")
+def free_source(source: str) -> bool:
+    """A search that spends no credits: Freelancer.com, and everything asked with the owner's free Treg token."""
+    return source == "freelancer" or source.startswith("treg_")
+
+
+def estimate(offer: Offer, types: list, channels, *, preview: bool = False, monid: bool = False,
+             treg: bool = False, exa: bool = True, free_list: bool = False, shared: bool = False) -> dict:
+    """What a hunt will ask for, before it runs: {"searches", "model_calls", "free"}, and with `shared` "more" and "details" too.
+    The model reads at most SCORE_CAP cards, SCORE_BATCH to a call.
+
+    `shared` says the extra places are searched on our account and charged: `more` of the searches are priced as
+    "buyer_search", and up to `details` company records are looked up."""
+    q = plan_queries(offer, types, channels, preview=preview, monid=monid, treg=treg, exa=exa)
+    extra = [x for x in q if x.source.startswith("treg_")] if shared else []
+    places = sum(1 for x in extra if x.source == "treg_mapreviews")         # each is found on Maps first
+    more, details = len(extra) + places, 0
+    free = sum(1 for x in q if free_source(x.source) and not (shared and x.source.startswith("treg_")))
     web = [x for x in q if x.channel != LIST]
-    cards = min(SCORE_CAP, sum(x.num for x in web))
+    cards = (min(SCORE_CAP, sum(x.num for x in web if x.channel != LOCAL))
+             + min(LOCAL_READ, sum(x.num for x in web if x.channel == LOCAL)))
     # one more call checks the searches against what the owner wants, before any search is paid for
     calls = (-(-cards // SCORE_BATCH) + 1) if q else 0
-    searches = len(q)
+    searches = len(q) + places
     if len(web) != len(q):                      # the company list: its searches, a signal lookup per company, two reads
-        searches += LIST_SIGNALS_PREVIEW if preview else LIST_SIGNALS
+        signals = LIST_SIGNALS_PREVIEW if preview else LIST_SIGNALS
+        searches += signals
         calls += 2
-    # `free`: Freelancer.com searches cost nothing, so the credit estimate leaves them out.
-    return {"searches": searches, "model_calls": calls, "free": free}
+        if free_list and shared:                        # the company list is read through our account
+            from .buyers_list import TregLister
+            more += len(q) - len(web) + signals
+            details = min(TregLister.DETAILS_MAX, TregLister.DETAILS_PER_SEARCH * (len(q) - len(web)))
+        elif free_list:
+            free += len(q) - len(web) + signals
+    # `free`: searches the estimate leaves out (Freelancer.com, and everything asked with a developer's own token).
+    out = {"searches": searches, "model_calls": calls, "free": free}
+    if shared:
+        out.update(more=more, details=details)
+    return out
 
 
 # ── the intent check ──────────────────────────────────────────────────────────
@@ -575,9 +691,10 @@ def check_queries(offer: Offer, summary: str, types: list, queries: list, ask, l
     search runs as planned, and the owner is told it was not checked."""
     if not queries:
         return queries, []
-    # A competitor's app is the owner's own choice, not a search phrase to judge: those reads always run.
-    fixed = [q for q in queries if q.channel == SWITCHERS]
-    queries = [q for q in queries if q.channel != SWITCHERS]
+    # A competitor, a Maps search and an ad-library search are the owner's own choice, not a search phrase that
+    # should show the need: those reads always run.
+    fixed = [q for q in queries if q.channel in (SWITCHERS, LOCAL, ADS)]
+    queries = [q for q in queries if q.channel not in (SWITCHERS, LOCAL, ADS)]
     if not queries:
         return fixed, []
     kept, notes = _check(offer, summary, types, queries, ask, learned)
@@ -605,7 +722,7 @@ def _check(offer: Offer, summary: str, types: list, queries: list, ask, learned:
         r = verdicts.get(i)
         if r is None or r.get("keep") is not False:
             better = " ".join(str(r.get("better") or "").split())[:200] if r else ""
-            if better and q.source == "exa" and not re.search(r"supplier|vendor", better, re.I):
+            if better and q.source in ("exa", "treg_web", "treg_news") and not re.search(r"supplier|vendor", better, re.I):
                 q = replace(q, text=better)
             kept.append(q)
             continue
@@ -643,7 +760,7 @@ def blocked(url: str, own_domain: str = "") -> bool:
     seller's own site. The one rule a new card and a card read back from an old hunt both go through, so a page we
     learn to ignore stays ignored in the hunts already saved."""
     low = (url or "").lower()
-    if any(b in low for b in _NOT_BUYERS):
+    if "facebook.com/ads/library" not in low and any(b in low for b in _NOT_BUYERS):
         return True
     host = host_of(url)
     return bool(own_domain and (host == own_domain or host.endswith("." + own_domain)))
@@ -682,8 +799,12 @@ def make_hit(row: dict, q: Query, today: date, *, own_domain: str = "") -> "Hit 
         return None
     host = host_of(url)
     # A tender page is judged by its closing date, and may well quote words from our query; the others may not echo it.
-    if blocked(url, own_domain) or (q.channel != TENDER and echoes_query(q.text, title, snippet)):
+    structured = q.channel in (LOCAL, ADS)           # one business's own listing or ad, not a page about the search
+    if blocked(url, own_domain) or (q.channel != TENDER and not structured and echoes_query(q.text, title, snippet)):
         return None
+    website = str(row.get("website") or "").strip()[:200]
+    if website and own_domain and blocked(website, own_domain) and host_of(website).endswith(own_domain):
+        return None                                  # the seller's own listing
     published = _published(row)
     closes, status = "", UNKNOWN
     if q.channel == TENDER:
@@ -705,7 +826,8 @@ def make_hit(row: dict, q: Query, today: date, *, own_domain: str = "") -> "Hit 
     return Hit(id=hit_id(url), channel=q.channel, kind=KIND_OF[q.channel], who=who,
                title=title, snippet=snippet[:keep], url=url, source=source, published=published,
                closes=closes, status=status, buyer_type=q.type_key, replies=replies,
-               budget=" ".join(str(row.get("budget") or "").split())[:40])
+               budget=" ".join(str(row.get("budget") or "").split())[:40],
+               phone=" ".join(str(row.get("phone") or "").split())[:40], website=website)
 
 
 _DOUBTS = (
@@ -723,7 +845,10 @@ _DOUBTS = (
      r"start(ing)? (a|my) .{0,30}business"),
     ("someone selling services, not buying",
      r"i (can|will) (help|build|do)|we offer|our services|hire me|available for (work|projects|hire)|dm me for|"
-     r"looking for clients|\[for hire\]|my portfolio"),
+     r"looking for clients|\[for hire\]|my portfolio|"
+     # a seller's advert posted as a post (2-Jan-2027: every X result for "corrugated boxes" was a box maker)
+     r"dm us|order (now|today|yours)|shop now|get (a |your )?(free )?quote|link in (our )?bio|are you looking|"
+     r"is your .{0,25}ready|visit (our website|www)|custom .{0,40}for (your|every) (brand|business)"),
 )
 
 
@@ -772,7 +897,8 @@ def freshen(h: Hit, today: date) -> Hit:
     return h
 
 
-_RULE_INTENT = {LIST: 20, TENDER: 75, ASKING: 60, HIRING: 50, NEWS: 40, FUNDING: 45, PROJECTS: 70, SWITCHERS: 55}
+_RULE_INTENT = {LIST: 20, TENDER: 75, ASKING: 60, HIRING: 50, NEWS: 40, FUNDING: 45, PROJECTS: 70, SWITCHERS: 55,
+                LOCAL: 35, ADS: 45}
 
 
 def rule_score(h: Hit) -> Hit:
@@ -793,7 +919,9 @@ def rule_score(h: Hit) -> Hit:
              TENDER: "A public bid page that matched your search.",
              ASKING: "A post that matched what you sell.",
              PROJECTS: "A project someone posted, with a budget, that matched what you sell.",
-             SWITCHERS: "Left a bad review of a competitor's app in the last 30 days.",
+             SWITCHERS: "Left a bad review of a competitor.",
+             LOCAL: "A business on Google Maps of the kind you sell to. No need was read.",
+             ADS: "Paying for ads right now, so it has a marketing budget.",
              HIRING: "Hiring for a job that uses what you sell.",
              NEWS: "A recent move that may need what you sell.",
              FUNDING: "Recently funded, so it may be buying."}[h.channel]
@@ -827,6 +955,11 @@ def score_prompt(offer_summary: str, types: dict, hits: list, competitors: str =
         f"WHAT IS SOLD: {offer_summary[:300]}\n"
         + (f"THE CUSTOMER: {ideal[:300]}\n" if ideal else "")
         + (f"COMPETITORS (they SELL the same or a similar thing: NEVER buyers): {competitors[:400]}\n" if competitors else "")
+        + ("A page whose channel is 'local' is one business's own Google Maps listing: it IS that organisation, never "
+           "a directory. role=buyer when a business of that category would use what is sold; judge fit from its name, "
+           "category and address.\n" if any(h.channel == LOCAL for h in hits) else "")
+        + ("A page whose channel is 'ads' is one organisation's own advertisement: 'who' is the advertiser.\n"
+           if any(h.channel == ADS for h in hits) else "")
         + (learned + "\n" if learned else "")
         + "\n"
         f"PAGES:\n{json.dumps(rows, ensure_ascii=False)}\n\n"
@@ -900,7 +1033,8 @@ def model_score(hits: list, offer_summary: str, types: dict, ask, competitors: s
 
 def hunt(offer: Offer, summary: str, types: list, channels, search, ask=None, *,
          preview: bool = False, today: "date | None" = None, on_progress=None,
-         cancelled=None, monid: bool = False, lister=None, memory=None) -> HuntResult:
+         cancelled=None, monid: bool = False, treg: bool = False, exa: bool = True, lister=None,
+         memory=None) -> HuntResult:
     """Run the searches and return the cards worth reading, best first.
 
     `search(query) -> list[dict] | None` — None is a failed search (counted and
@@ -909,19 +1043,28 @@ def hunt(offer: Offer, summary: str, types: list, channels, search, ask=None, *,
     and said. `memory` is what the owner already judged (buyers_learn): those companies are not shown or read again,
     and their taste goes to the model."""
     today = today or date.today()
-    queries = plan_queries(offer, types, channels, preview=preview, monid=monid)
-    stale = LIST in set(channels or ()) and not any(q.channel == LIST for q in queries)
+    queries = plan_queries(offer, types, channels, preview=preview, monid=monid, treg=treg, exa=exa)
+    asked = set(channels or ())
+    stale = any(c in asked and not any(q.channel == c for q in queries)
+                for c in ((LIST, LOCAL) if treg else (LIST,))) and not offer.company_kinds
     switch_notes = []
-    if SWITCHERS in set(channels or ()):
-        _apps, unread = rival_apps(offer)
-        if unread:
-            switch_notes.append("Unhappy with a competitor could not read " + ", ".join(unread[:4]) + ": paste the "
-                                "app's Google Play link instead of its name.")
-        if not _apps and not unread:
-            switch_notes.append("Unhappy with a competitor needs your competitors' Google Play links.")
-        elif _apps and not monid:
+    needs_treg = [name for c, name in ((LOCAL, "Local businesses"), (ADS, "Running ads now")) if c in asked]
+    if needs_treg and not treg:
+        from . import gateway
+        switch_notes.append("Not switched on for your account yet: " + ", ".join(needs_treg) + "." if gateway.pooled()
+                            else " and ".join(needs_treg) + " need a free Treg token: add it under Search settings.")
+    if SWITCHERS in asked:
+        reads, unread = rival_reads(offer, monid=monid, treg=treg)
+        apps = rival_apps(offer)[0]
+        if not offer.rivals:
+            switch_notes.append("Unhappy with a competitor needs your competitors: their names, or their app links.")
+        if apps and not monid:
             switch_notes.append("Unhappy with a competitor reads Google Play reviews through Monid: add your Monid "
                                 "key (MONID_API_KEY). It is not on credits yet.")
+        unread = [u for u in unread if not app_id(u)]
+        if unread:
+            switch_notes.append("Unhappy with a competitor could not read " + ", ".join(unread[:4]) + ": paste the "
+                                "app's Google Play link, or add a free Treg token under Search settings.")
     planned = len(queries)
     res = HuntResult(stats={"searches": planned, "failed": 0, "rows": 0, "closed": 0,
                             "vendors": 0, "duplicates": 0, "skipped": 0})
@@ -987,20 +1130,27 @@ def hunt(offer: Offer, summary: str, types: list, channels, search, ask=None, *,
     live = [h for h in cards if h.status != CLOSED]
     for h in live:
         rule_score(h)
-    # The model reads the cards most likely to be real first, capped.
+    # The model reads the cards most likely to be real first, capped. Local businesses have their own share, or their
+    # low need score would leave every one of them unread.
     live.sort(key=lambda h: (-h.intent, h.id))
     if ask is not None and live:
         names = {t.key: t.name for t in types}
         skips = {t.key: t.exclude for t in types}
-        read, dropped, err = model_score(live[:SCORE_CAP], summary, names, ask, offer.competitors, skips, offer.ideal, learned)
+        main = [h for h in live if h.channel != LOCAL]
+        near = [h for h in live if h.channel == LOCAL]
+        batch = main[:SCORE_CAP] + near[:LOCAL_READ]
+        read, dropped, err = model_score(batch, summary, names, ask, offer.competitors, skips, offer.ideal, learned)
         res.stats["model_read"], res.stats["vendors"] = read, dropped
         if err:
             res.notes.append(err)
-        left = len(live[:SCORE_CAP]) - read
+        left = len(batch) - read
         if left > 0 and not err:
             res.notes.append(f"{left} cards the model did not answer for are scored by plain rules.")
-        if len(live) > SCORE_CAP:
-            res.notes.append(f"Only the {SCORE_CAP} most promising cards were read by the model.")
+        if len(live) > len(batch):
+            res.notes.append(f"Only the {len(batch)} most promising cards were read by the model.")
+        for h in near:
+            if h.decision != NOT_A_FIT:
+                h.intent = max(h.intent, LOCAL_INTENT_FLOOR)
     elif live:
         res.notes.append("No model was available, so every card is scored by plain rules. Read the "
                          "evidence on each one before you act.")
@@ -1009,7 +1159,8 @@ def hunt(offer: Offer, summary: str, types: list, channels, search, ask=None, *,
     kept = [h for h in live if h.decision != NOT_A_FIT]
     if list_qs:
         kept += _company_list(offer, summary, list_qs, lister, ask, res, preview=preview, on_progress=on_progress,
-                              cancelled=cancelled, taken={h.source for h in kept}, base=len(queries),
+                              cancelled=cancelled, base=len(queries),
+                              taken={h.source for h in kept} | {host_of(h.website) for h in kept if h.website},
                               skip=seen_before, learned=learned)
     kept.sort(key=lambda h: (-h.score, h.id))
     out, inp = res.stats.get("remembered_rejected", 0), res.stats.get("remembered_accepted", 0)
@@ -1029,8 +1180,8 @@ def _company_list(offer, summary, list_qs, lister, ask, res, *, preview, on_prog
                   skip=None, learned="") -> list:
     """The "companies like your customer" source: its cards, with its counts and its honest sentences added to `res`."""
     if lister is None:
-        res.notes.append("Companies like your customer needs your own Exa key. It is not available on credits yet, "
-                         "so this source was skipped.")
+        res.notes.append("Companies like your customer needs a free Treg token or your own Exa key. It is not "
+                         "available on credits yet, so this source was skipped.")
         return []
     from . import buyers_list
     hits, stats, notes = buyers_list.list_first(
@@ -1038,6 +1189,7 @@ def _company_list(offer, summary, list_qs, lister, ask, res, *, preview, on_prog
         progress_base=base, progress_total=base + len(list_qs) + (LIST_SIGNALS_PREVIEW if preview else LIST_SIGNALS),
         skip=skip, learned=learned)
     res.stats["searches"] -= len(list_qs)            # counted already as planned; list_first counts what it really ran
+    notes = notes + [w for w in getattr(lister, "errors", ()) if w not in res.notes]
     for k, v in stats.items():
         res.stats[k] = res.stats.get(k, 0) + v
     res.notes.extend(notes)
@@ -1100,11 +1252,19 @@ def email_prompt(offer: Offer, summary: str, h: Hit) -> str:
     context"). The e-mail goes to the company's own published address, so it never mentions where the post was."""
     seller = (summary or offer.text or "").strip()[:600]
     post = (h.title + "\n" + h.snippet).strip()[:1500]
+    if h.channel in (LOCAL, ADS):                     # a listing or an advertisement: they asked for nothing
+        seen = "Their business listing" if h.channel == LOCAL else "Their advertisement"
+        head = f"{seen} ('{h.who}'):\n{post}\n\n"
+        ask_for = ("Write the first e-mail to this organisation. They have NOT asked for anything: do not say or hint "
+                   "that they did. Open with one true thing about their business from the text above,")
+    else:
+        head = f"What this organisation posted (as '{h.who}', on {h.source}):\n{post}\n\n"
+        ask_for = ("Write the first e-mail to this organisation, sent to the address on its own website. Name its exact "
+                   "need in its own words,")
     return (f"You write for a seller. What the seller offers: {seller}\n"
             f"Who it is for: {(offer.ideal or '').strip()[:200]}\n\n"
-            f"What this organisation posted (as '{h.who}', on {h.source}):\n{post}\n\n"
-            "Write the first e-mail to this organisation, sent to the address on its own website. Name its exact "
-            "need in its own words, say in two or three short lines how the seller handles it, and offer one free "
+            + head + ask_for +
+            " say in two or three short lines how the seller handles it, and offer one free "
             "thing (a sample, a short call, a trial). Do not mention the site or app where it was posted, do not "
             "invent facts, numbers or client names, at most 140 words, plain English, first person.\n"
             'Reply with JSON only: {"company": "<the organisation\'s own name if the text states it, else empty>", '
@@ -1147,6 +1307,7 @@ def to_lead(h: Hit):
     later, and the evidence travels in `extra`."""
     from .models import Lead
     return Lead(name="", company=h.who or h.title, title="",
+                phone=h.phone,
                 extra={"profile_url": h.url,       # the identity key: one page, one lead
                        "source_url": h.url, "buyer_channel": h.channel, "buyer_kind": h.kind,
                        "buyer_why": h.why, "buyer_evidence": h.snippet[:400],
@@ -1158,6 +1319,8 @@ def _own_site(h: Hit) -> str:
     card carries one: its source is the company's domain. Every other card's source is where the evidence was
     published (a job board, a newspaper, Reddit), and keying later paid lookups — phones, e-mails, people — on
     that domain would buy the publisher's contacts (PR #18 review, 25-Nov-2026)."""
+    if h.website:
+        return h.website if "//" in h.website else "https://" + h.website
     site = (h.source or "").strip().lower()
     if h.channel != LIST or "." not in site or " " in site or site.endswith("linkedin.com"):
         return ""
@@ -1257,6 +1420,19 @@ def monid_ready(cfg: dict) -> bool:
     return (not gateway.is_pool(eff.get("exa_api_key"))) and monid_sources.available(eff)
 
 
+def treg_ready(cfg: dict) -> bool:
+    """Whether the extra places can be searched: on the pool, the server says so (ask gateway.status() first);
+    in direct mode, there is a Treg token."""
+    from . import gateway, treg_sources
+    return treg_sources.available(gateway.effective_cfg(cfg or {}))
+
+
+def exa_ready(cfg: dict) -> bool:
+    """Whether there is an Exa to search with: the owner's own key, or the credit pool."""
+    from . import gateway, signals
+    return bool(signals.exa_key(gateway.effective_cfg(cfg or {})))
+
+
 def make_search(cfg: dict, channels=None):
     """The `search` callable for this config, or None when there is no way to search at all. Freelancer.com
     projects need no key: with PROJECTS among `channels` there is always a way, and the other searches then fail
@@ -1266,11 +1442,13 @@ def make_search(cfg: dict, channels=None):
     Monid (monid_sources, the owner's own key) for Indeed, Google News, Reddit and Hacker News. A Monid problem that
     is the owner's to fix (the wallet is empty, the key was refused) is kept in `search.errors` for the hunt to say,
     and stops the Monid searches that were still to run, instead of asking forty times."""
-    from . import freelancer_source, gateway, monid_sources, signals
+    from . import freelancer_source, gateway, monid_sources, signals, treg_sources
     exa_key = signals.exa_key(cfg)
     monid_key = "" if gateway.is_pool(exa_key) else monid_sources.api_key(cfg)
-    if not (exa_key or monid_key or PROJECTS in set(channels or ())):
+    treg_key = treg_sources.api_key(cfg)
+    if not (exa_key or monid_key or treg_key or PROJECTS in set(channels or ())):
         return None
+    spent: set = set()                                  # Treg tools whose free limit ran out, or a refused token
     exa = None
     if exa_key:
         exa = (lambda q: gateway.hunt_rows(q.text, num_results=q.num, days=q.days)) if gateway.is_pool(exa_key) \
@@ -1278,9 +1456,36 @@ def make_search(cfg: dict, channels=None):
     errors: list = []
     stopped = []
 
+    def say(e):
+        if str(e) not in errors:
+            errors.append(str(e))
+
+    def treg(q):
+        """One Treg search; Exa answers a web or news search Treg could not, when there is an Exa to ask."""
+        spare = exa if q.source in ("treg_web", "treg_news") else None
+        if not treg_key or q.source in spent or "token" in spent:
+            return spare(q) if spare else None
+        try:
+            text = q.text
+            if q.source == "treg_mapreviews":
+                text = treg_sources.rival_place(q.text, q.location, key=treg_key)
+                if not text:
+                    return []
+            return treg_sources.run(q.source, text, key=treg_key, location=q.location, num=q.num, days=q.days,
+                                    subject=q.label or q.text)
+        except treg_sources.TregLimit as e:
+            say(f"{treg_sources.LABEL[q.source]}: {e}")
+            spent.add(q.source)
+        except treg_sources.TregError as e:
+            say(e)
+            spent.add("token")
+        return spare(q) if spare else None
+
     def search(q):
         if q.source == "freelancer":                    # free and keyless: on the pool and on own keys alike
             return freelancer_source.run(q.text, days=q.days or freelancer_source.DAYS, num=q.num)
+        if q.source.startswith("treg_"):
+            return treg(q)
         if q.source == "exa":
             return exa(q) if exa else None
         if not monid_key or stopped:
