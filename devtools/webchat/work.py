@@ -19,6 +19,7 @@ import inquiry_config
 import licensing
 import paths
 import send_ledger
+from autonomy_web import WORDS as AUTONOMY
 from addons import registry
 from addons.inquiry import jobs as J
 from agentkit import autopilot
@@ -51,14 +52,22 @@ class _Web:
     """Inquiry's agent as the web uses it. On the desktop the Inquiry window chases quiet customers by itself; here
     this clock does it, so the owner's "remind them" is this clock's order, not another sender to keep clear of."""
 
-    def __init__(self, agent):
-        self._agent = agent
+    def __init__(self, agent, chat):
+        self._agent, self._chat = agent, chat
 
     def __getattr__(self, name):
         return getattr(self._agent, name)
 
     def taken(self, cfg):
-        return {k: v for k, v in self._agent.taken(cfg).items() if k != J.FOLLOW_UP}
+        found = {k: v for k, v in self._agent.taken(cfg).items() if k != J.FOLLOW_UP}
+        found[J.PAYMENT_REMINDER] = "Payment reminders always ask first here."      # never by itself on this screen
+        return found
+
+    def hold(self, cfg, proposal, now) -> str:
+        return self._agent.hold(cfg, proposal, now) or self._chat.why_not_alone(cfg, proposal)
+
+    def run(self, cfg, action):
+        return self._chat.send_alone(cfg, action) if action.job == J.SEND_QUOTE else self._agent.run(cfg, action)
 
 
 class Work:
@@ -125,7 +134,7 @@ class Work:
         for addon in registry.REGISTRY:
             if addon.key in PLACES and addon.agent and licensing.has(addon.feature):
                 agent = registry.resolve(addon.agent)
-                found.append((addon, _Web(agent) if addon.key == "inquiry" else agent))
+                found.append((addon, _Web(agent, self) if addon.key == "inquiry" else agent))
         return found
 
     def work(self, full: bool = False) -> dict:
@@ -235,12 +244,14 @@ class Work:
             first = self.wrote_first(row)
             (fresh if first else others).append(_task("new:" + number, ("★ " if first else "") + "Enquiry from " + self._name(row), detail, "yours", page,
                                                       _b("Verify", "open", no=number), record=number) | {"priced": bool(quote)})
-        tasks = fresh + tasks + others                      # an enquiry from someone we wrote to is the first thing to do
-        for q in self.desk.queued():
-            if q.key in offered:
-                tasks.append(_task(q.key, q.summary, f"goes by itself after {q.due:%H:%M}", "queued", page, _b("Stop", "work_stop", key=q.key)))
-        for item in self.desk.waiting([p for p in offered.values() if p.action.job != J.SEND_QUOTE]):
+        going = [_task(q.key, q.summary, f"goes by itself after {q.due:%H:%M}", "queued", page, _b("Stop", "work_stop", key=q.key))
+                 for q in self.desk.queued() if q.key in offered]
+        tasks = going + fresh + tasks + others              # what will go by itself is on top, where it can be stopped;
+                                                            # then an enquiry from someone we wrote to
+        for item in self.desk.waiting(list(offered.values())):
             p, key = item.proposal, item.proposal.action.idempotency_key
+            if p.action.job == J.SEND_QUOTE and item.state != "unsure":
+                continue                                    # its enquiry above says "price ready"
             if item.state == "unsure":
                 tasks.append(_task(key, p.action.summary, "I can't tell if it went. Look in your Sent folder.", "failed", page,
                                    _b("It went", "work_went", key=key, went=True), _b("It didn't", "work_went", key=key, went=False)))
@@ -357,6 +368,8 @@ class Work:
             return self.work_pause(True)
         if RESUME.match(low):
             return self.work_pause(False)
+        if AUTONOMY.match(low) and licensing.has("inbox"):
+            return self.autonomy()
         return self.work_report() if REPORT.match(low) else None
 
     # ── by itself, every minute ──────────────────────────────────────────

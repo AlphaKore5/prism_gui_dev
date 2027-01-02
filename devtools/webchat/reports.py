@@ -69,9 +69,10 @@ class Reports:
         if licensing.has("leads") and self._number("leads_daily") and not leads.get("agreed"):
             lines += ["Leads:", "• The price of your daily search"]
             buttons.append(_b("See the price", "daily_leads"))
+        may = [_b("What may go without asking", "autonomy")] if licensing.has("inbox") else []
         if not lines:
-            return _say("Nothing waits for your yes.", _b("Today's work", "work_report"))
-        return _say("Waiting for your yes. Nothing goes out before it.\n" + "\n".join(lines), *buttons[:20])
+            return _say("Nothing waits for your yes.", _b("Today's work", "work_report"), *may)
+        return _say("Waiting for your yes.\n" + "\n".join(lines), *buttons[:20], *may)
 
     # ── one calendar ─────────────────────────────────────────────────────
     def dated(self, first: date, last: date) -> tuple:

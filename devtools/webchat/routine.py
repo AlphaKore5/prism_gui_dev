@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timedelta
 
 import licensing
+from agentkit.contracts import Mode
 import send_ledger
 
 LOG = logging.getLogger("prism.webchat")
@@ -79,7 +80,9 @@ class Routine:
             every = int((self.cfg().get("webchat") or {}).get("every") or 20)
             lines.append(f"• Mail: checked every {every} minutes, enquiries sorted and priced")
             lines.append("• Quiet customers: " + ("reminded by themselves" if self.cfg()["inquiry"].get("auto_followup") else "I ask you before each reminder"))
-            buttons.append(_b("How often to check mail", "change_detail", key="mail_every"))
+            quotes = self.desk.settings().mode("inquiry.send_quote") is Mode.JUST_DO
+            lines.append("• Quotations: " + ("sent by themselves when the mail is clear" if quotes else "I ask you before each one"))
+            buttons += [_b("How often to check mail", "change_detail", key="mail_every"), _b("What may go without asking", "autonomy")]
         if licensing.has("leads"):
             many = self._number("leads_daily")
             days = {"mon-sat": "Monday to Saturday", "mon-fri": "Monday to Friday"}.get(self.detail("leads_days"), "every day")
@@ -98,7 +101,7 @@ class Routine:
             buttons += [_b("Posts a week", "change_detail", key="posts_week"), _b("Calendar", "calendar")]
         paused = self.desk.settings().paused
         buttons.append(_b("Start again", "work_pause", on=False) if paused else _b("Pause everything", "work_pause", on=True))
-        return _say(("I am paused.\n" if paused else "") + "What I do by myself:\n" + "\n".join(lines) + "\n\nQuotations and mails to new people always wait for your yes.", *buttons)
+        return _say(("I am paused.\n" if paused else "") + "What I do by myself:\n" + "\n".join(lines) + "\n\nMails to new people always wait for your yes.", *buttons)
 
     def routine_stop(self, what: str) -> dict:
         if what == "leads":

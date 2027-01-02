@@ -8,5 +8,6 @@ COPY devtools/webchat/requirements-web.txt /tmp/requirements-web.txt
 RUN pip install --no-cache-dir -r /tmp/requirements-web.txt
 COPY . .
 RUN test -f prism_terminal/core/ai_client.py || (echo "The engine folder prism_terminal is empty: its submodule was not fetched" && exit 1)
-ENV PYTHONUNBUFFERED=1 PRISM_CHAT_HOME=/data
+# Indian time (no summer time, so this form needs no zone files): "office hours" and the daily work run by this clock
+ENV PYTHONUNBUFFERED=1 PRISM_CHAT_HOME=/data TZ=IST-5:30
 CMD ["python", "devtools/webchat/front.py", "--no-browser"]

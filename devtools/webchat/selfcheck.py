@@ -478,4 +478,93 @@ chat.job_failed("mail", "s@aarav.example: Authentication failed")        # a sig
 assert "Reading your mail is failing" in told()[-1]
 chat.job_ok("mail")
 
+# ── what may go without asking ──
+from datetime import datetime, timedelta                     # noqa: E402
+from addons.inquiry import jobs as J                         # noqa: E402
+from agentkit.contracts import Mode                          # noqa: E402
+
+CB.mailer.send_bulk = fake_send
+chat.autonomy_set(J.FOLLOW_UP, False)                      # setup had switched it on
+r = show("what may go by itself", chat.autonomy())
+assert [(j["key"], j["on"]) for j in r["card"]["jobs"]] == [(J.SEND_QUOTE, False), (J.FOLLOW_UP, False)], r["card"]
+assert chat.autonomy_set(J.PAYMENT_REMINDER, True)["text"] == "That one always asks."
+assert chat.desk.settings().mode(J.PAYMENT_REMINDER) is Mode.ASK_FIRST
+assert press(chat.approvals(), "What may go without asking")["card"]["jobs"]
+
+noon = [datetime(2027, 1, 4, 11, 0)]                          # a Monday, inside office hours
+chat.desk.clock, chat.desk.opened = (lambda: noon[0]), noon[0]
+
+
+def known(uid, address, body):
+    """An enquiry from somebody already written to."""
+    INBOX.append(mail(uid, f"Buyer <{address}>", "Enquiry", body))
+    chat.asking = ""
+    chat.check()
+    return next(r for r in reversed(chat.rows()) if r["Email"] == address and (r.get("Status") or "New") == "New")["Inquiry no"]
+
+
+def lined_up():
+    return [q.key for q in chat.desk.queued() if q.job == J.SEND_QUOTE]
+
+
+def minute():
+    J.mail_checked(chat.paths().root, noon[0])                # by the test's clock, the mail has just been read
+    chat.work_round()
+
+
+yes_send(enquiry(21, "buy@tara.example"))                    # now a known customer
+clear = known(22, "buy@tara.example", "Please quote BR-12 - 40 nos.")
+minute()
+assert not lined_up(), "switched off, nothing is lined up"
+r = chat.autonomy_set(J.SEND_QUOTE, True)
+assert r["card"]["jobs"][0]["on"] and "within the limits" in r["card"]["about"]
+dozens = known(23, "buy@tara.example", "Please quote BR-12 2 dozen pieces.")
+stranger = known(24, "buy@stranger.example", "Please quote BR-12 - 40 nos.")
+opened = known(25, "buy@tara.example", "Please quote BR-12 - 60 nos.")
+chat.open(opened)
+chat.prepare()                                               # the owner is on it
+minute()
+assert f"quote:{clear}" in lined_up(), lined_up()
+assert not {f"quote:{dozens}", f"quote:{stranger}", f"quote:{opened}"} & set(lined_up()), lined_up()
+assert any("goes by itself after" in t["detail"] for g in chat.work()["groups"] for t in g["tasks"])
+sent = len(SENT)
+minute()
+assert len(SENT) == sent, "it waits ten minutes"
+noon[0] += timedelta(minutes=11)
+minute()
+assert len(SENT) == sent + 1 and quoted(clear), (len(SENT) - sent, chat.notes[-1:])
+assert chat.notes[-1]["text"].startswith("Done by itself")
+minute()
+assert len(SENT) == sent + 1 and not quoted(dozens) and not quoted(stranger) and not quoted(opened)
+
+pending = known(26, "buy@tara.example", "Please quote BR-12 - 70 nos.")
+minute()
+assert f"quote:{pending}" in lined_up()
+chat.autonomy_set(J.SEND_QUOTE, False)
+noon[0] += timedelta(minutes=30)
+minute()
+assert not lined_up() and len(SENT) == sent + 1 and not quoted(pending)
+assert yes_send(pending)["text"].startswith("Sent quotation")  # and the owner can still send it
+
+chat.autonomy_set(J.SEND_QUOTE, True)                        # the mail server goes quiet on one sent by itself
+quiet = known(27, "buy@tara.example", "Please quote BR-12 - 80 nos.")
+minute()
+noon[0] += timedelta(minutes=11)
+CB.mailer.send_bulk = failing("timed out")
+minute()
+CB.mailer.send_bulk = fake_send
+assert chat.notes[-1]["text"].startswith("This needs you") and not quoted(quiet), chat.notes[-1]["text"]
+minute()
+stuck = next(t for g in chat.work(full=True)["groups"] for t in g["tasks"] if t["key"] == f"quote:{quiet}")
+assert [b["label"] for b in stuck["buttons"]] == ["It went", "It didn't"], stuck
+chat.work_went(f"quote:{quiet}", True)
+assert quoted(quiet) and not lined_up()
+chat.autonomy_set(J.SEND_QUOTE, False)
+
+chat.autonomy_set(J.FOLLOW_UP, True)
+assert chat.cfg()["inquiry"]["auto_followup"] is True and chat.desk.settings().mode(J.FOLLOW_UP) is Mode.JUST_DO
+chat.autonomy_set(J.FOLLOW_UP, False)
+assert chat.cfg()["inquiry"]["auto_followup"] is False and chat.desk.settings().mode(J.FOLLOW_UP) is Mode.ASK_FIRST
+assert chat.text("what can you do without asking")["card"]["jobs"]
+
 print("\nALL CHECKS PASSED")

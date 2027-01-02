@@ -28,6 +28,7 @@ import server_mail
 import setup_steps as S
 import leads_web
 from leads_web import place as leads_place
+from autonomy_web import Autonomy
 from cards import Cards, doubt_card, draft_card
 from drawing_web import Drawings, wants_drawing
 from failures import Alerts, maybe_went
@@ -81,7 +82,7 @@ def say(text, *buttons, view="", **more):
     return out
 
 
-class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards, Drawings, Alerts):
+class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards, Drawings, Alerts, Autonomy):
     def __init__(self, data: str):
         self.data = data
         self.first_folder = os.path.join(data, "Inquiries")
@@ -653,6 +654,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
             return say("No enquiry is waiting.", view="inquiries")
         if row.get("Quotation no"):
             return say(f"{self._name(row)} already has quotation {row['Quotation no']}.", view="inquiries")
+        self.keep_for_me(f"quote:{row['Inquiry no']}")
         items = self._items(cfg)
         if not items:
             return say("I need your price list first.", B("Upload price list", "upload", kind="rates"))
@@ -708,6 +710,13 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
         for line, n in zip(lines, numbers):
             line.quantity = Decimal(n)
         return self.preview()
+
+    @staticmethod
+    def doubts_about(lines, asked: str) -> list:
+        """Why a quantity read out of their mail needs a person's eye."""
+        found = _VAGUE.search(asked)
+        vague = [f'they wrote "{found.group(0).strip()}", please check the quantity'] if found else []
+        return [*vague, *sizes_not_counts(lines, asked)]
 
     def _quote(self, cfg, rows, row):
         cfg = dict(cfg, inquiry=dict(cfg["inquiry"]))
@@ -821,27 +830,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
         inquiry, email, key = row["Inquiry no"], row["Email"], f"quote:{row['Inquiry no']}"
 
         def send(_action):                   # the ledger lets one caller in, once
-            try:
-                folder = row.get("Folder") or self.paths().folder_for(inquiry)
-                os.makedirs(folder, exist_ok=True)
-                written, pdf = documents.quotation_files(quote, cfg["inquiry"], folder)
-                attached = documents.attachment_for(written, pdf)
-                sender = email_config.cfg_for_sender(cfg, email_config.default_sender(cfg))
-                kept = self._read("quotes_sent.json")        # for "It went", which may come after a restart
-                kept[key] = {"inquiry": inquiry, "number": quote.number, "total": str(quote.total),
-                             "subject": subject, "body": body, "file": pdf or written}
-                self._write("quotes_sent.json", json.dumps(kept))
-            except Exception as e:           # noqa: BLE001 — nothing has left yet
-                raise NotSent(str(e)) from e
-            try:
-                jobs._send(sender, [{"email": email, "name": row.get("Contact person", "")}], subject, body, [attached])
-            except NotSent:
-                for f in (written, pdf):
-                    if f and os.path.exists(f):
-                        os.remove(f)         # or the number looks used
-                raise
-            jobs._after_sending(lambda: self.quote_went(key))        # it has gone: writing it down cannot undo that
-            return Outcome.DONE
+            return self.mail_quote(cfg, row, quote, key)
 
         # The key is the one Prism Today's own list uses, so the two can never both send it.
         action = Action(jobs.SEND_QUOTE, key, f"Send {self._name(row)} their quotation, Rs. {quote.total:,.2f}",
@@ -862,6 +851,32 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
             jobs._after_sending(lambda: self.quote_went(key))
             return say("That quotation has already gone. I did not send it again.", B("Any enquiries?", "check"), view="inquiries")
         return say(f"Not sent: {done.why}", view="inquiries")
+
+    def mail_quote(self, cfg, row, quote, key: str):
+        """Write the quotation's files and send them. Called through the ledger, which lets one caller in, once."""
+        inquiry, email = row["Inquiry no"], row["Email"]
+        subject, body = autoquote.covering_mail(quote, cfg["inquiry"])
+        try:
+            folder = row.get("Folder") or self.paths().folder_for(inquiry)
+            os.makedirs(folder, exist_ok=True)
+            written, pdf = documents.quotation_files(quote, cfg["inquiry"], folder)
+            attached = documents.attachment_for(written, pdf)
+            sender = email_config.cfg_for_sender(cfg, email_config.default_sender(cfg))
+            kept = self._read("quotes_sent.json")        # for "It went", which may come after a restart
+            kept[key] = {"inquiry": inquiry, "number": quote.number, "total": str(quote.total),
+                         "subject": subject, "body": body, "file": pdf or written}
+            self._write("quotes_sent.json", json.dumps(kept))
+        except Exception as e:               # noqa: BLE001 — nothing has left yet
+            raise NotSent(str(e)) from e
+        try:
+            jobs._send(sender, [{"email": email, "name": row.get("Contact person", "")}], subject, body, [attached])
+        except NotSent:
+            for f in (written, pdf):
+                if f and os.path.exists(f):
+                    os.remove(f)             # or the number looks used
+            raise
+        jobs._after_sending(lambda: self.quote_went(key))        # it has gone: writing it down cannot undo that
+        return Outcome.DONE
 
     def quote_went(self, key: str) -> None:
         """A quotation reached the customer: the register, the follow-up record and the spare copy."""
@@ -1317,7 +1332,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards,
                "post_see", "post_change", "post_ok", "post_done", "post_drop", "post_back", "post_picture", "festival_list",
                "approvals", "calendar", "report",
                "wa_list", "wa_blank", "outreach_server", "confirm_send",
-               "list_mail", "list_wa", "wa_make", "wa_refile", "lookup_open", "lookup_make", "set_lines", "drawing_unit", "drawing_rates", "put_back")
+               "list_mail", "list_wa", "wa_make", "wa_refile", "lookup_open", "lookup_make", "set_lines", "drawing_unit", "drawing_rates",
+               "put_back", "autonomy", "autonomy_set")
 
     def do(self, name: str, args: dict) -> dict:
         if name not in self.ACTIONS:
