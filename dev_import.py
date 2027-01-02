@@ -44,7 +44,8 @@ def dest_dir() -> str:
 
 def applicable() -> bool:
     """Only a dev build, and only when a normal install's data exists."""
-    if not channel.is_dev():
+    import client_profiles
+    if not channel.is_dev() or client_profiles.current():      # never another Prism's data inside a client
         return False
     src, dst = source_dir(), dest_dir()
     return os.path.isdir(src) and os.path.abspath(src) != os.path.abspath(dst)

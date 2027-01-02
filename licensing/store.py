@@ -275,7 +275,7 @@ def touch_clock(user_dir: str, data: dict[str, Any] | None = None) -> dict[str, 
 # released by mistake. It is the one credential in the system that is neither
 # device-bound nor short-lived, so it is the one worth protecting properly.
 
-def save_key(user_dir: str, key: str) -> str:
+def save_key(user_dir: str, key: str, account: str = "") -> str:
     """Store the licence key as securely as this machine allows.
 
     Returns where it went, for diagnostics. On success with a keychain the
@@ -284,7 +284,7 @@ def save_key(user_dir: str, key: str) -> str:
     theoretical for every existing customer.
     """
     data = load(user_dir)
-    if secretstore.store_key(key):
+    if secretstore.store_key(key, account):
         data["key"] = ""
         data["key_location"] = secretstore.KEYRING
         save(user_dir, data)

@@ -136,7 +136,7 @@ class EachFlavoursManifestAndAssetsAreItsOwn(unittest.TestCase):
     def run_steps(self, flav: str) -> tuple[dict, list[str], str]:
         work = tempfile.mkdtemp(prefix="prism-wf-")
         self.addCleanup(shutil.rmtree, work, True)
-        for name in ("app_meta.py", "channel.py", "flavour.py", "paths.py", "updater.py",
+        for name in ("app_meta.py", "channel.py", "client_profiles.py", "flavour.py", "paths.py", "updater.py",
                      "update_manifest.py", "licensing", "packaging"):
             src, dst = os.path.join(ROOT, name), os.path.join(work, name)
             if os.path.isdir(src):

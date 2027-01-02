@@ -218,7 +218,8 @@ def desktop_dir() -> str:
     """The user's Desktop -- its own function so a test can patch it instead
     of ever writing to the real one (the owner's standing rule: nothing a
     test runs ever touches a real user-owned path)."""
-    return os.path.join(os.path.expanduser("~"), "Desktop")
+    import client_profiles
+    return client_profiles.files_dir() or os.path.join(os.path.expanduser("~"), "Desktop")
 
 
 def _fmt(kind: str, value: float) -> str:

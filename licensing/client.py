@@ -178,8 +178,10 @@ def _post(endpoint: str, body: dict[str, Any], *, app_version: str,
 
 
 def activate(key: str, device_fp: str, *, app_version: str,
-             hostname_label: str = "") -> dict[str, Any]:
+             hostname_label: str = "", intern_key: str = "") -> dict[str, Any]:
     return _post("/v1/activate", {
+        # Only an intern's Prism sends this; the client is then opened without using one of their seats.
+        **({"intern_key": intern_key} if intern_key else {}),
         "key": key,
         "device_fp": device_fp,
         "app_version": app_version,

@@ -85,7 +85,13 @@ def available() -> bool:
     return _keyring() is not None
 
 
-def store_key(key: str) -> bool:
+def _slot(account: str) -> str:
+    """An intern's Prism keeps one key per client (client_profiles.py); everyone else has the one ACCOUNT."""
+    import client_profiles                              # noqa: PLC0415
+    return account or client_profiles.key_account() or ACCOUNT
+
+
+def store_key(key: str, account: str = "") -> bool:
     """Put the key in the OS credential store. True if it went in.
 
     A False return is not an error the caller should surface — it means "use
@@ -95,32 +101,32 @@ def store_key(key: str) -> bool:
     if kr is None or not key:
         return False
     try:
-        kr.set_password(SERVICE, ACCOUNT, key)
+        kr.set_password(SERVICE, _slot(account), key)
         return True
     except Exception:                                   # noqa: BLE001
         return False
 
 
-def fetch_key() -> str:
+def fetch_key(account: str = "") -> str:
     kr = _keyring()
     if kr is None:
         return ""
     try:
-        return kr.get_password(SERVICE, ACCOUNT) or ""
+        return kr.get_password(SERVICE, _slot(account)) or ""
     except Exception:                                   # noqa: BLE001
         # A keyring that is present but locked. Nothing to do but carry on
         # without automatic re-activation; the customer can retype the key.
         return ""
 
 
-def forget_key() -> None:
+def forget_key(account: str = "") -> None:
     """Remove it. Deactivation goes through here — 'release this device' has
     to mean the credential is gone too, or the next launch re-activates."""
     kr = _keyring()
     if kr is None:
         return
     try:
-        kr.delete_password(SERVICE, ACCOUNT)
+        kr.delete_password(SERVICE, _slot(account))
     except Exception:                                   # noqa: BLE001
         pass    # already absent, or locked. Either way there is no recovery.
 

@@ -236,8 +236,11 @@ def build_plan(scope: str, *, output_candidates: list[str] | None = None,
 
     if scope == SCOPE_ALL:
         import channel
+        import client_profiles
         if data_dir:
             mine = data_dir
+        elif client_profiles.current():
+            mine = client_profiles.base_user_dir()       # every client, not only the one that is open
         else:
             isolated = os.environ.get("PRISM_HOME_ISOLATED", "")
             # A dev build keeps everything in one folder of its own: remove all of it.
@@ -394,7 +397,12 @@ def start(plan: Plan, *, pid: int | None = None, runner=subprocess.Popen, script
         # Only once the helper is running: if it could not start, Prism stays and still works.
         if forget is None:
             from licensing import secretstore
-            forget = secretstore.forget_key
+            import client_profiles
+
+            def forget():
+                secretstore.forget_key()
+                if client_profiles.signed_in():
+                    client_profiles.forget_keys()
         forget()
     return script
 

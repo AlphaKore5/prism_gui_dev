@@ -24,6 +24,8 @@ import channel
 import flavour
 channel.apply_flavour_override()   # PRISM_FLAVOUR, source runs only
 channel.isolate_home()
+import client_profiles
+client_profiles.enter(sys.argv)    # an intern's Prism: this window belongs to one client
 
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication
@@ -674,7 +676,13 @@ def main():
     if os.environ.get("PRISM_SELFTEST"):
         sys.exit(_selftest(app))
 
-    if not _licence_gate():
+    if client_profiles.signed_in() and not client_profiles.current():
+        from dialogs.client_picker import ClientPicker
+        _confirm_started()      # this screen is also "the update works": without it the next start would roll back
+        ClientPicker().exec()
+        sys.exit(0)
+
+    if not _licence_gate() or client_profiles.leaving:
         sys.exit(0)
 
     # Something moving on screen while the window is built (its own process: this thread is about to be busy).
@@ -687,6 +695,12 @@ def main():
         splash_screen.stop(splash)
     pulse.started()             # milliseconds from launch to a usable window
 
+    _confirm_started()
+
+    sys.exit(app.exec())
+
+
+def _confirm_started() -> None:
     # The window is up — this version is good enough to trust. Clear the
     # pending-update marker and drop the one-launch-kept backup, so the NEXT
     # launch's check_and_rollback_if_pending() (above) has nothing to roll
@@ -713,8 +727,6 @@ def main():
             updater.report_async()      # also sends a rollback queued by the last run
         except Exception:                            # noqa: BLE001
             pass
-
-    sys.exit(app.exec())
 
 
 def _paywall(feature: str, parent, state) -> None:

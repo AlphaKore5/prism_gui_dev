@@ -118,7 +118,8 @@ def user_folder(*parts: str) -> str:
 def desktop_dir() -> str:
     """<real home>/Desktop. Deliberately the plain path, not the shell's answer,
     so an ordinary build keeps writing exactly where it always did."""
-    return os.path.join(real_home(), "Desktop")
+    import client_profiles
+    return client_profiles.files_dir() or os.path.join(real_home(), "Desktop")
 
 
 def picker_start_dir() -> str:

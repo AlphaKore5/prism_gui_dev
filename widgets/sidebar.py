@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 import favorites as FAV
+import client_profiles
 import i18n
 import identity
 import theme
@@ -870,6 +871,13 @@ class Sidebar(QFrame):
         # The licence card folded into the profile row: two lines instead of a
         # card plus a row, and "what am I paying for" is still answered without
         # a scroll or a click.
+        self.switch_client_btn = None
+        if client_profiles.current():           # an intern's Prism: always one click away from the other clients
+            self.switch_client_btn = AddonRow(i18n.t("Switch client"), "users", theme.INK)
+            self.switch_client_btn.setToolTip(i18n.t("Close this client and choose another"))
+            self.switch_client_btn.clicked.connect(lambda: self.command_triggered.emit("switch-client"))
+            self._chain.append(self.switch_client_btn)
+            foot_col.addWidget(self.switch_client_btn)
         foot_col.addWidget(self._profile_row())
         shell.addWidget(foot)
 
@@ -1592,6 +1600,9 @@ class Sidebar(QFrame):
         # Foot: Wake row (hidden per user requirement)
         if hasattr(self, "wake_row"):
             self.wake_row.setVisible(False)
+
+        if getattr(self, "switch_client_btn", None) is not None:
+            self.switch_client_btn.set_collapsed(c)
 
         # Foot: Profile row
         if hasattr(self, "_profile_btn"):
