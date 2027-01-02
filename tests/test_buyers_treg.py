@@ -262,6 +262,20 @@ class OnOurAccount(unittest.TestCase):
         G.status()
         self.assertFalse(B.treg_ready({"treg_token": "mine"}))
 
+    def test_a_server_with_neither_lookup_means_no_model_call_and_no_search(self):
+        from addons.leads.workers import BuyerHuntWorker
+        asked, failed = [], []
+        kind = B.BuyerType(key="m", name="Manufacturers", needs=["boxes"], triggers=["new plant"])
+        w = BuyerHuntWorker(B.Offer(text="boxes", ideal="small firms"), "", [kind], (B.HIRING, B.ADS), {})
+        w.failed.connect(failed.append)
+        with mock.patch.object(B, "make_search", return_value=lambda q: asked.append("search") or []), \
+                mock.patch.object(B, "make_ask", return_value=lambda *a, **k: asked.append("ask") or "{}"), \
+                mock.patch.object(G, "status", return_value={}), \
+                mock.patch.object(G, "ready", return_value=False):
+            w.run()
+        self.assertEqual(asked, [])
+        self.assertIn("isn't switched on for your account yet", failed[0])
+
     def test_a_search_goes_to_our_server_with_the_tool_and_its_arguments(self):
         G.status()
         with mock.patch.object(T, "_send", side_effect=AssertionError("asked Treg from the customer's machine")):

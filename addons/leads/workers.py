@@ -1258,10 +1258,11 @@ class BuyerHuntWorker(_Worker):
             treg = buyers.treg_ready(self.cfg) and self.extra_places
             exa = buyers.exa_ready(self.cfg)
             if gateway.pooled() and online and not gateway.ready("hunt"):
-                needs_exa = not treg or any(q.source == "exa" for q in buyers.plan_queries(
-                    self.offer, self.types, self.channels, preview=self.preview, treg=True, exa=True))
-                if needs_exa:
-                    if not treg:
+                plan = buyers.plan_queries(self.offer, self.types, self.channels, preview=self.preview,
+                                           treg=True, exa=True)
+                # Nothing planned is nothing the extra places could search either: stop before any model call.
+                if not treg or not plan or any(q.source == "exa" for q in plan):
+                    if not treg or not plan:
                         raise buyers.BuyersError(
                             "Finding buyers isn't switched on for your account yet. Nothing was charged — "
                             "contact Alphakore and we'll turn it on.")
