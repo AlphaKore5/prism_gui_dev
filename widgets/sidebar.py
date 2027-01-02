@@ -244,7 +244,7 @@ def row_height(first_top: float, index: int) -> int:
 # One glyph per add-on, as the preview draws the add-on tiles.
 _RAIL_ICON = {
     "inquiry": "inbox", "boq": "sheet", "gerber": "chip", "step": "cube",
-    "email": "mail", "leads": "user", "whatsapp": "message", "bom": "box",
+    "email": "mail", "leads": "user", "whatsapp": "message", "bom": "box", "analytics": "chart",
 }
 
 

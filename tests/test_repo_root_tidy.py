@@ -42,6 +42,9 @@ ROOT_FILES = {
     # the calls noted after pressing Call: Leads and Inquiry both write and show it, so it sits at the root like
     # send_ledger.py (27-Dec-2026)
     "call_log.py",
+    # the shape of "the numbers a service keeps about its own work": WhatsApp, Leads and Email each build a section with it and the Analytics
+    # screen reads it back, and none of them may import another (rule 2), so it sits at the root like send_ledger.py (2-Jan-2027)
+    "report_kit.py",
     "i18n.py", "identity.py", "inquiry_config.py", "main_window.py",
     "output_folders.py", "plans.py", "pulse.py", "quality.py", "roles.py", "send_ledger.py",
     "support_kb.py", "theme.py", "uninstall.py", "viewer.py", "viewer_data.py",

@@ -39,7 +39,7 @@ EVERYTHING = tuple(plans.FEATURES)
 # What the complete build's rail holds besides BOM; a flavour keeps its own
 # subset, in the same order.
 OTHERS_RAIL = [k for k in ["inquiry", "boq", "gerber", "step", "email", "leads",
-                           "whatsapp"] if k in flavour.addon_keys()]
+                           "whatsapp", "analytics"] if k in flavour.addon_keys()]
 HAS_BOM = "bom" in flavour.addon_keys()
 
 

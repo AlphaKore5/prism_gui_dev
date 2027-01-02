@@ -407,10 +407,11 @@ class TheRegistryStillMatchesTheLiveTables(unittest.TestCase):
     # its manifest `order`), so the per-build lists are derived by filtering.
     # What each flavour contains is pinned separately and explicitly in
     # tests/test_flavour.py, so this filter cannot hide a membership change.
+    # analytics (order 49) joined both shelves on 2026-12-28: one page for the numbers of WhatsApp, Leads and Email.
     COMPLETE_RAIL = ["inquiry", "boq", "gerber", "step", "email", "leads",
-                     "whatsapp"]
+                     "whatsapp", "analytics"]
     COMPLETE_HOME = ["inquiry", "boq", "gerber", "step", "email", "leads",
-                     "whatsapp", "reel", "motion"]
+                     "whatsapp", "analytics", "reel", "motion"]
     GOLDEN_RAIL = [k for k in COMPLETE_RAIL if k in flavour.addon_keys()]
     GOLDEN_HOME = [k for k in COMPLETE_HOME if k in flavour.addon_keys()]
 

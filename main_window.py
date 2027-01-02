@@ -119,6 +119,7 @@ SCREENS = (
     "step",
     "leads",
     "whatsapp",         # appended last: nothing above renumbers
+    "analytics",        # after WhatsApp: the page that reads every service's numbers
     "step_work",        # STEP's workbench — reached by the rail, never by name
 )
 _INDEX = {name: i for i, name in enumerate(SCREENS)}
@@ -658,6 +659,7 @@ class MainWindow(QMainWindow):
         self.step_panel = self._addon_page("step", "addons.step.panel:StepPanel")   # STEP
         self.leads_panel = self._addon_page("leads", "addons.leads.panel:LeadsPanel")   # LEADS
         self.whatsapp_panel = self._addon_page("whatsapp", "addons.whatsapp.panel:WhatsAppPanel")   # WHATSAPP (last: no renumber)
+        self.analytics_panel = self._addon_page("analytics", "addons.analytics.panel:AnalyticsPanel")   # ANALYTICS
         # STEP's workbench page: an empty host now, filled the first time STEP
         # is opened (building it imports the CAD engine, which most sessions
         # never need).
@@ -748,7 +750,7 @@ class MainWindow(QMainWindow):
         self.guide_panel.navigate.connect(self._handle_command)
         for panel in (self.boq_panel, self.bom_panel, self.gerber_panel,
                       self.step_panel, self.email_panel, self.leads_panel,
-                      self.whatsapp_panel):
+                      self.whatsapp_panel, self.analytics_panel):
             if panel is None:
                 continue
             panel.navigate.connect(self._handle_command)
@@ -1654,6 +1656,8 @@ class MainWindow(QMainWindow):
             self._open_motion()
         elif key == "whatsapp":
             self._open_whatsapp()
+        elif key == "analytics":
+            self._open_analytics()
         elif key == "guide":
             self._show_screen("guide")
         elif key == "support":
@@ -1773,6 +1777,10 @@ class MainWindow(QMainWindow):
         # the dialog.
         self._authorized_then("marketing", "addon",
                               lambda: self._show_screen("whatsapp"))
+
+    def _open_analytics(self):
+        # Not gated on a feature of its own: each service's numbers are gated inside the page, by that service's feature.
+        self._show_screen("analytics")
 
     def _open_whatsapp_dialog(self):
         cls = self._need_addon("whatsapp", "addons.whatsapp.dialog:WhatsAppDialog")

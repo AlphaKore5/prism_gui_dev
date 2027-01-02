@@ -24,23 +24,23 @@ sys.path.insert(0, ROOT)
 import flavour  # noqa: E402
 
 ALL = ("inquiry", "boq", "gerber", "step", "bom", "email", "leads",
-       "whatsapp", "reel", "motion")
+       "whatsapp", "analytics", "reel", "motion")
 
 # Pinned explicitly (not derived from flavour.py) so that editing the table
 # alone cannot change what a customer's build contains.
 EXPECTED = {
     "complete": set(ALL),
     "studio": {"reel", "motion"},
-    "sales": {"inquiry", "email", "leads", "whatsapp", "reel", "motion"},
+    "sales": {"inquiry", "email", "leads", "whatsapp", "analytics", "reel", "motion"},
     "engineering": {"boq", "bom", "step", "gerber", "reel", "motion"},
 }
 
 # The complete build's shelves and registry order, exactly as before flavours
 # (the order is (manifest order, key); bom is status OFF so it is on neither).
 COMPLETE_ORDER = ["inquiry", "boq", "gerber", "step", "email", "leads",
-                  "whatsapp", "reel", "motion", "bom"]
+                  "whatsapp", "analytics", "reel", "motion", "bom"]
 COMPLETE_RAIL = ["inquiry", "boq", "gerber", "step", "email", "leads",
-                 "whatsapp"]
+                 "whatsapp", "analytics"]
 COMPLETE_HOME = COMPLETE_RAIL + ["reel", "motion"]
 
 # prism.spec's `excludes` as it was at ade955a, before flavours (recorded from
@@ -150,7 +150,7 @@ class CompleteIsExactlyToday(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr[-800:])
         out = json.loads(r.stdout.strip().splitlines()[-1])
         self.assertEqual(out["keys"], sorted(COMPLETE_ORDER))
-        self.assertEqual(out["expected"], 10)
+        self.assertEqual(out["expected"], 11)
         code = ("import flavour; flavour.FLAVOUR='complete';"
                 "from addons import registry;"
                 "print([a.key for a in registry.REGISTRY])")
@@ -197,7 +197,7 @@ class CompleteIsExactlyToday(unittest.TestCase):
                 for k in keep:
                     self.assertNotIn("addons." + k, ex)
                 for other in set(EXPECTED) - {flav}:
-                    # includes flavours.complete: it imports ALL ten add-ons,
+                    # includes flavours.complete: it imports ALL eleven add-ons,
                     # so a Sales bundle that kept it would contain BOQ.
                     self.assertIn("addons.flavours." + other, ex)
                 self.assertNotIn("addons.flavours." + flav, ex)

@@ -66,6 +66,17 @@ ADD_LEADS = "add.leads"
 # Offered by: whatsapp.  Wanted by: inquiry.
 CHAT_ENQUIRIES = "chat.enquiries"
 
+# The numbers a service keeps about its own work, as one plain "section" (report_kit.py: a title, headline figures with how they moved, a chart,
+# tables and a few plain-words notes) for the last N days, so the Analytics screen can show every service the customer has on one page.
+# Named after the job, not the add-on that does it today.
+REPORT_PREFIX = "report."
+# REPORT_MESSAGING: chats and campaigns.   Offered by: whatsapp.  Wanted by: analytics.
+REPORT_MESSAGING = "report.messaging"
+# REPORT_PROSPECTING: people contacted, replies, deals.   Offered by: leads.  Wanted by: analytics.
+REPORT_PROSPECTING = "report.prospecting"
+# REPORT_MAILING: mailings sent and what did not go through.   Offered by: email.  Wanted by: analytics.
+REPORT_MAILING = "report.mailing"
+
 # Every intent this build knows about. The contract test checks that each
 # one is offered by at most one add-on, and that nothing `wants` a name that
 # does not appear here -- a typo'd intent is otherwise indistinguishable
@@ -79,4 +90,7 @@ ALL = (
     TRACK_DEAL,
     ADD_LEADS,
     CHAT_ENQUIRIES,
+    REPORT_MESSAGING,
+    REPORT_PROSPECTING,
+    REPORT_MAILING,
 )

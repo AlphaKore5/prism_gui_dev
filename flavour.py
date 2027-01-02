@@ -21,9 +21,9 @@ FLAVOUR = "complete"         # "complete" | "studio" | "sales" | "engineering"
 # manifest order). Feature keys are untouched: a licence still means the same.
 ADDONS_BY_FLAVOUR: dict[str, tuple[str, ...]] = {
     "complete": ("inquiry", "boq", "gerber", "step", "bom", "email", "leads",
-                 "whatsapp", "reel", "motion"),
+                 "whatsapp", "analytics", "reel", "motion"),
     "studio": ("reel", "motion"),
-    "sales": ("inquiry", "email", "leads", "whatsapp", "reel", "motion"),
+    "sales": ("inquiry", "email", "leads", "whatsapp", "analytics", "reel", "motion"),
     "engineering": ("boq", "bom", "step", "gerber", "reel", "motion"),
 }
 
@@ -38,7 +38,7 @@ FLAVOURS = tuple(ADDONS_BY_FLAVOUR)
 ADDON_NAMES: dict[str, str] = {
     "inquiry": "Email inquiries", "boq": "BOQ", "gerber": "Gerber",
     "step": "STEP", "bom": "BOM", "email": "Email", "leads": "Leads",
-    "whatsapp": "WhatsApp", "reel": "Reel / Studio", "motion": "Motion Graphics",
+    "whatsapp": "WhatsApp", "analytics": "Analytics", "reel": "Reel / Studio", "motion": "Motion Graphics",
 }
 ADDON_AGENTS: dict[str, tuple[str, ...]] = {
     "reel": ("Prism Reel", "Prism Studio"),
