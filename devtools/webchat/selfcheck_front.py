@@ -112,13 +112,29 @@ def main() -> None:
         return json.loads(raw)
 
     try:
+        # wrong tries stop the one who makes them, not the whole team
+        for _ in range(10):
+            door.missed("203.0.113.9")
+        assert "Too many" in door.login(front.keyformat.generate(), who="203.0.113.9")[1]["text"]
+        assert door.tries("198.51.100.4") == 0, "a teammate still gets in"
+        door.wrong.clear()
+        said = {"CF-Connecting-IP": "203.0.113.9"}
+        render = os.environ.pop("RENDER", None)
+        assert front.visitor(said, "10.0.0.1") == "10.0.0.1", "off Render the header is only words"
+        os.environ["RENDER"] = "true"
+        assert front.visitor(said, "10.0.0.1") == "203.0.113.9"
+        assert front.visitor({}, "2001:db8::1") == front.visitor({}, "2001:db8::2") != front.visitor({}, "2001:db9::1")
+        os.environ.pop("RENDER")
+        if render:
+            os.environ["RENDER"] = render
+
         assert b"Enter your Prism key" in web("GET", "/")[2]
         assert web("POST", "/text", "{}")[0] == 403, "no login, no Prism"
         assert not login("hello")[0]["ok"], "a typo is refused"
         assert not login(front.keyformat.generate())[0]["ok"] and not os.listdir(door.spaces), "an unknown key leaves nothing"
         # every seat taken: the old computers are offered, and picking one lets this one in
         out = login(full)[0]
-        assert not out["ok"] and out["devices"][0]["label"] == "Old laptop" and len(door.wrong) == 1, "no free seat is not a wrong key"
+        assert not out["ok"] and out["devices"][0]["label"] == "Old laptop" and sum(map(len, door.wrong.values())) == 1, "no free seat is not a wrong key"
         cookie, _why = door.login(full, 7)
         assert cookie
         door.stop(door.sessions.pop(door.mark(cookie)))

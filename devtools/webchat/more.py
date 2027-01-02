@@ -20,7 +20,7 @@ import setup_steps as S
 
 # method -> the licence feature it needs. Keys are the add-ons' own frozen feature names.
 NEEDS = {
-    "inbox": ("check", "who", "what", "prepare", "forget", "change", "set_quantities", "open", "_send_quote",
+    "inbox": ("check", "who", "what", "prepare", "forget", "change", "set_quantities", "set_lines", "open", "_send_quote",
               "list_new", "list_add", "lists_view", "answer_see", "answer_enquiry", "answer_reply", "_send_answer"),
     "email": ("outreach", "sample", "outedit", "versions", "approve", "confirm_send", "_send_campaign", "mail_open", "reach_mail", "list_mail", "outreach_server", "_send_by_server"),
     "marketing": ("whatsapp", "wa_reply", "_send_wa", "broadcast", "wa_template", "_send_broadcast", "wa_open", "reach_wa", "reach_agreed", "reach_save", "reach_where", "wa_list", "wa_numbers", "wa_sheet", "wa_blank",

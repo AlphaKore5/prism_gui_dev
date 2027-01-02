@@ -24,6 +24,7 @@ from addons.inquiry import jobs as J
 from agentkit import autopilot
 from agentkit.contracts import Mode
 from agentkit.desk import Desk
+from agentkit.ledger import BadTransition
 
 LOG = logging.getLogger("prism.webchat")
 # the add-on's key -> its page on the web
@@ -324,7 +325,16 @@ class Work:
         return _say("Stopped. It is waiting for your yes instead.")
 
     def work_went(self, key: str, went: bool) -> dict:
-        self.desk.resolve(key, bool(went))
+        try:
+            self.desk.resolve(key, bool(went))
+        except BadTransition:                               # the button was pressed a second time
+            return _say("That is already noted.")
+        if key.startswith("quote:"):
+            if went:
+                self.quote_went(key)
+                return _say("Noted. I have marked it as quoted.")
+            return _say("Noted. Nothing has been sent again.",
+                        _b("Prepare it again", "open", no=key[len("quote:"):]))
         return _say("Noted." if went else "Noted. It is back on your list.")
 
     def work_pause(self, on: bool) -> dict:

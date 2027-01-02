@@ -28,10 +28,13 @@ import server_mail
 import setup_steps as S
 import leads_web
 from leads_web import place as leads_place
+from cards import Cards, doubt_card, draft_card
+from lookup import Lookup, price_from
 from more import COMMAND, FIND_EMAIL, PAGES, More, locked, lock_to_plan, mail_place, wa_place
 from addons.email import campaign, versions
 from addons.inquiry import autoquote, customer_prices, documents, jobs
 from addons.inquiry.service import followup, quote_by_code
+from agentkit.contracts import Action, NotSent, Outcome, Proposal
 from reach import Reach
 from reports import Reports
 from routine import DAILY, Routine
@@ -76,7 +79,7 @@ def say(text, *buttons, view="", **more):
     return out
 
 
-class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
+class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards):
     def __init__(self, data: str):
         self.data = data
         self.first_folder = os.path.join(data, "Inquiries")
@@ -355,6 +358,11 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                 return self.later()
             if low in ("done", "did it", "ho gaya"):
                 return self.step_done(key)
+            found = self.lookup_instead(said)
+            if found:
+                found["text"] += "\n\nMy setup question is still open. Answer it when you like."
+                self.asking = "profile:" + key          # the question stays open
+                return found
             looked = self.report_words(said) or self.routine_words(said)     # "calendar" is not the name of a business
             if looked:
                 return looked
@@ -418,7 +426,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         if about_people:
             return about_people
         if self.asking == "qty":
-            return self.set_quantities(said)
+            return self.lookup_instead(said) or self.set_quantities(said)          # "INQ-7" is a search, not 7 pieces
         if self.asking in ("reel", "post"):
             todo, self.asking = getattr(self, self.asking), ""
             return todo(said)
@@ -461,6 +469,9 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
             return self.prepare()
         if low in {"hi", "hello", "namaste", "help", "kem cho"}:
             return self.hello()
+        found = self.lookup(said)              # a name or a number on file
+        if found:
+            return found
         if self.has_ai():
             got = self.ai_json(
                 "A business owner typed a line to their sales assistant. Pick the intent from: check (any new enquiries), "
@@ -656,7 +667,9 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
             self.asking = "qty"
             listed = "\n".join(f"{n}. {l.description}" for n, l in enumerate(lines, 1))
             return say("Before I make it, I am not sure: " + "; ".join(doubts) + f".\n\n{listed}\n\n"
-                       "How many of each? Type the numbers in order, like 24, or 100, 500.", view="inquiries")
+                       "How many of each? Type the numbers in order, like 24, or 100, 500.",
+                       {"label": "Use these quantities", "do": "save", "args": {}, "primary": True}, B("Cancel", "cancel"),
+                       view="inquiries", card=doubt_card(row, self._name(row), bool(message), lines, doubts, self.new_rev()))
         return self.preview()
 
     def _ai_lines(self, asked, items):
@@ -708,11 +721,13 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         self.docs[doc] = pdf
         self.pending = {"id": secrets.token_hex(6), "kind": "quote", "total": str(quote.total),
                         "row": row["Inquiry no"], "number": quote.number}
-        listed = "\n".join(f"• {l.description}: {l.quantity} {l.unit} × {l.rate}" for l in quote.lines)
+        listed = "\n".join(f"• {l.description}: {l.quantity} {l.unit} × {l.rate}\n   Price from: {price_from(l.basis)}" for l in quote.lines)
         return say(f"Quotation for {self._name(row)}\n{listed}\nTotal with GST: Rs. {quote.total:,.2f}\n\n"
                    f"Are you sure you want to send this to {row.get('Email', '')}?",
-                   B("Yes, send", "confirm", id=self.pending["id"]), B("Change something", "hint"),
-                   B("Don't send", "cancel"), view="inquiries", doc=f"/doc/{doc}")
+                   {**B("Send quotation", "confirm", id=self.pending["id"]), "primary": True}, B("Change a price", "edit"),
+                   B("Don't send", "cancel"), view="inquiries", doc=f"/doc/{doc}",
+                   card=draft_card(row, self._name(row), bool(self._message(row)), quote, self.draft["lines"],
+                                   *autoquote.covering_mail(quote, cfg["inquiry"]), self.new_rev()))
 
     def change(self, said: str) -> dict:
         if not self.draft:
@@ -733,6 +748,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                 if found and len(lines) == 1:
                     edits.setdefault("set", [{"n": 1}])[0][word] = found.group(1).replace(",", "")
         before = [(l.quantity, l.rate, l.description) for l in lines], dict(self.draft["terms"])
+        typed = {Decimal(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", said)}
 
         def num(value):
             try:
@@ -747,8 +763,8 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                 if num(e.get("qty")):
                     lines[n].quantity = num(e["qty"])
                 # a price the owner did not type is never taken from the AI
-                if num(e.get("rate")) and str(num(e["rate"]).normalize()) in said.replace(",", ""):
-                    lines[n].rate = num(e["rate"])
+                if num(e.get("rate")) in typed:
+                    lines[n].rate, lines[n].basis = num(e["rate"]), "your price"
         for n in sorted({int(x) for x in edits.get("remove") or []}, reverse=True):
             if 0 < n <= len(lines) and len(lines) > 1:
                 del lines[n - 1]
@@ -760,6 +776,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
         if off and off < 100:
             for l in lines:
                 l.rate = quoting.rupees(l.rate * (100 - off) / 100)
+                l.basis = f"{l.basis}, less {off}%"
         for key in ("payment", "delivery"):
             if edits.get(key):
                 self.draft["terms"][key] = str(edits[key])[:200]
@@ -790,27 +807,73 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
             return self.preview()            # it changed since it was shown: show it again
         if not email_config.can_send(cfg):
             return say("Connect a mailbox to send from. Nothing was sent.", B("Connect mailbox", "form", name="mail"))
-        folder = row.get("Folder") or self.paths().folder_for(row["Inquiry no"])
-        os.makedirs(folder, exist_ok=True)
-        written, pdf = documents.quotation_files(quote, cfg["inquiry"], folder)
         subject, body = autoquote.covering_mail(quote, cfg["inquiry"])
-        sender = email_config.cfg_for_sender(cfg, email_config.default_sender(cfg))
-        sent, failed = CB.mailer.send_bulk(sender, [{"email": row["Email"], "name": row.get("Contact person", "")}],
-                                           subject, body, [documents.attachment_for(written, pdf)])
-        if failed or not sent:
-            for f in (written, pdf):
-                if f and os.path.exists(f):
-                    os.remove(f)             # or the number looks used
-            return say(f"Not sent: {failed[0][1] if failed else 'the server took nothing'}", view="inquiries")
-        register.mark_quoted(row, quote.number, quote.total)
+        inquiry, email, key = row["Inquiry no"], row["Email"], f"quote:{row['Inquiry no']}"
+
+        def send(_action):                   # the ledger lets one caller in, once
+            try:
+                folder = row.get("Folder") or self.paths().folder_for(inquiry)
+                os.makedirs(folder, exist_ok=True)
+                written, pdf = documents.quotation_files(quote, cfg["inquiry"], folder)
+                attached = documents.attachment_for(written, pdf)
+                sender = email_config.cfg_for_sender(cfg, email_config.default_sender(cfg))
+                kept = self._read("quotes_sent.json")        # for "It went", which may come after a restart
+                kept[key] = {"inquiry": inquiry, "number": quote.number, "total": str(quote.total),
+                             "subject": subject, "body": body, "file": pdf or written}
+                self._write("quotes_sent.json", json.dumps(kept))
+            except Exception as e:           # noqa: BLE001 — nothing has left yet
+                raise NotSent(str(e)) from e
+            try:
+                jobs._send(sender, [{"email": email, "name": row.get("Contact person", "")}], subject, body, [attached])
+            except NotSent:
+                for f in (written, pdf):
+                    if f and os.path.exists(f):
+                        os.remove(f)         # or the number looks used
+                raise
+            jobs._after_sending(lambda: self.quote_went(key))        # it has gone: writing it down cannot undo that
+            return Outcome.DONE
+
+        # The key is the one Prism Today's own list uses, so the two can never both send it.
+        action = Action(jobs.SEND_QUOTE, key, f"Send {self._name(row)} their quotation, Rs. {quote.total:,.2f}",
+                        amount=Decimal(str(quote.total)), recipients=(email,),
+                        payload={"inquiry": inquiry, "total": str(quote.total)})
+        done = self.desk.send(Proposal(action, "quotes", "inquiry:" + inquiry, email, subject, body),
+                              jobs.JOBS[jobs.SEND_QUOTE], send)
+        if done.sent:
+            self.draft = None
+            return say(f"Sent quotation {quote.number} to {email}.", B("Any enquiries?", "check"), view="inquiries")
+        if done.state == "unsure":
+            self.draft = None
+            return say(f"I can't tell whether the quotation reached {email}. I have not sent it again. Please look in "
+                       "your Sent folder, then tell me.", B("It went", "work_went", key=key, went=True),
+                       B("It didn't", "work_went", key=key, went=False), view="inquiries")
+        if done.state == "done":             # sent before, and the register did not take it then
+            self.draft = None
+            jobs._after_sending(lambda: self.quote_went(key))
+            return say("That quotation has already gone. I did not send it again.", B("Any enquiries?", "check"), view="inquiries")
+        return say(f"Not sent: {done.why}", view="inquiries")
+
+    def quote_went(self, key: str) -> None:
+        """A quotation reached the customer: the register, the follow-up record and the spare copy."""
+        kept = self._read("quotes_sent.json")
+        sent = kept.get(key)
+        if not sent:
+            return
+        register = CB.get_register()
+        rows = self.rows()
+        seen = register.row_keys(rows)
+        row = register.find(rows, sent["inquiry"])
+        if row is None or row.get("Quotation no"):
+            return
+        register.mark_quoted(row, sent["number"], Decimal(sent["total"]))
         register.save_merged(rows, self.paths().register_csv, seen)
-        followup.log_sent(self.folder, "quotation", row, subject, body)
-        try:                                 # a spare copy: the mail has gone, so a failure here must not hide that
-            CB.config.save_artifact(pdf or written, quote.number, kind="quote", task=row["Inquiry no"].replace("/", "-"))
+        followup.log_sent(self.folder, "quotation", row, sent["subject"], sent["body"])
+        try:
+            CB.config.save_artifact(sent["file"], sent["number"], kind="quote", task=sent["inquiry"].replace("/", "-"))
         except Exception:                    # noqa: BLE001
-            logging.getLogger("prism.webchat").exception("no copy of %s was kept in Artifacts", quote.number)
-        self.draft = None
-        return say(f"Sent quotation {quote.number} to {row['Email']}.", B("Any enquiries?", "check"), view="inquiries")
+            logging.getLogger("prism.webchat").exception("no copy of %s was kept in Artifacts", sent["number"])
+        del kept[key]
+        self._write("quotes_sent.json", json.dumps(kept))
 
     def cancel(self) -> dict:
         if self.pending and self.pending["kind"] == "wabroadcast":
@@ -1216,7 +1279,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More):
                "post_see", "post_change", "post_ok", "post_done", "post_drop", "post_back", "post_picture", "festival_list",
                "approvals", "calendar", "report",
                "wa_list", "wa_blank", "outreach_server", "confirm_send",
-               "list_mail", "list_wa", "wa_make", "wa_refile")
+               "list_mail", "list_wa", "wa_make", "wa_refile", "lookup_open", "lookup_make", "set_lines")
 
     def do(self, name: str, args: dict) -> dict:
         if name not in self.ACTIONS:

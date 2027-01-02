@@ -87,7 +87,7 @@ The app's own Leads screen, drawn as a web page (`mirror.py`, `mirror.html`, `wa
 are the app's own code, so a button added to the app shows here too. Everything saved is the same data the app reads.
 In the chat: "open my deals", "open leads companies". To run only this page: `python devtools/webchat/leadgen.py` (port 8773).
 To try it with sample people and pretend lookups: `python devtools/webchat/selfcheck_leads_page.py demo`, then http://127.0.0.1:8776.
-Nothing is sent until you read the question and press "Yes, send". Reminders ask once, when you switch them on; after that each one goes by itself.
+Nothing is sent until you read the question and press "Yes, send" (on a quotation the button says "Send quotation"). Reminders ask once, when you switch them on; after that each one goes by itself.
 
 Put **only your own addresses** in the list. Sending is real.
 

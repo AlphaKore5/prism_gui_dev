@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import http.client
 import importlib.util
+import ipaddress
 import json
 import os
 import secrets
@@ -100,6 +101,19 @@ def released(path: str) -> bool:
     return path in ("/wa", "/logo.svg") or path.startswith(("/wa/", "/wa-static/", "/geist-")) and path != "/wa/local/leads_csv"
 
 
+def visitor(headers, peer: str) -> str:
+    """Who is knocking, so one person's wrong tries stop only them. On Render the address is the one its front
+    writes in CF-Connecting-IP, which a visitor cannot set (X-Forwarded-For they can). Elsewhere it is the caller's."""
+    address = ((headers.get("CF-Connecting-IP") if os.environ.get("RENDER") else "") or peer).strip()
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if ip.version == 6:                     # one line at home holds a whole /64: it counts as one visitor
+        return str(ipaddress.ip_network((ip.packed[:8] + bytes(8), 64)))
+    return str(ip)
+
+
 def computer() -> str:
     return hashlib.sha256(("prism-web:" + PUBLIC).encode()).hexdigest()[:32]
 
@@ -142,7 +156,7 @@ class Front:
         self.secret = locksmith(chosen) if chosen else self._secret()
         self.copies: dict = {}          # space id -> (process, port)
         self.sessions: dict = store.logins() if store else {}      # mark of a cookie -> space id
-        self.wrong: list = []           # times of refused keys
+        self.wrong: dict = {}           # visitor -> times of their refused passwords and keys
         self.guesses: dict = {}         # space id -> times of its wrong beta passwords
         self.lock = threading.Lock()
         atexit.register(self.close)
@@ -248,14 +262,24 @@ class Front:
         finally:
             conn.close()
 
-    def login(self, typed: str, release=None) -> tuple[str, dict]:
-        """(cookie, {}) when the key is good, ("", {"text": why, "devices": seats to free}) when it is not."""
+    def tries(self, who: str) -> int:
+        """This visitor's wrong tries in the last ten minutes. Call with the lock held."""
+        now = time.time()
+        recent = {v: [t for t in times if now - t < 600] for v, times in self.wrong.items()}
+        self.wrong = {v: times for v, times in recent.items() if times}
+        return len(self.wrong.get(who, ()))
+
+    def missed(self, who: str) -> None:
+        self.wrong.setdefault(who, []).append(time.time())
+
+    def login(self, typed: str, release=None, who: str = "") -> tuple[str, dict]:
+        """(cookie, {}) when the key is good, ("", {"text": why, "devices": seats to free}) when it is not.
+        Ten wrong tries stop the visitor who made them, and nobody else."""
         key = keyformat.normalise(typed)
         if not keyformat.is_well_formed(key):
             return "", {"text": "That does not look like a Prism key. Please check it."}
         with self.lock:
-            self.wrong = [t for t in self.wrong if time.time() - t < 600]
-            if len(self.wrong) >= 10:
+            if self.tries(who) >= 10:
                 return "", {"text": "Too many wrong keys. Try again in ten minutes."}
             space = hashlib.sha256(key.encode()).hexdigest()[:24]
             home = os.path.join(self.spaces, space)
@@ -267,8 +291,8 @@ class Front:
                 answer = {"ok": False, "text": f"Your key works, but {ONLY[1]} is not in its plan. Ask us to add it."}
             if not answer.get("ok"):
                 if answer.get("wrong"):                         # no internet or no free seat is not a guess at a key
-                    self.wrong.append(time.time())
-                if new:                                         # nothing of anyone's was ever in it
+                    self.missed(who)
+                if new:                                        # nothing of anyone's was ever in it
                     self.stop(space)
                     shutil.rmtree(home, ignore_errors=True)
                 return "", {"text": answer.get("text") or "That key did not work.", "devices": answer.get("devices") or []}
@@ -377,7 +401,7 @@ def handler(front: Front, port: int):
                 return self._send(200, json.dumps({"ok": not why, "text": why}).encode(), cookie=None if why else front.beta(self._cookie()), name="prism_beta")
             try:
                 asked = json.loads(body or b"{}")
-                cookie, why = front.login(str(asked.get("key", ""))[:100], asked.get("release"))
+                cookie, why = front.login(str(asked.get("key", ""))[:100], asked.get("release"), visitor(self.headers, self.client_address[0]))
             except Exception as e:                          # noqa: BLE001
                 cookie, why = "", {"text": str(e)}
             self._send(200, json.dumps({"ok": bool(cookie), **why}).encode(), cookie=cookie or None)
