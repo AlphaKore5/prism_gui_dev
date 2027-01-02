@@ -15,6 +15,7 @@ import time
 from contextlib import contextmanager
 
 import core_bridge as CB
+from failures import maybe_went
 import licensing
 import setup_steps as S
 
@@ -658,6 +659,9 @@ class More:
         try:
             self._wa("campaigns/launch", campaign_id=p["campaign"])
         except Exception as e:                                  # noqa: BLE001
+            if maybe_went(e):
+                return _say("I can't tell whether the broadcast started. Look at your WhatsApp campaigns before you ask again, "
+                            "or people may get it twice.", wa={"tab": "campaigns"})
             return _say(f"Not sent: {e}")
         if p.get("tag"):                                        # who we wrote to: their answers come first
             rows = self.book.rows(self.book.group(p["tag"], "whatsapp"))
