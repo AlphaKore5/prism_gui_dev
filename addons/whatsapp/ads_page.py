@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDoubleSpinBox, QFrame, QHBoxLayout, QLineEdit, QMenu, QPlainTextEdit, QRadioButton, QScrollArea,
+from PySide6.QtCore import QDateTime, Qt
+from PySide6.QtWidgets import (QButtonGroup, QCalendarWidget, QCheckBox, QComboBox, QDateTimeEdit, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QPlainTextEdit, QRadioButton, QScrollArea,
                                QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
 import i18n
@@ -22,6 +22,7 @@ import theme
 from addons.whatsapp import ui
 from addons.whatsapp.ad_audiences import AudiencesView, SuggestionsView
 from addons.whatsapp.ad_connect import FacebookConnectDialog
+from addons.whatsapp.ad_preview import AdPreview
 from addons.whatsapp.ad_results import AdResultsDialog
 from addons.whatsapp.ad_targeting_ui import Placements, SearchPicker
 from addons.whatsapp.chat import short_time
@@ -33,6 +34,53 @@ KINDS = ("ctwa", "instagram_dm", "messenger_dm", "website", "leadform")
 CHAT_KINDS = ("ctwa", "instagram_dm", "messenger_dm")
 QUESTIONS = ("FULL_NAME", "PHONE", "EMAIL", "CITY", "COMPANY_NAME")
 MIN_BUDGET_RUPEES = 1
+# Meta (About daily budgets): a day may spend up to 175% of the daily budget, a week never more than 7 times it.
+BUSY_DAY_SHARE = 1.75
+WEEK_DAYS = 7
+# Our own judgement, not Meta's: below this a day's budget shows the ad to very few people, so the screen says so (it never blocks).
+LOW_DAILY_RUPEES = 100
+MIN_RUN_SECONDS = 3600
+
+
+def budget_summary(per_day: float) -> str:
+    """What a daily budget really means at Meta: an average, with a busy day and a weekly cap."""
+    return i18n.t("About Rs {d} a day on average. Meta may spend up to Rs {hi} on a busy day, and never more than Rs {wk} in a week.").format(
+        d="{:,.0f}".format(per_day), hi="{:,.0f}".format(per_day * BUSY_DAY_SHARE), wk="{:,.0f}".format(per_day * WEEK_DAYS))
+
+
+def low_budget_words(per_day: float) -> str:
+    """A gentle warning when the budget is small enough that very few people will see the ad; empty when it is fine."""
+    if per_day >= LOW_DAILY_RUPEES:
+        return ""
+    return i18n.t("Rs {d} a day is low. Meta learns best from about a week of steady spending, so very few people may see this ad.").format(d="{:,.0f}".format(per_day))
+
+
+def calendar_style() -> str:
+    """The date popup's look. The app-wide table rules pad every cell by 10 pixels, which cuts 'Sun' to 'S…' and '20' to '2…' in a calendar, so they are undone here."""
+    ink, faint, line, soft = theme.INK, theme.FAINT, "#D8D7D2", "#EFEEEA"
+    return (f"QCalendarWidget {{ background: #ffffff; }}"
+            f"QCalendarWidget QWidget#qt_calendar_navigationbar {{ background: #ffffff; border-bottom: 1px solid {line}; }}"
+            f"QCalendarWidget QToolButton {{ color: {ink}; background: transparent; border: none; padding: 4px 10px; font-weight: 600; }}"
+            f"QCalendarWidget QToolButton:hover {{ background: {soft}; border-radius: 6px; }}"
+            f"QCalendarWidget QSpinBox {{ color: {ink}; background: #ffffff; padding: 2px 6px; }}"
+            f"QCalendarWidget QTableView {{ background: #ffffff; border: none; border-radius: 0; outline: none; color: {ink}; "
+            f"selection-background-color: {ink}; selection-color: #ffffff; }}"
+            f"QCalendarWidget QTableView::item {{ padding: 0; border: none; }}"
+            f"QCalendarWidget QTableView::item:selected {{ background: {ink}; color: #ffffff; }}"
+            f"QCalendarWidget QTableView::item:disabled {{ color: {faint}; }}"
+            f"QCalendarWidget QHeaderView::section {{ background: #ffffff; border: none; border-bottom: 1px solid {line}; padding: 4px 0; color: {theme.MUTE}; }}")
+
+
+def styled_calendar(parent=None) -> QCalendarWidget:
+    """A calendar that fits its words: Monday first, short day names, no week numbers, and days out of range greyed out."""
+    cal = QCalendarWidget(parent)
+    cal.setGridVisible(False)
+    cal.setFirstDayOfWeek(Qt.Monday)
+    cal.setHorizontalHeaderFormat(QCalendarWidget.ShortDayNames)
+    cal.setVerticalHeaderFormat(QCalendarWidget.NoVerticalHeader)
+    cal.setMinimumSize(336, 268)
+    cal.setStyleSheet(calendar_style())
+    return cal
 
 
 def kind_choices() -> list:
@@ -212,6 +260,37 @@ class CopyDialog(PrismDialog):
         self.accept()
 
 
+class _KindCard(QFrame):
+    """One choice of what the ad should do: the whole card is the target, and the chosen one is outlined."""
+
+    def __init__(self, button: QRadioButton, hint: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("adKind")
+        self.setCursor(Qt.PointingHandCursor)
+        self.button = button
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(2)
+        lay.addWidget(button)
+        words = C.label(hint, level="META", colour=theme.NEUTRAL[600], wrap=True)
+        words.setContentsMargins(26, 0, 0, 0)
+        words.setAttribute(Qt.WA_TransparentForMouseEvents)
+        lay.addWidget(words)
+        button.toggled.connect(self._paint)
+        self._paint(button.isChecked())
+
+    def _paint(self, on: bool):
+        self.setStyleSheet("QFrame#adKind { border: 1px solid %s; border-radius: 8px; background: %s; } QFrame#adKind QLabel { border: none; background: transparent; }"
+                           % ((theme.INK, "#ffffff") if on else ("#D8D7D2", "transparent")))
+
+    def mousePressEvent(self, event):                      # noqa: N802
+        self.button.setChecked(True)
+        super().mousePressEvent(event)
+
+
+URL_START = re.compile(r"^https?://\S+\.\S+")
+
+
 class NewAdDialog(PrismDialog):
     """Make an ad in four steps — what it should do, who sees it, the ad itself, the budget — and it is made paused."""
 
@@ -221,7 +300,8 @@ class NewAdDialog(PrismDialog):
         self._audiences: list = []
         self._estimate_token = 0
         self.steps = C.Tabs([i18n.t("1  What it does"), i18n.t("2  Who sees it"), i18n.t("3  The ad"), i18n.t("4  Budget")], 0)
-        self.steps.changed.connect(self._step)
+        self._at = 0
+        self.steps.changed.connect(self._nav)
         self.body.addWidget(self.steps)
         self.stack = QStackedWidget()
         self.body.addWidget(self.stack, 1)
@@ -232,9 +312,9 @@ class NewAdDialog(PrismDialog):
         self.error = ui.note()
         self.body.addWidget(self.error)
         self.back_btn = self.button(i18n.t("Back"), on_click=lambda: self.steps.set_current(self.steps.current() - 1))
-        self.next_btn = self.button(i18n.t("Next"), "secondary", on_click=lambda: self.steps.set_current(self.steps.current() + 1))
+        self.next_btn = self.button(i18n.t("Next"), "primary", on_click=lambda: self.steps.set_current(self.steps.current() + 1))
         self.go = self.button(i18n.t("Make the ad (paused)"), "primary", on_click=self._go)
-        self.footer.add_secondary(self.button(i18n.t("Cancel"), on_click=self.reject))
+        self.footer.add_secondary(self.button(i18n.t("Cancel"), "tertiary", on_click=self.reject))
         self.footer.add_secondary(self.back_btn)
         self.footer.add_secondary(self.next_btn)
         self.footer.set_primary(self.go)
@@ -247,7 +327,7 @@ class NewAdDialog(PrismDialog):
     def _page(self) -> tuple:
         host = QWidget()
         col = QVBoxLayout(host)
-        col.setContentsMargins(0, theme.SPACE_2, 0, 0)
+        col.setContentsMargins(0, theme.SPACE_2, 14, 0)        # room on the right so buttons never touch the scroll bar
         col.setSpacing(theme.SPACE_3)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -274,14 +354,16 @@ class NewAdDialog(PrismDialog):
         col.addWidget(ui.field(i18n.t("Ad name"), self.name))
         col.addWidget(C.label(i18n.t("What should the ad do?").upper(), level="LABEL", colour=theme.NEUTRAL[500]))
         self.kind_buttons: dict = {}
+        self.kind_group = QButtonGroup(self)                   # each card is its own parent, so the radios no longer exclude each other by themselves
+        self.kind_group.setExclusive(True)
         for k, n, hint in kind_choices():
             b = QRadioButton(n)
             b.setToolTip(hint)
             b.setChecked(k == "ctwa")
             b.toggled.connect(lambda on, kk=k: on and self._kind_changed())
             self.kind_buttons[k] = b
-            col.addWidget(b)
-            col.addWidget(C.label(hint, level="META", colour=theme.NEUTRAL[600], wrap=True))
+            self.kind_group.addButton(b)
+            col.addWidget(_KindCard(b, hint))
         # WhatsApp
         self.wa_box = QWidget()
         wl = QVBoxLayout(self.wa_box)
@@ -356,10 +438,10 @@ class NewAdDialog(PrismDialog):
         self.countries = QLineEdit("IN")
         self.countries.setMinimumHeight(38)
         self.countries.setAccessibleName(i18n.t("Countries"))
-        col.addWidget(ui.field(i18n.t("Show it in"), self.countries, i18n.t("Two-letter country codes, separated by commas: IN, AE, US. Add cities below to narrow it.")))
+        col.addWidget(ui.field(i18n.t("Countries"), self.countries, i18n.t("Two-letter codes: IN for India, AE for the UAE, US for the USA. For several, separate them with commas.")))
         self.places = SearchPicker(self, "geo", i18n.t("Search a city or state, e.g. Vadodara"))
         self.places.changed.connect(self._targeting_changed)
-        col.addWidget(ui.field(i18n.t("Or only these places"), self.places))
+        col.addWidget(ui.field(i18n.t("Narrow it to places (optional)"), self.places, i18n.t("If you pick cities or states, the ad is shown only there, and the countries above are not used.")))
         row = QHBoxLayout()
         row.setSpacing(theme.SPACE_4)
         self.age_min = QSpinBox()
@@ -374,6 +456,8 @@ class NewAdDialog(PrismDialog):
         self.age_max.setMinimumHeight(36)
         self.age_max.setAccessibleName(i18n.t("Oldest"))
         row.addWidget(ui.field(i18n.t("Oldest"), self.age_max))
+        self.age_min.valueChanged.connect(lambda v: self.age_max.setValue(v) if v > self.age_max.value() else None)      # the range can never turn upside down
+        self.age_max.valueChanged.connect(lambda v: self.age_min.setValue(v) if v < self.age_min.value() else None)
         self.gender = QComboBox()
         self.gender.setMinimumHeight(36)
         self.gender.addItem(i18n.t("Everyone"), None)
@@ -437,12 +521,26 @@ class NewAdDialog(PrismDialog):
         row.addWidget(self.write_btn)
         row.addStretch(1)
         col.addLayout(row)
+        self.preview = AdPreview()
+        col.addWidget(ui.field(i18n.t("How it will look"), self.preview))
+        for edit in (self.headline, self.description):
+            edit.textChanged.connect(lambda _t: self._refresh_preview())
+        self.message.textChanged.connect(self._refresh_preview)
+        self.cta.currentIndexChanged.connect(lambda _i: self._refresh_preview())
+        self.picture.changed.connect(self._refresh_preview)
+        self._refresh_preview()
         col.addStretch(1)
+
+    def _refresh_preview(self):
+        k = self.kind()
+        button = i18n.t("Send message") if k in CHAT_KINDS else (self.cta.currentText() if self.cta.count() else "")
+        self.preview.show_ad(text=self.message.toPlainText(), headline=self.headline.text(), description=self.description.text() if k != "ctwa" else "",
+                             button=button, has_picture=bool(self.picture.asset_id()))
 
     def _build_budget(self):
         _host, col = self._page()
-        self.daily_radio = QRadioButton(i18n.t("A most per day"))
-        self.total_radio = QRadioButton(i18n.t("A total for the whole run (needs an end date)"))
+        self.daily_radio = QRadioButton(i18n.t("A daily budget"))
+        self.total_radio = QRadioButton(i18n.t("A total budget for the whole run (needs an end date)"))
         self.daily_radio.setChecked(True)
         self.daily_radio.toggled.connect(lambda _on: self._budget_changed())
         col.addWidget(self.daily_radio)
@@ -453,9 +551,9 @@ class NewAdDialog(PrismDialog):
         self.budget.setPrefix("₹ ")
         self.budget.setDecimals(0)
         self.budget.setMinimumHeight(36)
-        self.budget.setAccessibleName(i18n.t("Most it may spend a day"))
+        self.budget.setAccessibleName(i18n.t("Daily budget"))
         self.budget.valueChanged.connect(lambda _v: self._budget_changed())
-        self.budget_box = ui.field(i18n.t("Most it may spend a day"), self.budget)
+        self.budget_box = ui.field(i18n.t("Daily budget"), self.budget)
         col.addWidget(self.budget_box)
         self.total = QDoubleSpinBox()
         self.total.setRange(MIN_BUDGET_RUPEES, 10_000_000)
@@ -463,17 +561,18 @@ class NewAdDialog(PrismDialog):
         self.total.setPrefix("₹ ")
         self.total.setDecimals(0)
         self.total.setMinimumHeight(36)
-        self.total.setAccessibleName(i18n.t("Most it may spend in all"))
+        self.total.setAccessibleName(i18n.t("Total budget"))
         self.total.valueChanged.connect(lambda _v: self._budget_changed())
-        self.total_box = ui.field(i18n.t("Most it may spend in all"), self.total)
+        self.total_box = ui.field(i18n.t("Total budget"), self.total)
         col.addWidget(self.total_box)
         self.start_now = QCheckBox(i18n.t("Start as soon as it is turned on"))
         self.start_now.setChecked(True)
         self.start_now.toggled.connect(lambda _on: self._budget_changed())
         col.addWidget(self.start_now)
-        from PySide6.QtCore import QDateTime
         self.start = QDateTimeEdit(QDateTime.currentDateTime().addDays(1))
         self.start.setCalendarPopup(True)
+        self.start.setCalendarWidget(styled_calendar(self.start))
+        self.start.dateTimeChanged.connect(lambda _t: self._budget_changed())
         self.start.setDisplayFormat("ddd d MMM yyyy  HH:mm")
         self.start.setMinimumHeight(36)
         self.start.setAccessibleName(i18n.t("Start"))
@@ -484,6 +583,9 @@ class NewAdDialog(PrismDialog):
         col.addWidget(self.end_on)
         self.end = QDateTimeEdit(QDateTime.currentDateTime().addDays(8))
         self.end.setCalendarPopup(True)
+        self.end.setCalendarWidget(styled_calendar(self.end))
+        self.end.dateTimeChanged.connect(lambda _t: self._budget_changed())
+        self._syncing = False
         self.end.setDisplayFormat("ddd d MMM yyyy  HH:mm")
         self.end.setMinimumHeight(36)
         self.end.setAccessibleName(i18n.t("End"))
@@ -491,6 +593,17 @@ class NewAdDialog(PrismDialog):
         col.addWidget(self.end_box)
         self.summary = C.label("", level="SUPPORT", colour=theme.NEUTRAL[700], wrap=True)
         col.addWidget(self.summary)
+        self.low_note = C.label("", level="SUPPORT", colour=theme.NEUTRAL[800], wrap=True)
+        col.addWidget(self.low_note)
+        self.review = QFrame()
+        self.review.setObjectName("adReview")
+        self.review.setStyleSheet("QFrame#adReview { background: #F6F5F2; border: 1px solid #D8D7D2; border-radius: 10px; } QFrame#adReview QLabel { border: none; background: transparent; }")
+        self.review_grid = QGridLayout(self.review)
+        self.review_grid.setContentsMargins(14, 12, 14, 12)
+        self.review_grid.setHorizontalSpacing(14)
+        self.review_grid.setVerticalSpacing(6)
+        self.review_grid.setColumnStretch(1, 1)
+        col.addWidget(ui.field(i18n.t("Check it before you make it"), self.review))
         col.addStretch(1)
         self._budget_changed()
 
@@ -511,8 +624,57 @@ class NewAdDialog(PrismDialog):
             self.cta.addItem(label, key)
         self.cta.setCurrentIndex(max(self.cta.findData(keep), 0))
         self.welcome.setVisible(k == "ctwa")
+        if hasattr(self, "preview"):
+            self._refresh_preview()
+
+    def _nav(self, index: int):
+        """A tab was clicked or Next was pressed. Going forward is allowed only while the steps left behind are complete; going back is always free."""
+        for step in range(self._at, index):
+            found = self._step_problem(step)
+            if found:
+                self._show_problem(step, found)
+                return
+        self.error.clear_note()
+        self._step(index)
+
+    def _show_problem(self, step: int, found: tuple):
+        """Put the person back on the step that needs something, say what, and put the cursor where it goes."""
+        message, widget = found
+        self.steps.blockSignals(True)
+        self.steps.set_current(step)
+        self.steps.blockSignals(False)
+        self._step(step)
+        self.error.error(message)
+        if widget is not None:
+            widget.setFocus()
+
+    def _step_problem(self, step: int):
+        """(what is missing, the field to go to) for a step that cannot be left yet; None when it is complete."""
+        k = self.kind()
+        if step == 0:
+            if not self.account.currentData():
+                return i18n.t("Connect an ad account first."), self.account
+            if not self.name.text().strip():
+                return i18n.t("Give the ad a name, so you can find it again."), self.name
+            if k == "ctwa" and not 8 <= len(re.sub(r"\D", "", self.number.text())) <= 15:
+                return i18n.t("Enter the WhatsApp number with its country code, for example 919812345678."), self.number
+            if k == "website" and not URL_START.match(self.link.text().strip()):
+                return i18n.t("Enter the full web address, starting with https://"), self.link
+            if k == "leadform":
+                if not any(b.isChecked() for b in self.question_boxes.values()) and not self.custom_q.text().strip():
+                    return i18n.t("Choose at least one thing the form asks."), next(iter(self.question_boxes.values()))
+                if not URL_START.match(self.privacy.text().strip()):
+                    return i18n.t("Facebook needs the address of your privacy policy, starting with https://"), self.privacy
+        elif step == 1:
+            if not any(c.strip() for c in self.countries.text().split(",")) and not self.places.items():
+                return i18n.t("Choose where to show it: a country code, or a place."), self.countries
+        elif step == 2:
+            if not self.message.toPlainText().strip():
+                return i18n.t("Write the text people will read in the ad."), self.message
+        return None
 
     def _step(self, index: int):
+        self._at = index
         self.stack.setCurrentIndex(index)
         last = index == 3
         self.back_btn.setVisible(index > 0)
@@ -521,7 +683,39 @@ class NewAdDialog(PrismDialog):
         if last:
             self._budget_changed()
 
+    def _run_start(self) -> QDateTime:
+        return QDateTime.currentDateTime() if self.start_now.isChecked() else self.start.dateTime()
+
+    def _sync_dates(self):
+        """Keep the dates possible: nothing starts in the past, and the stop is at least an hour after the start."""
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            now = QDateTime.currentDateTime()
+            self.start.setMinimumDateTime(now)
+            floor = self._run_start().addSecs(MIN_RUN_SECONDS)
+            if self.end.dateTime() < floor:
+                self.end.setDateTime(self._run_start().addDays(7))
+            self.end.setMinimumDateTime(floor)
+        finally:
+            self._syncing = False
+
+    def _run_days(self) -> float:
+        start = self._run_start()
+        return max(1.0, start.secsTo(self.end.dateTime()) / 86400.0)
+
+    def _date_problem(self) -> str:
+        """Why the dates cannot be used, in plain words; empty when they can."""
+        now = QDateTime.currentDateTime()
+        if not self.start_now.isChecked() and self.start.dateTime() < now.addSecs(-60):
+            return i18n.t("The start time has already passed. Pick a later time, or choose “Start as soon as it is turned on”.")
+        if (self.total_radio.isChecked() or self.end_on.isChecked()) and self.end.dateTime() <= self._run_start():
+            return i18n.t("The stop date must be after the start.")
+        return ""
+
     def _budget_changed(self):
+        self._sync_dates()
         total = self.total_radio.isChecked()
         self.budget_box.setVisible(not total)
         self.total_box.setVisible(total)
@@ -529,9 +723,44 @@ class NewAdDialog(PrismDialog):
         self.end_box.setVisible(total or self.end_on.isChecked())
         if total:
             self.summary.setText(i18n.t("It will spend up to Rs {n} between the start and the stop date, and no more.").format(n="{:,.0f}".format(self.total.value())))
+            per = self.total.value() / self._run_days()
         else:
             per = self.budget.value()
-            self.summary.setText(i18n.t("It will spend up to Rs {d} a day — at most about Rs {m} in a 30-day month.").format(d="{:,.0f}".format(per), m="{:,.0f}".format(per * 30.4)))
+            self.summary.setText(budget_summary(per))
+        self.low_note.setText(low_budget_words(per))
+        self.low_note.setVisible(bool(self.low_note.text()))
+        self._refresh_review()
+
+    def review_rows(self) -> list:
+        """What will be made, in the order a person checks it: (what, value)."""
+        k = self.kind()
+        digits = re.sub(r"\D", "", self.number.text())
+        where = {"ctwa": ("+" + digits) if digits else "", "website": self.link.text().strip()}.get(k) or {"instagram_dm": i18n.t("your Instagram inbox"), "messenger_dm": i18n.t("your Messenger inbox"),
+                                                                                                        "leadform": i18n.t("a form on Facebook")}.get(k, "")
+        places = [p.get("name") or "" for p in self.places.items()]
+        countries = [c.strip().upper() for c in self.countries.text().split(",") if c.strip()]
+        who = {1: i18n.t("men"), 2: i18n.t("women")}.get(self.gender.currentData(), i18n.t("everyone"))
+        if self.total_radio.isChecked():
+            money = i18n.t("Rs {n} in all").format(n="{:,.0f}".format(self.total.value()))
+        else:
+            money = i18n.t("Rs {n} a day").format(n="{:,.0f}".format(self.budget.value()))
+        fmt = "ddd d MMM yyyy, h:mm AP"
+        begins = i18n.t("When you turn it on") if self.start_now.isChecked() else self.start.dateTime().toString(fmt)
+        ends = self.end.dateTime().toString(fmt) if (self.total_radio.isChecked() or self.end_on.isChecked()) else i18n.t("When you stop it")
+        return [(i18n.t("Ad"), "%s  (%s)" % (self.name.text().strip() or i18n.t("not named yet"), kind_name(k))),
+                (i18n.t("Opens"), where or "—"),
+                (i18n.t("Shown in"), ", ".join(places or countries) or "—"),
+                (i18n.t("Shown to"), i18n.t("{who}, aged {a} to {b}").format(who=who, a=self.age_min.value(), b=self.age_max.value())),
+                (i18n.t("Budget"), money),
+                (i18n.t("Starts"), begins),
+                (i18n.t("Stops"), ends),
+                (i18n.t("Status"), i18n.t("Made paused: nothing is spent until you turn it on."))]
+
+    def _refresh_review(self):
+        ui.clear(self.review_grid)
+        for n, (what, value) in enumerate(self.review_rows()):
+            self.review_grid.addWidget(C.label(what.upper(), level="LABEL", colour=theme.NEUTRAL[500]), n, 0, Qt.AlignTop)
+            self.review_grid.addWidget(C.label(value, level="SUPPORT", wrap=True), n, 1)
 
     def account_id(self):
         return self.account.currentData()
@@ -648,8 +877,14 @@ class NewAdDialog(PrismDialog):
         return data
 
     def _go(self):
-        if not self.account.currentData():
-            self.error.error(i18n.t("Connect an ad account first."))
+        for step in range(3):                                   # every step is checked again here, so no road leads round a missing answer
+            found = self._step_problem(step)
+            if found:
+                self._show_problem(step, found)
+                return
+        problem = self._date_problem()
+        if problem:
+            self._show_problem(3, (problem, self.end if (self.total_radio.isChecked() or self.end_on.isChecked()) else self.start))
             return
         self.go.setEnabled(False)
         self.error.clear_note()

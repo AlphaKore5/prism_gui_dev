@@ -7,7 +7,7 @@ Nothing here invents an id: a place or an interest can only be added from a sear
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 import i18n
@@ -41,6 +41,7 @@ class SearchPicker(QWidget):
         self.owner, self.kind = owner, kind
         self._chosen: list = []
         self._results: list = []
+        self._token = 0                                        # an answer to an older search than the last one is ignored
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(theme.SPACE_1)
@@ -54,6 +55,11 @@ class SearchPicker(QWidget):
         self.edit.setPlaceholderText(placeholder)
         self.edit.setAccessibleName(placeholder)
         self.edit.returnPressed.connect(self.search)
+        self._typing = QTimer(self)                            # searches by itself a moment after the last key, like every other search box
+        self._typing.setSingleShot(True)
+        self._typing.setInterval(400)
+        self._typing.timeout.connect(lambda: self.search(quiet=True))
+        self.edit.textChanged.connect(self._typed)
         row.addWidget(self.edit, 1)
         self.search_btn = C.button(i18n.t("Search"), "secondary", on_click=self.search)
         row.addWidget(self.search_btn)
@@ -85,31 +91,56 @@ class SearchPicker(QWidget):
             box.setLayout(row)
             self.chosen_col.addWidget(box)
 
-    def search(self):
+    def _typed(self, _text: str):
+        self._typing.stop()
+        if len(self.edit.text().strip()) >= 2:
+            self._typing.start()
+        else:                                                  # too short to search: drop the old answers rather than leave them under new words
+            self._token += 1
+            self._results = []
+            ui.clear(self.results_col)
+            self.note.clear_note()
+
+    def search(self, quiet: bool = False):
+        self._typing.stop()
         q = self.edit.text().strip()
         if len(q) < 2:
-            self.note.error(i18n.t("Type at least two letters."))
+            if not quiet:
+                self.note.error(i18n.t("Type at least two letters."))
             return
         account = self.owner.account_id()
         if not account:
-            self.note.error(i18n.t("Choose the ad account first."))
+            if not quiet:
+                self.note.error(i18n.t("Choose the ad account first."))
             return
+        self._token += 1
+        token = self._token
         self.search_btn.setEnabled(False)
         self.note.set(i18n.t("Searching…"), "quiet")
-        ui.call(self, "ads/search", {"account_id": account, "kind": self.kind, "q": q, "limit": 10}, done=self._found, failed=lambda m, _d: self._failed(m))
+        ui.call(self, "ads/search", {"account_id": account, "kind": self.kind, "q": q, "limit": 10},
+                done=lambda r, t=token: self._found(r, t), failed=lambda m, _d, t=token: self._failed(m, t))
 
-    def _failed(self, message: str):
+    def _failed(self, message: str, token: int = None):
+        if token is not None and token != self._token:
+            return
         self.search_btn.setEnabled(True)
         self.note.error(message)
 
-    def _found(self, reply: dict):
+    def _found(self, reply: dict, token: int = None):
+        if token is not None and token != self._token:         # the words changed while Meta was answering
+            return
         self.search_btn.setEnabled(True)
         self._results = list(reply.get("results") or [])
+        self._show_results()
+
+    def _show_results(self):
         self.note.clear_note()
         ui.clear(self.results_col)
-        if not self._results:
-            self.note.set(i18n.t("Nothing found. Try another word."), "quiet")
-        for x in self._results:
+        taken = {self._key(x) for x in self._chosen}
+        shown = [x for x in self._results if self._key(x) not in taken]        # what is already chosen is not offered again
+        if not shown:
+            self.note.set(i18n.t("Nothing found. Try another word.") if not self._results else i18n.t("That one is already added."), "quiet")
+        for x in shown:
             row = QHBoxLayout()
             text = "%s%s" % (x.get("name") or "", ("  ·  " + x["detail"]) if x.get("detail") else "")
             row.addWidget(C.label(text, level="SUPPORT", wrap=True), 1)
@@ -126,6 +157,13 @@ class SearchPicker(QWidget):
             return
         self._chosen.append(dict(item))
         self.render()
+        self._token += 1
+        self._results = []                                     # done with this search: clear the box and the answers so the next one starts fresh
+        ui.clear(self.results_col)
+        self.note.clear_note()
+        self.edit.blockSignals(True)
+        self.edit.clear()
+        self.edit.blockSignals(False)
         self.changed.emit()
 
     def remove(self, item: dict):

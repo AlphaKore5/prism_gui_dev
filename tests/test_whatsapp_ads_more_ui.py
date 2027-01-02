@@ -183,6 +183,8 @@ def dialog(served):
 
 def test_the_steps_are_walked_with_back_and_next_and_only_the_last_makes_the_ad(dialog):
     assert dialog.back_btn.isHidden() and not dialog.next_btn.isHidden() and dialog.go.isHidden()
+    dialog.name.setText("Walk")                              # a step that is not complete cannot be left: see test_whatsapp_ads_dialog_ux.py
+    dialog.message.setPlainText("Ad text")
     dialog.next_btn.click()
     assert dialog.steps.current() == 1 and dialog.stack.currentIndex() == 1 and not dialog.back_btn.isHidden()
     dialog.steps.set_current(3)
