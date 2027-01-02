@@ -165,7 +165,7 @@ def watch_licence() -> None:
 
 def plan() -> list:
     import licensing
-    return [f for f in ("inbox", "email", "marketing", "leads", "reel") if licensing.has(f)]
+    return [f for f in ("inbox", "email", "marketing", "leads", "reel", "boq") if licensing.has(f)]
 
 
 def make_chat(home: str):

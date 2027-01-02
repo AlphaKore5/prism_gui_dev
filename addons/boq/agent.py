@@ -49,12 +49,13 @@ class BoqAgent(DrawingAgent):
                 i18n.t("When a customer sends a drawing, I measure it and price it from your rate list."),
                 "BOQ")
 
-    def measure(self, cfg, paths, name, out_dir, who) -> Made:
+    def measure(self, cfg, paths, name, out_dir, who, told: dict | None = None) -> Made:
         boq, pricing = CB.get_boq(), CB.get_boq_price()
-        told = D.Drafts(folder_of(cfg)).told()
+        told = {**D.Drafts(folder_of(cfg)).told(), **(told or {})}
         rates = _rate_list(self.settings(cfg))
         converter_setup.apply_saved(cfg)
         items, problems, asks = [], [], []
+        unit_read = ""
         for path in paths:
             file = os.path.basename(path)
             drawing = boq.ensure_dxf(path)[0] if path.lower().endswith(".dwg") else path
@@ -68,6 +69,7 @@ class BoqAgent(DrawingAgent):
                                  i18n.t("mm, cm, m, ft or in")))
                     continue
                 measured = boq.apply_known_unit(measured, unit)
+            unit_read = str(measured.get("unit") or "")
             for alike in (measured.get("site") or {}).get("lookalikes") or []:
                 problems.append(i18n.t("These layers may be the same thing drawn twice: {layers}")
                                 .replace("{layers}", ", ".join(alike.get("layers") or [])))
@@ -100,12 +102,17 @@ class BoqAgent(DrawingAgent):
             problems.insert(0, i18n.t("One line has no price.") if len(unpriced) == 1
                             else i18n.t("{n} lines have no price.").replace("{n}", str(len(unpriced))))
         written = pricing.write_boq_xlsx(sheet, fresh_path(out_dir, name, ".xlsx"))
+        shown = dict(unit=unit_read,
+                     lines=tuple({"item": i.description, "unit": i.unit, "qty": i.quantity, "rate": i.rate, "amount": i.amount,
+                                  "source": i.source} for i in items),
+                     totals=(("Subtotal", sheet.subtotal()), (f"GST {sheet.gst_pct}%", sheet.gst_amount()),
+                             ("Total with GST", sheet.grand_total())))
         lines = (i18n.t("1 line measured") if len(items) == 1
                  else i18n.t("{n} lines measured").replace("{n}", str(len(items))))
         if problems:
-            return Made(D.CHECK, lines, written, problems=tuple(problems), asks=tuple(asks))
+            return Made(D.CHECK, lines, written, problems=tuple(problems), asks=tuple(asks), **shown)
         total = sheet.grand_total()
-        return Made(D.READY, f"{lines}, {money(total)}", written, str(total))
+        return Made(D.READY, f"{lines}, {money(total)}", written, str(total), **shown)
 
     def answer_for(self, key: str, value: str) -> str:
         typed = value.strip().lower().rstrip(".")

@@ -206,7 +206,7 @@ for name, lines in PHRASES.items():
         chat.draft, chat.pending, chat.asking, chat.offer, went[:] = {"lines": []}, None, "", "", []
         chat.text(line)
         assert went == [name], f"{line!r} went to {went}, not {name}"
-assert "not on the web yet" in chat.text("make me a BOQ")["text"]
+assert "not on the web yet" in chat.text("check this gerber")["text"] and "Attach a DXF" in chat.text("make me a BOQ")["text"]
 # Prism Today asks once, remembers, and does not swallow a request as an answer
 for name in PHRASES:                                     # the real methods back
     delattr(chat, name)
@@ -327,5 +327,60 @@ assert yes_send(three)["text"].startswith("Sent quotation") and not quoted(three
 register.save_merged = save
 r = show("the register missed it", yes_send(three))
 assert "already gone" in r["text"] and quoted(three) and len(SENT) == before + 2
+
+# ── a drawing in the chat ──
+import io                                                    # noqa: E402
+import ezdxf                                                 # noqa: E402
+
+
+def dxf(units: int) -> bytes:
+    """A made-up drawing: two cable tray runs (10 m and 5 m) and three brackets."""
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = units                          # 4 = millimetres, 0 = the file does not say
+    block = doc.blocks.new("L bracket 12 mm")
+    block.add_circle((0, 0), 6)
+    space = doc.modelspace()
+    space.add_line((0, 0), (10000, 0), dxfattribs={"layer": "CABLE TRAY"})
+    space.add_line((0, 500), (5000, 500), dxfattribs={"layer": "CABLE TRAY"})
+    for x in (1000, 2000, 3000):
+        space.add_blockref("L bracket 12 mm", (x, 0))
+    out = io.StringIO()
+    doc.write(out)
+    return out.getvalue().encode("utf-8")
+
+
+chat.asking = ""
+chat.out.update(recipients=[], about="", files=[])
+r = show("a drawing", chat.upload("attach", "tray.dxf", dxf(4)))
+card = r["card"]
+rows = {line["item"]: line for line in card["lines"]}
+assert (rows["CABLE TRAY"]["qty"], rows["CABLE TRAY"]["unit"], rows["CABLE TRAY"]["rate"]) == ("15", "m", ""), rows
+assert (rows["L bracket 12 mm"]["qty"], rows["L bracket 12 mm"]["rate"]) == ("3", "310"), rows
+assert "Total length of the lines on layer CABLE TRAY" in rows["CABLE TRAY"]["note"] and "no price yet" in rows["CABLE TRAY"]["note"]
+assert "your price list" in rows["L bracket 12 mm"]["note"] and button(r, "Add rates")["primary"]
+assert card["totals"][-1][0] == "Total so far, with GST" and os.path.exists(chat.docs[r["doc"][len("/doc/"):]])
+order = [line["item"] for line in card["lines"]]
+typed = lambda tray: [{"rate": tray if item == "CABLE TRAY" else "310"} for item in order]
+assert "Nothing was changed" in chat.drawing_rates(card["row"], card["rev"], typed("-4"))["text"]
+assert "no longer open" in chat.drawing_rates(card["row"], "old", typed("450"))["text"]
+r = chat.drawing_rates(card["row"], card["rev"], typed("450"))
+rows = {line["item"]: line for line in r["card"]["lines"]}
+assert rows["CABLE TRAY"]["amount"] == "6750.00" and "a price you gave" in rows["CABLE TRAY"]["note"], rows
+assert "your price list" in rows["L bracket 12 mm"]["note"] and r["card"]["totals"][-1] == ["Total with GST", "9062.40"], r["card"]["totals"]
+again = chat.upload("drawing", "tray again.dxf", dxf(4))     # the rate is asked once
+assert next(l for l in again["card"]["lines"] if l["item"] == "CABLE TRAY")["rate"] == "450"
+
+r = show("no unit in the file", chat.upload("drawing", "nounit.dxf", dxf(0)))
+assert "card" not in r and "what unit" in r["text"]
+r = press(r, "mm")
+assert next(l for l in r["card"]["lines"] if l["item"] == "CABLE TRAY")["qty"] == "15", r["text"]
+assert "what unit" in chat.upload("drawing", "nounit.dxf", dxf(0))["text"], "the unit is never carried to another file"
+assert "save it as DXF" in chat.upload("drawing", "plan.dwg", b"AC1027")["text"]
+assert "could not read" in show("a broken file", chat.upload("drawing", "bad.dxf", b"not a drawing"))["text"]
+assert "only in the Prism app" in chat.upload("drawing", "part.step", b"x")["text"]
+assert "Attach a DXF" in chat.text("make me a boq")["text"]
+chat.out["about"] = "our new catalogue"                      # a mail being written: a drawing is just its attachment
+assert "Attached" in chat.upload("attach", "tray.dxf", dxf(4))["text"]
+chat.out.update(about="", files=[])
 
 print("\nALL CHECKS PASSED")

@@ -134,7 +134,7 @@
   <button data-soon="Artifacts" class="soon"><span>▢</span>Artifacts<i>🔒</i></button>
   <div class="head">ADD-ONS</div>
   <button data-page="inquiries" data-need="inbox"><span>✉</span>Email Inquiries</button>
-  <button data-soon="BOQ" class="soon"><span>▤</span>BOQ<i>🔒</i></button>
+  <button data-pick="drawing" data-need="boq"><span>▤</span>BOQ</button>
   <button data-soon="Gerber" class="soon"><span>✳</span>Gerber<i>🔒</i></button>
   <button data-soon="STEP" class="soon"><span>⬡</span>STEP<i>🔒</i></button>
   <button data-page="outreach" data-need="email"><span>➤</span>Email Outreach</button>
@@ -167,7 +167,7 @@
       <input id="box" autocomplete="off" placeholder="What can I take care of today?" aria-label="Message">
       <div class="tools">
         <button type="button" data-pick="csv" data-plan="email marketing">📎 Attach list</button>
-        <button type="button" data-pick="attach" data-plan="email marketing">📎 Attach a file</button>
+        <button type="button" data-pick="attach" data-plan="email marketing boq">📎 Attach a file</button>
         <button type="button" data-pick="rates" data-plan="inbox">Price list</button>
         <button class="dot" aria-label="Send">➜</button>
       </div>
@@ -277,7 +277,7 @@ function quoteCard(q, doc) {
   table.append(head);
   const rows = q.lines.map(line => {
     const tr = el("tr"), item = el("td", line.item), qty = el("td", null, "n"), rate = el("td", null, "n");
-    item.append(el("small", "Price from: " + line.source));
+    item.append(el("small", line.note || "Price from: " + line.source));
     tr.append(item, qty, rate, el("td", line.amount ? rupee(line.amount) : "—", "n"));
     table.append(tr);
     return { line, qty, rate };
@@ -295,10 +295,10 @@ function quoteCard(q, doc) {
     boxes.length = 0;
     rows.forEach(({ line, qty, rate }, n) => {
       const on = editing && line.editable, all = q.edit === "all";
-      if (on) { const i = input(line.qty, "Quantity of " + line.item, "how many?"); qty.replaceChildren(i); boxes.push([n, "qty", i]); }
+      if (on && q.edit !== "rates") { const i = input(line.qty, "Quantity of " + line.item, "how many?"); qty.replaceChildren(i); boxes.push([n, "qty", i]); }
       else qty.textContent = line.qty ? line.qty + " " + line.unit : "—";
-      if (on && all) { const i = input(line.rate, "Rate of " + line.item); rate.replaceChildren(i); boxes.push([n, "rate", i]); }
-      else rate.textContent = rupee(line.rate);
+      if (on && (all || q.edit === "rates")) { const i = input(line.rate, "Rate of " + line.item); rate.replaceChildren(i); boxes.push([n, "rate", i]); }
+      else rate.textContent = line.rate ? rupee(line.rate) : "—";
     });
     terms.replaceChildren();
     if (q.terms) for (const key of ["payment", "delivery"]) {
@@ -310,14 +310,14 @@ function quoteCard(q, doc) {
   open(q.edit === "quantities");
   box.append(terms);
   if (q.mail) box.append(el("div", "To: " + q.mail.to + "\nSubject: " + q.mail.subject + "\n\n" + q.mail.body, "mail"));
-  if (doc) { const a = el("a", "See the PDF"); a.href = doc; a.target = "_blank"; a.style.cssText = "display:inline-block;margin-top:10px"; box.append(a); }
+  if (doc) { const a = el("a", q.download ? "Download the Excel" : "See the PDF"); a.href = doc; if (q.download) a.download = q.download; else a.target = "_blank"; a.style.cssText = "display:inline-block;margin-top:10px"; box.append(a); }
   const save = () => {
     const lines = [];
     rows.forEach(({ line }, n) => { if (line.editable) lines[n] = {}; });
     boxes.forEach(([n, key, i]) => lines[n][key] = i.value.trim());
     const args = { row: q.row, rev: q.rev, lines: lines.filter(Boolean), payment: words.payment ? words.payment.value : "", delivery: words.delivery ? words.delivery.value : "" };
     add("me", { text: "Save changes" });
-    call("/do", { do: "set_lines", args, label: "Save changes" });
+    call("/do", { do: q.save || "set_lines", args, label: "Save changes" });
   };
   return { box, open, save };
 }
@@ -404,7 +404,7 @@ async function call(path, data, headers, raw) {
 
 function pick(kind) {
   const input = $("#file");
-  input.value = ""; input.accept = { attach: "", wafile: "", rates: ".csv,.xlsx", csv: ".csv", customers: ".csv", logo: ".png,.jpg,.jpeg", policy: ".pdf,.docx,.txt,.csv,.xlsx" }[kind] ?? ".csv";
+  input.value = ""; input.accept = { attach: "", wafile: "", drawing: ".dxf,.dwg", rates: ".csv,.xlsx", csv: ".csv", customers: ".csv", logo: ".png,.jpg,.jpeg", policy: ".pdf,.docx,.txt,.csv,.xlsx" }[kind] ?? ".csv";
   input.onchange = () => {
     const file = input.files[0];
     if (!file) return;

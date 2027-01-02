@@ -42,6 +42,10 @@ class Made:
     total: str = ""
     problems: tuple[str, ...] = field(default=())
     asks: tuple[tuple[str, str, str], ...] = field(default=())
+    # For a screen that shows the sheet itself: its lines, its (label, amount) totals and the unit the drawing is in.
+    lines: tuple = field(default=())
+    totals: tuple = field(default=())
+    unit: str = ""
 
 
 def folder_of(cfg: dict) -> str:

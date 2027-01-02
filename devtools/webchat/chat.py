@@ -29,6 +29,7 @@ import setup_steps as S
 import leads_web
 from leads_web import place as leads_place
 from cards import Cards, doubt_card, draft_card
+from drawing_web import Drawings, wants_drawing
 from lookup import Lookup, price_from
 from more import COMMAND, FIND_EMAIL, PAGES, More, locked, lock_to_plan, mail_place, wa_place
 from addons.email import campaign, versions
@@ -79,7 +80,7 @@ def say(text, *buttons, view="", **more):
     return out
 
 
-class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards):
+class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards, Drawings):
     def __init__(self, data: str):
         self.data = data
         self.first_folder = os.path.join(data, "Inquiries")
@@ -281,6 +282,9 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards)
 
     def upload(self, kind: str, filename: str, data: bytes) -> dict:
         name = re.sub(r"[^\w.\- ]", "_", os.path.basename(filename))[:80] or "file"
+        composing = self.out["about"] or self.out["recipients"] or self.wants_file() or self.asking == "wa_make"
+        if kind == "drawing" or (kind == "attach" and wants_drawing(name) and licensing.has("boq") and not composing):
+            return self.take_drawing(name, data)              # a drawing being attached to a mail stays an attachment
         need = "inbox" if kind in ("rates", "customers", "policy", "logo") else "marketing" if kind in ("wacsv", "wafile") or (
             kind in ("csv", "attach") and not licensing.has("email")) else "email"
         if not licensing.has(need) and not (kind == "logo" and licensing.has("reel")):
@@ -437,7 +441,9 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards)
             ident, self.asking = self.asking.split(":", 1)[1], ""
             return self.post_change(ident, said)
 
-        if re.search(r"\b(boq|gerber|step file|drawing takeoff|presentation|ppt|pitch deck)\b", low) and not self.asking:
+        if re.search(r"\b(boq|drawing takeoff|measure (a |the |my |this )?drawing)\b", low) and not self.asking:
+            return self.drawing_help()
+        if re.search(r"\b(gerber|step file|presentation|ppt|pitch deck)\b", low) and not self.asking:
             return say("That part of Prism is not on the web yet. Please use it in the Prism app. Here I can do your "
                        "sales work: enquiries, quotations, mails, WhatsApp and leads.")
         found = FIND_EMAIL.search(said)
@@ -1279,7 +1285,7 @@ class Chat(Settings, Routine, Reports, Studio, Work, Reach, More, Lookup, Cards)
                "post_see", "post_change", "post_ok", "post_done", "post_drop", "post_back", "post_picture", "festival_list",
                "approvals", "calendar", "report",
                "wa_list", "wa_blank", "outreach_server", "confirm_send",
-               "list_mail", "list_wa", "wa_make", "wa_refile", "lookup_open", "lookup_make", "set_lines")
+               "list_mail", "list_wa", "wa_make", "wa_refile", "lookup_open", "lookup_make", "set_lines", "drawing_unit", "drawing_rates")
 
     def do(self, name: str, args: dict) -> dict:
         if name not in self.ACTIONS:
